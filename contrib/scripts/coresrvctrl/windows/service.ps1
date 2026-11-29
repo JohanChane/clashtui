@@ -203,6 +203,8 @@ function Install-CoreService {
     # values with spaces, which otherwise loses grouping in core paths.
     $parameters = ($launch | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
     Invoke-Nssm @('install',$ServiceName,$CoreBin)
+    # Default to manual start so installing multiple cores does not auto-start all of them at boot.
+    Invoke-Nssm @('set',$ServiceName,'Start','SERVICE_DEMAND_START')
     Invoke-Nssm @('set',$ServiceName,'AppParameters',$parameters)
     Invoke-Nssm @('set',$ServiceName,'AppDirectory',$ConfigDir)
 }
