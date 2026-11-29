@@ -74,11 +74,13 @@ public static class ClashTuiManagedJob {
 
 function Get-CoreServiceStatus([string]$Name) {
     # SCM distinguishes a missing service (1060) from access/query failures.
+    # Call get_Status() directly: PowerShell swallows property-getter exceptions
+    # on $service.Status and returns $null instead of entering catch.
     Add-Type -AssemblyName System.ServiceProcess
     $service = New-Object System.ServiceProcess.ServiceController($Name)
     try {
         $service.Refresh()
-        return [string]$service.Status
+        return [string]$service.get_Status()
     } catch {
         $cause = $_.Exception
         while ($null -ne $cause) {
@@ -154,7 +156,9 @@ function Invoke-ElevatedOperation {
     if (-not [string]::IsNullOrEmpty($ManagedJob)) { $arguments += @('-ManagedJob',$ManagedJob) }
     $line = ($arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
     # Cancellation throws; only the elevated script's actual exit code succeeds.
-    $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $line -Verb RunAs -Wait -PassThru -ErrorAction Stop
+    $shell = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path -LiteralPath $shell)) { $shell = Join-Path $PSHOME 'pwsh.exe' }
+    $child = Start-Process -FilePath $shell -ArgumentList $line -Verb RunAs -Wait -PassThru -ErrorAction Stop
     try { return $child.ExitCode } finally { $child.Dispose() }
 }
 
