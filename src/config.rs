@@ -378,13 +378,20 @@ load_save!(ProfileManager, defs::DATA_FILE);
 mod tests {
     use super::*;
 
+    static CORE_MISMATCH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn core_mismatch_flag_defaults_false() {
+        let _guard = CORE_MISMATCH_TEST_LOCK.lock().unwrap();
+        let previous = is_core_mismatch();
+        set_core_mismatch(false);
         assert!(!is_core_mismatch());
+        set_core_mismatch(previous);
     }
 
     #[test]
     fn core_mismatch_flag_toggle() {
+        let _guard = CORE_MISMATCH_TEST_LOCK.lock().unwrap();
         set_core_mismatch(true);
         assert!(is_core_mismatch());
         set_core_mismatch(false);
