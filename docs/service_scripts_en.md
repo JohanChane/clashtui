@@ -138,7 +138,7 @@ The following variables expand once in program and each argument:
 | `${core_type}` | `mihomo` or `singbox` |
 | `${service_name}` | Target core's configured service name |
 | `${core_bin}`, `${core_config_dir}`, `${core_config_path}` | Target core's absolute paths |
-| `${proxy_port}` | Valid runtime mixed-port, otherwise port, from target `/configs` |
+| `${proxy_port}` | Valid runtime `mixed-port`, otherwise `port`, from target `/configs`; for `sing-box`, falls back to the `mixed` or `http` inbound `listen_port` in `core_config_path` when `/configs` returns `0` |
 | `${path}` | Absolute target path, available only when a file-edit or directory shortcut invokes the action |
 
 A bare `${core_bin}` program name is resolved through PATH to an absolute path; a relative path with separators is based on `CONFIG_ROOT`.

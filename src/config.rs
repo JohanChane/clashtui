@@ -26,6 +26,7 @@ mod util;
 pub use core::CoreType;
 pub use util::check_startup_perms;
 pub mod database;
+pub mod singbox;
 
 /// Load using [init]
 pub const CONFIG: Wrapper = Wrapper;

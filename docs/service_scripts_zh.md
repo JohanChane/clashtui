@@ -138,7 +138,7 @@ Unix 默认动作：
 | `${core_type}` | `mihomo` / `singbox` |
 | `${service_name}` | 目标 core 的实际服务名 |
 | `${core_bin}`、`${core_config_dir}`、`${core_config_path}` | 目标 core 的绝对路径 |
-| `${proxy_port}` | 目标 API `/configs` 的有效 mixed-port，否则 port |
+| `${proxy_port}` | 目标 API `/configs` 的有效 `mixed-port` 或 `port`；`sing-box` 在 API 返回 `0` 时回退读取 `core_config_path` 中首个有效 `mixed` 或 `http` inbound 的 `listen_port` |
 | `${path}` | 文件编辑或打开目录动作的绝对目标路径；其他调用上下文不提供 |
 
 `${core_bin}` 的裸程序名先按 PATH 查到绝对路径；带分隔符的相对路径基于 `CONFIG_ROOT`。

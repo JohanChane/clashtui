@@ -2,7 +2,7 @@
 use super::config::ScriptConfig;
 use crate::config::{CONFIG, CoreType};
 use anyhow::{Context, Result, bail, ensure};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 const VARIABLES: [&str; 9] = [
     "root",
     "config_root",
@@ -87,9 +87,13 @@ impl ScriptContext<'_> {
                         secret.as_deref(),
                     )
                     .context("Cannot query target core proxy port")?;
-                    self.proxy_port = Some(proxy_port(
-                        valid_port(response.get("mixed-port")),
-                        valid_port(response.get("port")),
+                    let singbox_config = (self.core == CoreType::Singbox
+                        && !paths.config_path.is_empty())
+                    .then(|| resolve_config_path(&self.config.config_root, &paths.config_path));
+                    self.proxy_port = Some(resolve_proxy_port(
+                        self.core,
+                        &response,
+                        singbox_config.as_deref(),
                     )?);
                 }
                 return Ok(self.proxy_port.unwrap().to_string());
@@ -201,6 +205,15 @@ fn validate_windows_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+fn resolve_config_path(config_root: &Path, raw: &str) -> PathBuf {
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        config_root.join(path)
+    }
+}
+
 fn valid_port(value: Option<&serde_json::Value>) -> Option<u16> {
     value?.as_u64()?.try_into().ok().filter(|port| *port != 0)
 }
@@ -210,6 +223,31 @@ fn proxy_port(mixed_port: Option<u16>, port: Option<u16>) -> Result<u16> {
         .filter(|v| *v != 0)
         .or(port.filter(|v| *v != 0))
         .context("Target core has no valid mixed-port or port")
+}
+
+fn resolve_proxy_port(
+    core: CoreType,
+    response: &serde_json::Value,
+    singbox_config_path: Option<&Path>,
+) -> Result<u16> {
+    if let Ok(port) = proxy_port(
+        valid_port(response.get("mixed-port")),
+        valid_port(response.get("port")),
+    ) {
+        return Ok(port);
+    }
+    if core == CoreType::Singbox {
+        let path = singbox_config_path
+            .filter(|p| !p.as_os_str().is_empty())
+            .context(
+                "Target sing-box core has no valid mixed-port or port, and core_config_path is empty",
+            )?;
+        let inbounds = crate::config::singbox::load_inbounds(path)
+            .with_context(|| format!("Failed to read sing-box inbounds from {}", path.display()))?;
+        return crate::config::singbox::proxy_port(&inbounds)
+            .context("Target sing-box config has no valid mixed or http inbound listen_port");
+    }
+    bail!("Target core has no valid mixed-port or port")
 }
 
 #[cfg(test)]
@@ -274,5 +312,50 @@ mod tests {
             assert!(validate_windows_path(path).is_err());
         }
         assert!(validate_windows_path(r"C:\absolute").is_ok());
+    }
+
+    #[test]
+    fn singbox_proxy_port_falls_back_to_config_inbounds() {
+        let dir = std::env::temp_dir().join(format!("clashtui-var-port-{}", fastrand::u32(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.json");
+        std::fs::write(
+            &cfg,
+            r#"{"inbounds":[{"type":"tun","address":["172.18.0.1/30"]},{"type":"mixed","listen":"127.0.0.1","listen_port":2080}]}"#,
+        )
+        .unwrap();
+
+        let zero_api = serde_json::json!({"port": 0, "mixed-port": 0});
+        assert_eq!(
+            resolve_proxy_port(CoreType::Singbox, &zero_api, Some(&cfg)).unwrap(),
+            2080
+        );
+        assert!(resolve_proxy_port(CoreType::Mihomo, &zero_api, Some(&cfg)).is_err());
+
+        let api_with_port = serde_json::json!({"port": 0, "mixed-port": 7890});
+        assert_eq!(
+            resolve_proxy_port(CoreType::Singbox, &api_with_port, Some(&cfg)).unwrap(),
+            7890
+        );
+
+        std::fs::write(
+            &cfg,
+            r#"{"inbounds":[{"type":"http","listen":"127.0.0.1","listen_port":8080}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_proxy_port(CoreType::Singbox, &zero_api, Some(&cfg)).unwrap(),
+            8080
+        );
+
+        std::fs::write(
+            &cfg,
+            r#"{"inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":1080}]}"#,
+        )
+        .unwrap();
+        assert!(resolve_proxy_port(CoreType::Singbox, &zero_api, Some(&cfg)).is_err());
+        assert!(resolve_proxy_port(CoreType::Singbox, &zero_api, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
