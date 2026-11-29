@@ -921,6 +921,8 @@ Path: `/Library/LaunchDaemons/clashtui_mihomo.plist`
 
 Path: `/Library/LaunchDaemons/clashtui_singbox.plist`
 
+Wraps `sing-box` with the hidden subcommand `clashtui singbox-darwin-run`. When `config.json` enables TUN `auto_route` (with `dns_mode` not `disabled` and at least one non-`local` server in `dns.servers`), it waits for the TUN address to appear and registers a session-scoped DNS resolver via macOS `SystemConfiguration` (`SCDynamicStoreAddTemporaryValue`), while forwarding `SIGHUP` and `SIGTERM`. When the wrapper exits or terminates abnormally, `configd` removes the entry automatically without modifying persistent network settings.
+
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -931,6 +933,11 @@ Path: `/Library/LaunchDaemons/clashtui_singbox.plist`
     <string>clashtui_singbox</string>
     <key>ProgramArguments</key>
     <array>
+        <string>/usr/local/opt/clashtui/bin/clashtui</string>
+        <string>singbox-darwin-run</string>
+        <string>--config</string>
+        <string>/usr/local/opt/clashtui/sing-box/config/config.json</string>
+        <string>--</string>
         <string>/usr/local/opt/clashtui/sing-box/sing-box</string>
         <string>-D</string>
         <string>/usr/local/opt/clashtui/sing-box/config</string>
@@ -938,6 +945,8 @@ Path: `/Library/LaunchDaemons/clashtui_singbox.plist`
         <string>/usr/local/opt/clashtui/sing-box/config/config.json</string>
         <string>run</string>
     </array>
+    <key>Disabled</key>
+    <true/>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

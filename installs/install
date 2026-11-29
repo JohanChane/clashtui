@@ -582,7 +582,7 @@ EOF_SYSTEMD
 }
 
 render_launchd() {
-  local core="$1" install_dir="$2" log_dir="$3" name config_dir
+  local core="$1" scope="$2" install_dir="$3" log_dir="$4" name config_dir
   name=$(service_name "$core") || return 1
   config_dir="$install_dir/$core/config"
   cat <<EOF_PLIST
@@ -593,15 +593,25 @@ render_launchd() {
     <key>Label</key><string>$name</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$(service_xml_text "$install_dir/$core/$core")</string>
 EOF_PLIST
   if [ "$core" = mihomo ]; then
     cat <<EOF_PLIST
+        <string>$(service_xml_text "$install_dir/$core/$core")</string>
         <string>-d</string>
         <string>$(service_xml_text "$config_dir")</string>
 EOF_PLIST
   else
+    if [ "$scope" = system ]; then
+      cat <<EOF_PLIST
+        <string>$(service_xml_text "$install_dir/bin/clashtui")</string>
+        <string>singbox-darwin-run</string>
+        <string>--config</string>
+        <string>$(service_xml_text "$config_dir/config.json")</string>
+        <string>--</string>
+EOF_PLIST
+    fi
     cat <<EOF_PLIST
+        <string>$(service_xml_text "$install_dir/$core/$core")</string>
         <string>-D</string>
         <string>$(service_xml_text "$config_dir")</string>
         <string>-c</string>
@@ -677,7 +687,7 @@ render_service() {
   case "$install_dir$log_dir" in *$'\n'*|*$'\r'*) return 1 ;; esac
   case "$backend" in
     systemd) render_systemd "$core" "$scope" "$install_dir" ;;
-    launchd) render_launchd "$core" "$install_dir" "$log_dir" ;;
+    launchd) render_launchd "$core" "$scope" "$install_dir" "$log_dir" ;;
     openrc) render_openrc "$core" "$scope" "$install_dir" ;;
     *) return 1 ;;
   esac

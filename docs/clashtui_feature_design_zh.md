@@ -919,6 +919,8 @@ macOS 与 Linux 统一使用 Unix 组权限管理 Core 文件:
 
 路径: `/Library/LaunchDaemons/clashtui_singbox.plist`
 
+通过隐藏子命令 `clashtui singbox-darwin-run` 包装启动 `sing-box`：仅当 `config.json` 启用 TUN `auto_route`（且 `dns_mode` 不为 `disabled`、配置了非 `local` 上游 `dns.servers`）并检测到 TUN 地址就绪后，向 macOS `SystemConfiguration` 注册临时 DNS（`SCDynamicStoreAddTemporaryValue`），转发 `SIGHUP`/`SIGTERM`；进程退出或异常中止时由 `configd` 自动移除，不修改持久网络设置。
+
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -929,6 +931,11 @@ macOS 与 Linux 统一使用 Unix 组权限管理 Core 文件:
     <string>clashtui_singbox</string>
     <key>ProgramArguments</key>
     <array>
+        <string>/usr/local/opt/clashtui/bin/clashtui</string>
+        <string>singbox-darwin-run</string>
+        <string>--config</string>
+        <string>/usr/local/opt/clashtui/sing-box/config/config.json</string>
+        <string>--</string>
         <string>/usr/local/opt/clashtui/sing-box/sing-box</string>
         <string>-D</string>
         <string>/usr/local/opt/clashtui/sing-box/config</string>
@@ -936,6 +943,8 @@ macOS 与 Linux 统一使用 Unix 组权限管理 Core 文件:
         <string>/usr/local/opt/clashtui/sing-box/config/config.json</string>
         <string>run</string>
     </array>
+    <key>Disabled</key>
+    <true/>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
