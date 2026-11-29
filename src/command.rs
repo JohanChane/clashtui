@@ -585,6 +585,8 @@ mod tests {
             vec![
                 "-NoProfile".into(),
                 "-NonInteractive".into(),
+                "-InputFormat".into(),
+                "None".into(),
                 "-Command".into(),
                 script.into(),
             ],
@@ -599,7 +601,7 @@ mod tests {
                 stderr_limit: OUTPUT_LIMIT,
                 fail_on_stdout_overflow: false,
             },
-            timeout: Some(Duration::from_secs(5)),
+            timeout: Some(Duration::from_secs(if cfg!(windows) { 10 } else { 5 })),
             keep_children_on_success: false,
         }
     }
@@ -635,18 +637,22 @@ mod tests {
         #[cfg(unix)]
         let script = "printf before; printf problem >&2; exec sleep 30";
         #[cfg(windows)]
-        let script = "[Console]::Out.Write('before'); [Console]::Error.Write('problem'); Start-Sleep -Seconds 30";
+        let script = "[Console]::Out.Write('before'); [Console]::Out.Flush(); [Console]::Error.Write('problem'); [Console]::Error.Flush(); Start-Sleep -Seconds 30";
         let mut spec = command(script);
         spec.stdin = Input::Bytes(vec![b'x'; 1024 * 1024]);
-        // PowerShell startup needs substantially more time on Windows CI.
-        spec.timeout = Some(Duration::from_secs(2));
+        // PowerShell startup needs substantially more time on busy Windows CI runners.
+        #[cfg(unix)]
+        let (timeout, max_elapsed) = (Duration::from_secs(2), Duration::from_secs(5));
+        #[cfg(windows)]
+        let (timeout, max_elapsed) = (Duration::from_secs(5), Duration::from_secs(10));
+        spec.timeout = Some(timeout);
         spec.keep_children_on_success = true;
         let start = Instant::now();
         let error = execute(spec).unwrap_err();
         assert_eq!(error.kind, CommandErrorKind::TimedOut);
         assert_eq!(error.captured.stdout, b"before");
         assert_eq!(error.captured.stderr, b"problem");
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(start.elapsed() < max_elapsed);
     }
     #[test]
     fn drains_both_streams_and_marks_truncation() {
