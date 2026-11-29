@@ -160,8 +160,8 @@ impl Document for AppAction {
             Self::Quit => "Quit",
             Self::Help => "Help",
             Self::Global(action) => match action {
-                GlobalAction::OpenCoreDataDir => "Open core data dir",
-                GlobalAction::OpenCoreInstallDir => "Open core install dir",
+                GlobalAction::OpenCoreDataDir => "Open ClashTui core dir",
+                GlobalAction::OpenCoreInstallDir => "Open core dir (bin/config)",
                 GlobalAction::RestartCoreService => "Restart core service",
                 GlobalAction::CloseAllConnections => "Close all connections",
             },

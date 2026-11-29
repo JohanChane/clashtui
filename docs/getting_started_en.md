@@ -55,8 +55,8 @@ After entering the TUI, a row of tabs appears at the top, with a hint bar at the
 | `Tab` / `Shift-Tab` | Next / previous tab |
 | `q` or `Ctrl-c` | Quit |
 | `?` | Show shortcut help |
-| `Ctrl-g` then `c` | Open core data directory in file manager |
-| `Ctrl-g` then `m` | Open core install directory |
+| `Ctrl-g` then `c` | Open ClashTui core directory (profiles/templates) |
+| `Ctrl-g` then `m` | Open core directory (binary & config) |
 | `Ctrl-g` then `f` | Start/restart core service |
 | `Ctrl-g` then `t` | Close all connections |
 

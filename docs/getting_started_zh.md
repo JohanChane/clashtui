@@ -55,8 +55,8 @@ clashtui --config-dir /my/config/path
 | `Tab` / `Shift-Tab` | 下一个 / 上一个标签页 |
 | `q` 或 `Ctrl-c` | 退出 |
 | `?` | 显示快捷键帮助 |
-| `Ctrl-g` 再按 `c` | 在文件管理器中打开核心数据目录 |
-| `Ctrl-g` 再按 `m` | 打开核心安装目录 |
+| `Ctrl-g` 再按 `c` | 打开 ClashTui 核心目录（profiles/templates） |
+| `Ctrl-g` 再按 `m` | 打开核心目录（可执行文件与 config） |
 | `Ctrl-g` 再按 `f` | 启动/重启核心服务 |
 | `Ctrl-g` 再按 `t` | 关闭所有连接 |
 

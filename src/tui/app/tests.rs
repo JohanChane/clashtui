@@ -85,11 +85,11 @@ fn default_global_chords_execute_and_clear_pending_state() {
     let mut input = Matcher::new(&map);
     let prefix = "<C-g>".parse().unwrap();
     for (key, expected, description) in [
-        ("c", GlobalAction::OpenCoreDataDir, "Open core data dir"),
+        ("c", GlobalAction::OpenCoreDataDir, "Open ClashTui core dir"),
         (
             "m",
             GlobalAction::OpenCoreInstallDir,
-            "Open core install dir",
+            "Open core dir (bin/config)",
         ),
         (
             "f",
