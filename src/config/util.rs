@@ -268,50 +268,47 @@ fn get_dir_group_name(dir: &Path) -> Option<String> {
 }
 
 #[cfg(unix)]
+fn repair_sudo_commands(dir: &Path, group_name: &str) -> Vec<Vec<std::ffi::OsString>> {
+    // POSIX/BSD chmod and chown stop option parsing at the first operand, so `--`
+    // must precede the mode or owner/group rather than appear before the path.
+    let mut commands = vec![vec![
+        "--".into(),
+        "chmod".into(),
+        "--".into(),
+        "g+s".into(),
+        dir.into(),
+    ]];
+    for path in find_files_not_in_group(dir, group_name) {
+        commands.push(vec![
+            "--".into(),
+            "chown".into(),
+            "--".into(),
+            format!(":{group_name}").into(),
+            path.into(),
+        ]);
+    }
+    for path in find_files_not_group_writable(dir) {
+        commands.push(vec![
+            "--".into(),
+            "chmod".into(),
+            "--".into(),
+            "g+w".into(),
+            path.into(),
+        ]);
+    }
+    commands
+}
+
+#[cfg(unix)]
 fn repair_file_permissions(
     dir: &Path,
     group_name: &str,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
-    fn sudo(args: Vec<std::ffi::OsString>, cancel: &std::sync::atomic::AtomicBool) -> Result<()> {
+    for args in repair_sudo_commands(dir, group_name) {
         let status = crate::command::inherit(std::ffi::OsStr::new("sudo"), &args, cancel)?;
         println!("Command exited: {status}");
         anyhow::ensure!(status.success(), "sudo failed: {status}");
-        Ok(())
-    }
-    sudo(
-        vec![
-            "--".into(),
-            "chmod".into(),
-            "g+s".into(),
-            "--".into(),
-            dir.into(),
-        ],
-        cancel,
-    )?;
-    for path in find_files_not_in_group(dir, group_name) {
-        sudo(
-            vec![
-                "--".into(),
-                "chown".into(),
-                format!(":{group_name}").into(),
-                "--".into(),
-                path.into(),
-            ],
-            cancel,
-        )?;
-    }
-    for path in find_files_not_group_writable(dir) {
-        sudo(
-            vec![
-                "--".into(),
-                "chmod".into(),
-                "g+w".into(),
-                "--".into(),
-                path.into(),
-            ],
-            cancel,
-        )?;
     }
     Ok(())
 }
@@ -379,6 +376,64 @@ mod permission_tests {
         assert!(
             result.contains(&file2),
             "file2 should be in result: {result:?}"
+        );
+    }
+
+    #[test]
+    fn repair_commands_place_option_terminator_before_mode_and_work_with_host_chmod() {
+        let (dir, _cleanup) = make_temp_dir();
+        let file = dir.join("cache.db");
+        std::fs::write(&file, "db").unwrap();
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_mode(0o0644);
+        std::fs::set_permissions(&file, perms).unwrap();
+
+        let commands = repair_sudo_commands(&dir, "nonexistent_group_for_arg_check");
+        assert_eq!(
+            commands[0],
+            vec![
+                std::ffi::OsString::from("--"),
+                "chmod".into(),
+                "--".into(),
+                "g+s".into(),
+                dir.as_os_str().to_os_string(),
+            ]
+        );
+        let chown_file = commands
+            .iter()
+            .find(|args| {
+                args.get(1).is_some_and(|p| p == "chown")
+                    && args.last() == Some(&file.as_os_str().to_os_string())
+            })
+            .expect("expected chown for mismatched group");
+        assert_eq!(
+            chown_file,
+            &vec![
+                std::ffi::OsString::from("--"),
+                "chown".into(),
+                "--".into(),
+                ":nonexistent_group_for_arg_check".into(),
+                file.as_os_str().to_os_string(),
+            ]
+        );
+        let chmod_file = commands
+            .iter()
+            .find(|args| {
+                args.get(1).is_some_and(|p| p == "chmod")
+                    && args.last() == Some(&file.as_os_str().to_os_string())
+            })
+            .expect("expected chmod g+w for non-group-writable file");
+        assert_eq!(chmod_file[2], "--");
+        assert_eq!(chmod_file[3], "g+w");
+
+        let status = std::process::Command::new(&chmod_file[1])
+            .args(&chmod_file[2..])
+            .status()
+            .unwrap();
+        assert!(status.success(), "host chmod failed: {status}");
+        assert_ne!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o0020,
+            0
         );
     }
 }
