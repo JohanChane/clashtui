@@ -14,6 +14,7 @@ use widget::popmsg::PopUp;
 
 // 50fps
 const TICK_RATE: std::time::Duration = std::time::Duration::from_millis(20);
+const MAX_INPUT_BATCH: usize = 128;
 pub(super) static FULL_RENDER: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub(super) static SPINNER_FRAME: AtomicU8 = AtomicU8::new(0);
 pub(crate) static QUIT: AtomicBool = AtomicBool::new(false);
@@ -54,6 +55,7 @@ impl App {
         let mut coordinator = term::Coordinator::register()?;
         let mut events = input::InputReader::start();
         let mut invt = tokio::time::interval(TICK_RATE);
+        invt.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))?;
 
@@ -62,41 +64,45 @@ impl App {
                 app.sync();
                 terminal.draw(|f| app.render(f))?;
 
-                let ev = {
-                    // this tick here ensures that fps is stable
-                    let mut tick = Box::pin(invt.tick());
-                    let ev = tokio::select! {
-                        ev = events.next_event() => match ev {
-                            Some(ev) => ev?,
-                            None => anyhow::bail!("Terminal input reader stopped"),
-                        },
-                        _ = &mut tick => continue,
-                        Some(event) = inbox.recv() => { app.on_event(event); continue; },
-                        Some(request) = coordinator.next() => {
-                            coordinator.handoff(request, &mut events, &cancel).await?;
-                            terminal.clear()?;
-                            continue;
-                        },
-                        // if we switch between screens
-                        _ = FULL_RENDER.notified() => {
-                            terminal.clear()?;
-                            continue
-                        },
-                    };
-                    tick.await;
-                    ev
+                let ev = tokio::select! {
+                    ev = events.next_event() => match ev {
+                        Some(ev) => ev?,
+                        None => anyhow::bail!("Terminal input reader stopped"),
+                    },
+                    _ = invt.tick() => {
+                        SPINNER_FRAME.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    Some(event) = inbox.recv() => { app.on_event(event); continue; },
+                    Some(request) = coordinator.next() => {
+                        coordinator.handoff(request, &mut events, &cancel).await?;
+                        terminal.clear()?;
+                        continue;
+                    },
+                    // if we switch between screens
+                    _ = FULL_RENDER.notified() => {
+                        terminal.clear()?;
+                        continue
+                    },
                 };
 
-                use crossterm::event::Event;
-                match ev {
-                    Event::Key(key_event) if key_event.kind.is_press() => {
-                        #[cfg(debug_assertions)]
-                        the_egg(key_event.code);
-                        let key = key_event.into();
-                        app.handle_key_event(&key);
+                let mut current = ev;
+                let mut resized = false;
+                for _ in 0..MAX_INPUT_BATCH {
+                    let keep_draining = app.handle_terminal_event(current, &mut resized);
+                    if !keep_draining
+                        || QUIT.load(Ordering::Relaxed)
+                        || crate::command::shutdown_requested()
+                    {
+                        break;
                     }
-                    Event::Resize(..) => terminal.autoresize()?,
-                    _ => (),
+                    match events.try_next_event() {
+                        Some(next) => current = next?,
+                        None => break,
+                    }
+                }
+                if resized {
+                    terminal.autoresize()?;
                 }
             }
 
@@ -118,6 +124,41 @@ impl App {
         signals.shutdown().await;
         log::trace!("App Exit");
         result
+    }
+
+    /// Handles one terminal event and reports whether more already-queued events
+    /// can be drained in the same frame before syncing and rendering.
+    fn handle_terminal_event(&mut self, ev: crossterm::event::Event, resized: &mut bool) -> bool {
+        use crossterm::event::Event;
+        let popup_depth = self.popup.len();
+        match ev {
+            Event::Key(key_event) if key_event.kind.is_press() => {
+                #[cfg(debug_assertions)]
+                the_egg(key_event.code);
+                let key = key_event.into();
+                self.handle_key_event(&key);
+                popup_depth > 0 && self.popup.len() == popup_depth
+            }
+            Event::Paste(text) => {
+                self.handle_paste(&text);
+                popup_depth > 0 && self.popup.len() == popup_depth
+            }
+            Event::Resize(..) => {
+                *resized = true;
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn handle_paste(&mut self, text: &str) {
+        if self.switched_core.is_some() {
+            return;
+        }
+        if self.popup.check() {
+            self.input.cancel();
+            self.popup.handle_paste(text);
+        }
     }
 
     /// Popups capture text input; all page/global shortcuts share one compiled map.
@@ -242,7 +283,6 @@ impl App {
         if self.switched_core.is_some() {
             return;
         }
-        SPINNER_FRAME.fetch_add(1, Ordering::Relaxed);
         while let Some(event) = self.commands.poll() {
             use commands::CommandEvent;
             self.hub.command_done(&event);

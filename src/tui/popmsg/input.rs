@@ -30,6 +30,10 @@ impl Msg for Input {
         Route::Keep
     }
 
+    fn handle_paste(&mut self, text: &str) {
+        self.enter_str(text);
+    }
+
     fn send(self, tx: Sender<Self::Result>) {
         tx.send(self.buffer).unwrap()
     }
@@ -106,6 +110,15 @@ impl Input {
         self.buffer.insert(pos, ch);
         self.cursor = self.cursor.saturating_add(1);
     }
+    fn enter_str(&mut self, text: &str) {
+        let sanitized: String = text.chars().filter(|ch| !ch.is_control()).collect();
+        if sanitized.is_empty() {
+            return;
+        }
+        let pos = self.byte_offset();
+        self.buffer.insert_str(pos, &sanitized);
+        self.cursor = self.cursor.saturating_add(sanitized.chars().count());
+    }
     fn move_cursor_left(&mut self) {
         self.cursor = self.cursor.saturating_sub(1);
     }
@@ -175,5 +188,28 @@ mod tests {
         inp.delete_char();
         assert_eq!(inp.buffer, "你好");
         assert_eq!(inp.cursor, 1);
+    }
+
+    #[test]
+    fn input_paste_strips_control_chars_and_inserts_at_cursor() {
+        let mut inp = Input::new();
+        inp.handle_paste("https://example.com/sub?a=1&b=2\r\n");
+        assert_eq!(inp.buffer, "https://example.com/sub?a=1&b=2");
+        assert_eq!(
+            inp.cursor,
+            "https://example.com/sub?a=1&b=2".chars().count()
+        );
+
+        let mut cjk = Input {
+            buffer: "你好".into(),
+            cursor: 1,
+        };
+        cjk.handle_paste("中国\t\n");
+        assert_eq!(cjk.buffer, "你中国好");
+        assert_eq!(cjk.cursor, 3);
+
+        cjk.handle_paste("\r\n\t\x1b");
+        assert_eq!(cjk.buffer, "你中国好");
+        assert_eq!(cjk.cursor, 3);
     }
 }

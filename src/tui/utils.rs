@@ -3,7 +3,8 @@ pub mod raw_mode {
 
     #[cfg(unix)]
     use crossterm::event::{
-        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     };
     use crossterm::{
         execute,
@@ -14,11 +15,13 @@ pub mod raw_mode {
     pub fn setup() -> Result<(), std::io::Error> {
         enable_raw_mode()?;
         execute!(std::io::stdout(), EnterAlternateScreen)?;
-        // Crossterm's Windows backend rejects both keyboard enhancement commands.
+        // Crossterm's Windows backend rejects keyboard enhancement commands and does not parse
+        // bracketed paste events from Win32 console input records.
         #[cfg(unix)]
         execute!(
             std::io::stdout(),
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES),
+            EnableBracketedPaste
         )?;
         Ok(())
     }
@@ -27,7 +30,11 @@ pub mod raw_mode {
     pub fn restore() -> Result<(), std::io::Error> {
         disable_raw_mode()?;
         #[cfg(unix)]
-        execute!(std::io::stdout(), PopKeyboardEnhancementFlags)?;
+        execute!(
+            std::io::stdout(),
+            DisableBracketedPaste,
+            PopKeyboardEnhancementFlags
+        )?;
         execute!(
             std::io::stdout(),
             LeaveAlternateScreen,

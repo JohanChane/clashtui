@@ -408,3 +408,97 @@ fn tabbar_uses_indices_with_rebound_and_unbound_shortcuts() {
     assert!(!screen.contains("1 Logs"));
     assert!(!screen.contains("z f File"));
 }
+
+#[test]
+fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_key() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    const CHILD: &str = "CLASHTUI_TEST_BATCH_DRAIN";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tui::app::tests::terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_key",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("clashtui-batch-drain-{}", fastrand::u64(..)));
+    crate::config::init(Some(root.clone())).unwrap();
+    key::load().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let mut app = App::new();
+
+    // Outside a popup, normal key presses stop the batch, while ignored/resize events continue.
+    let mut resized = false;
+    assert!(!app.handle_terminal_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE)),
+        &mut resized
+    ));
+    assert!(app.help.is_active());
+    assert!(app.handle_terminal_event(
+        Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Char('?'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release
+        )),
+        &mut resized
+    ));
+    assert!(app.handle_terminal_event(Event::Resize(120, 40), &mut resized));
+    assert!(resized);
+    assert!(!app.handle_terminal_event(Event::Paste("ignored".into()), &mut resized));
+    assert!(app.help.is_active());
+    // Dismiss help panel.
+    assert!(!app.handle_terminal_event(
+        Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &mut resized
+    ));
+    assert!(!app.help.is_active());
+
+    // Inside an Input popup, typing and pasting continue draining until Enter closes the popup.
+    let mut rx = popmsg::prelude::Input::new()
+        .with_title("URL or File Path".into())
+        .build_and_send();
+    app.popup.sync();
+    assert_eq!(app.popup.len(), 1);
+
+    assert!(app.handle_terminal_event(Event::Paste("https://sub.test/".into()), &mut resized));
+    for ch in "path".chars() {
+        assert!(app.handle_terminal_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut resized
+        ));
+        assert!(app.handle_terminal_event(
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+                KeyEventKind::Release
+            )),
+            &mut resized
+        ));
+    }
+    assert_eq!(app.popup.len(), 1);
+
+    // Closing the popup stops draining so trailing keys never bleed into the underlying page.
+    assert!(!app.handle_terminal_event(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut resized
+    ));
+    assert_eq!(app.popup.len(), 0);
+    assert_eq!(rx.try_recv().unwrap(), "https://sub.test/path");
+
+    std::fs::remove_dir_all(root).unwrap();
+}
