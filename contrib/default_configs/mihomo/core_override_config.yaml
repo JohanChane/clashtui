@@ -45,6 +45,10 @@ sniffer:
 tun:
   enable: true
   stack: mixed
+  # Required on macOS (mihomo v1.19.33+, where dns-mode defaults to disabled) to
+  # register a temporary system DNS via SystemConfiguration and avoid DNS leaks
+  # without a system proxy; ignored by older mihomo and default on Linux/Windows.
+  dns-mode: hijack
   dns-hijack:
     - "any:53"
     - "tcp://any:53"
