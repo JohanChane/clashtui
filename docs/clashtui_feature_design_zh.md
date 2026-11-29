@@ -919,7 +919,10 @@ macOS 与 Linux 统一使用 Unix 组权限管理 Core 文件:
 
 路径: `/Library/LaunchDaemons/clashtui_singbox.plist`
 
-通过隐藏子命令 `clashtui singbox-darwin-run` 包装启动 `sing-box`：仅当 `config.json` 启用 TUN `auto_route`（且 `dns_mode` 不为 `disabled`、配置了非 `local` 上游 `dns.servers`）并检测到 TUN 地址就绪后，向 macOS `SystemConfiguration` 注册临时 DNS（`SCDynamicStoreAddTemporaryValue`），转发 `SIGHUP`/`SIGTERM`；进程退出或异常中止时由 `configd` 自动移除，不修改持久网络设置。
+**为什么需要 `clashtui singbox-darwin-run` 包装层**：
+- **仅 macOS + `sing-box` CLI 存在系统 DNS 缺口**：`sing-box` CLI 在 Linux 通过 `resolvectl` 与 `ip rule dport 53`、在 Windows 通过 Wintun 接口 DNS 与 WFP 规则自动接管 DNS；`mihomo`（`metacubex/sing-tun v0.4.29+`）在 macOS 也已通过 `SCDynamicStoreAddTemporaryValue` 原生处理。上游 `sing-box` CLI 在 macOS 故意不修改系统 DNS（将此能力留给使用 Apple `NetworkExtension` 的 GUI 客户端 SFM），而 macOS 路由表不支持按端口策略路由，发往局域网网关（如 `192.168.x.1:53`）的 DNS 请求会按局域网直连路由绕过 `utun` 拿到污染 IP；同时 `sing-box` 1.11+ 已移除 `sniff_override_destination`，不会用 SNI 覆写污染 IP，导致不开系统代理时连接失败。
+- **为什么放在 `launchd` 包装进程而不是 `service.sh` + `networksetup`**：开机自启由 `launchd` 直接拉起 plist，不经过 `service.sh`；且 `networksetup` 写入持久网络配置，进程崩溃或异常关机时容易残留断网、覆盖用户自定义 DNS，切换网卡后也会失效。
+- **实现行为**：`clashtui singbox-darwin-run` 仅在 `config.json` 启用 TUN `auto_route`（`dns_mode` 非 `disabled` 且存在非 `local` 上游 `dns.servers`）并检测到 TUN 地址就绪后，通过 macOS `SystemConfiguration`（`SCDynamicStoreAddTemporaryValue`）注册绑定到进程 session 的临时补充解析器（`SupplementalMatchDomains = [""]`、`SupplementalMatchOrders = [1]`），同时向 `sing-box` 转发 `SIGHUP`/`SIGTERM` 并在 `SIGHUP` 时同步更新或撤销 DNS。不开 TUN 时不注册；进程退出、被强杀或关机时由 `configd` 自动移除，不修改任何持久网络设置。
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
