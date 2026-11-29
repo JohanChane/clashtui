@@ -250,6 +250,36 @@ impl App {
                 CommandEvent::CoreSwitched {
                     src, dst, result, ..
                 } => self.core_switch_done(*src, *dst, result),
+                CommandEvent::SingboxProfileApplied { saved, result, .. } => {
+                    if *saved {
+                        event::emit(event::FileEvent::ProfilesChanged);
+                    }
+                    match result {
+                        Ok(crate::functions::service::SingboxReloadOutcome::Saved) => (),
+                        Ok(crate::functions::service::SingboxReloadOutcome::Reloaded(
+                            action_result,
+                        )) => {
+                            let core = crate::config::CoreType::Singbox;
+                            self.status_due[core.index()] = std::time::Instant::now();
+                            monitor::set_service_status(core, None);
+                            event::emit(event::CoreEvent::ServiceCommandDone);
+                            let target = commands::ScriptTarget {
+                                core,
+                                id: "reload_core".into(),
+                                path: None,
+                                copy: false,
+                                changes_service: true,
+                            };
+                            match commands::present_action(&target, action_result) {
+                                Ok(_) => event::emit(event::CoreEvent::ConfigChanged),
+                                Err(error) => popmsg::prelude::Confirm::err(format!(
+                                    "Config saved, but singbox reload_core failed: {error:#}"
+                                )),
+                            }
+                        }
+                        Err(error) => popmsg::prelude::Confirm::err(commands::error_text(error)),
+                    }
+                }
                 CommandEvent::Script { target, result, .. } => {
                     if target.changes_service {
                         self.status_due[target.core.index()] = std::time::Instant::now();
@@ -332,7 +362,7 @@ impl App {
         if self.popup.check() {
             self.input.cancel();
         }
-        self.hub.sync();
+        self.hub.sync(&mut self.commands);
     }
 
     fn core_switch_done(

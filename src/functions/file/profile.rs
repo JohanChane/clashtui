@@ -459,9 +459,19 @@ pub async fn select_with_check(
     profile: Profile,
     allowed: impl Fn() -> bool + Send,
 ) -> anyhow::Result<SelectionOutcome> {
+    let is_singbox = matches!(profile.dtype, ProfileType::Singbox)
+        || crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
     let out_path = save_selection(profile).await?;
     if !allowed() {
         return Ok(SelectionOutcome::Saved);
+    }
+    if is_singbox {
+        let reloaded = crate::functions::service::reload_singbox_cli()?;
+        return Ok(if reloaded {
+            SelectionOutcome::Reloaded
+        } else {
+            SelectionOutcome::Saved
+        });
     }
     crate::functions::restful::config::reload(out_path.display().to_string())
         .map_err(|e| anyhow::anyhow!("Config saved but reload failed: {e}"))?;
@@ -473,15 +483,15 @@ async fn save_selection(profile: Profile) -> anyhow::Result<std::path::PathBuf> 
         check_template_ppg_availability, fetch_net_resource_statuses, update_profile_without_pp,
     };
 
-    // For Template profiles, verify proxy-provider files exist before selection
-    if matches!(profile.dtype, ProfileType::Template { .. }) {
-        check_template_ppg_availability(&profile)?;
-    }
-
     if matches!(profile.dtype, ProfileType::Singbox)
         || crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox
     {
         return save_singbox_selection(profile);
+    }
+
+    // For Template profiles, verify proxy-provider files exist before selection
+    if matches!(profile.dtype, ProfileType::Template { .. }) {
+        check_template_ppg_availability(&profile)?;
     }
 
     let cfg = &crate::config::CONFIG.cfg_file.mihomo.core;
@@ -544,26 +554,21 @@ fn deep_merge(base: &mut serde_json::Value, overlay: &serde_json::Value) {
     }
 }
 
-fn save_singbox_selection(profile: Profile) -> anyhow::Result<std::path::PathBuf> {
-    let profile_path = super::PROFILE_JSONS_PATH.join(format!("{}.json", profile.name));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SingboxCheckMode {
+    IfConfigured,
+    Required,
+}
+
+pub(crate) fn render_singbox_config(profile_path: &std::path::Path) -> anyhow::Result<String> {
     anyhow::ensure!(
         profile_path.exists(),
-        "Profile {} file not found: {}. Download it first.",
-        profile.name,
+        "Profile file not found: {}. Download it first.",
         profile_path.display()
     );
 
-    let cfg = &crate::config::CONFIG.cfg_file.singbox.core;
     let override_path = crate::config::singbox_core_override_path();
-
-    let out_path = std::path::absolute(std::path::PathBuf::from(&cfg.config_path))
-        .map_err(|e| anyhow::anyhow!("Failed to resolve singbox config path: {e}"))?;
-
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let profile_content = std::fs::read_to_string(&profile_path)
+    let profile_content = std::fs::read_to_string(profile_path)
         .map_err(|e| anyhow::anyhow!("Failed to read profile {}: {e}", profile_path.display()))?;
     let mut config: serde_json::Value = serde_json::from_str(&profile_content)
         .map_err(|e| anyhow::anyhow!("Failed to parse profile {}: {e}", profile_path.display()))?;
@@ -586,13 +591,131 @@ fn save_singbox_selection(profile: Profile) -> anyhow::Result<std::path::PathBuf
         );
     }
 
-    let merged_content = serde_json::to_string_pretty(&config)
-        .map_err(|e| anyhow::anyhow!("Failed to serialize merged config: {e}"))?;
-    std::fs::write(&out_path, merged_content)
-        .map_err(|e| anyhow::anyhow!("Failed to write config to {}: {e}", out_path.display()))?;
+    serde_json::to_string_pretty(&config)
+        .map_err(|e| anyhow::anyhow!("Failed to serialize merged config: {e}"))
+}
+
+fn atomic_write_preserving_permissions(
+    path: &std::path::Path,
+    content: &[u8],
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::io::Write;
+
+    let resolved;
+    let target = if std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        resolved = std::fs::canonicalize(path)
+            .with_context(|| format!("Failed to resolve {}", path.display()))?;
+        resolved.as_path()
+    } else {
+        path
+    };
+
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+    }
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let mut created = None;
+    for _ in 0..8 {
+        let candidate = target.with_file_name(format!(".{file_name}.{}.tmp", fastrand::u64(..)));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Failed to create {}", candidate.display()));
+            }
+        }
+    }
+    let (temp, mut file) = created.ok_or_else(|| {
+        anyhow::anyhow!("Failed to allocate temporary file for {}", target.display())
+    })?;
+    let result = (|| -> anyhow::Result<()> {
+        if let Ok(metadata) = std::fs::metadata(target) {
+            file.set_permissions(metadata.permissions())?;
+        }
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.with_context(|| format!("Failed to write config to {}", target.display()))
+}
+
+pub(crate) fn save_singbox_selection_with_check(
+    profile: Profile,
+    check_mode: SingboxCheckMode,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<std::path::PathBuf> {
+    use std::sync::atomic::Ordering;
+
+    if matches!(profile.dtype, ProfileType::Template { .. }) {
+        super::template::check_template_ppg_availability(&profile)?;
+    }
+
+    let profile_path = super::PROFILE_JSONS_PATH.join(format!("{}.json", profile.name));
+    anyhow::ensure!(
+        profile_path.exists(),
+        "Profile {} file not found: {}. Download it first.",
+        profile.name,
+        profile_path.display()
+    );
+
+    let merged_content = render_singbox_config(&profile_path)?;
+
+    if cancel.load(Ordering::Acquire) {
+        return Err(crate::command::CommandError::cancelled().into());
+    }
+
+    let cfg = &crate::config::CONFIG.cfg_file.singbox.core;
+    match check_mode {
+        SingboxCheckMode::Required => {
+            crate::functions::command::check_singbox_config_content(&merged_content, cancel)?;
+        }
+        SingboxCheckMode::IfConfigured => {
+            if !cfg.bin_path.is_empty() {
+                crate::functions::command::check_singbox_config_content(&merged_content, cancel)?;
+            }
+        }
+    }
+
+    if cancel.load(Ordering::Acquire) {
+        return Err(crate::command::CommandError::cancelled().into());
+    }
+
+    let out_path = std::path::absolute(std::path::PathBuf::from(&cfg.config_path))
+        .map_err(|e| anyhow::anyhow!("Failed to resolve singbox config path: {e}"))?;
+    atomic_write_preserving_permissions(&out_path, merged_content.as_bytes())?;
 
     db::set_current(profile)?;
     Ok(out_path)
+}
+
+fn save_singbox_selection(profile: Profile) -> anyhow::Result<std::path::PathBuf> {
+    save_singbox_selection_with_check(
+        profile,
+        SingboxCheckMode::IfConfigured,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
 }
 
 pub fn extract_domain(url: &str) -> Option<&str> {
@@ -854,6 +977,217 @@ mod tests {
         assert_eq!(b[0], 4);
         assert_eq!(b[1], 5);
         assert_eq!(result["a"]["c"], "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn singbox_select_validates_merged_config_writes_atomically_and_reloads_only_when_active() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "CLASHTUI_TEST_SINGBOX_SELECT";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "functions::file::profile::tests::singbox_select_validates_merged_config_writes_atomically_and_reloads_only_when_active",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!("clashtui-sb-select-{}", fastrand::u64(..)));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let runtime_dir = root.join("singbox-runtime");
+        let bin_path = root.join("fake-sing-box.sh");
+        let check_dump = root.join("checked-config.json");
+        let status_file = root.join("service-status.txt");
+        let reload_log = root.join("reload.log");
+        let service_script = root.join("service.sh");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+
+        // Fake sing-box: checks that merged JSON has no `clashtui` field, has `experimental`,
+        // and rejects any config whose `route.final == "bad"`.
+        let fake_sb = format!(
+            r#"#!/bin/sh
+set -eu
+cfg=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-c" ]; then
+        shift
+        cfg="$1"
+    fi
+    shift
+done
+cp "$cfg" "{}"
+if grep -q '"clashtui"' "$cfg"; then
+    echo "unexpected clashtui field" >&2
+    exit 1
+fi
+if ! grep -q '"clash_api"' "$cfg"; then
+    echo "missing merged override" >&2
+    exit 1
+fi
+if grep -q '"bad"' "$cfg"; then
+    echo "invalid route target" >&2
+    exit 1
+fi
+exit 0
+"#,
+            check_dump.display()
+        );
+        std::fs::write(&bin_path, fake_sb).unwrap();
+        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_service = format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+    status) cat "{}" ;;
+    reload) printf '%s\n' "reloaded" >> "{}" ;;
+    *) exit 1 ;;
+esac
+"#,
+            status_file.display(),
+            reload_log.display()
+        );
+        std::fs::write(&service_script, fake_service).unwrap();
+        std::fs::set_permissions(&service_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let target = runtime_dir.join("config.json");
+        std::fs::write(&target, r#"{"old": true}"#).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let config = serde_json::json!({
+            "singbox": {
+                "core": {
+                    "bin_path": bin_path,
+                    "config_dir": runtime_dir,
+                    "config_path": target,
+                },
+                "core_service": { "service_name": "clashtui_singbox" }
+            }
+        });
+        std::fs::write(root.join("config.yaml"), config.to_string()).unwrap();
+        let scripts = serde_json::json!({
+            "root": ".",
+            "actions": [
+                {
+                    "id": "status_core",
+                    "cmd": {
+                        "program": "/bin/sh",
+                        "args": ["service.sh", "status"],
+                        "interactive": false,
+                        "output": "silent"
+                    }
+                },
+                {
+                    "id": "reload_core",
+                    "cores": ["singbox"],
+                    "cmd": {
+                        "program": "/bin/sh",
+                        "args": ["service.sh", "reload"],
+                        "interactive": false,
+                        "output": "silent"
+                    }
+                }
+            ]
+        });
+        std::fs::write(root.join("scripts.json"), scripts.to_string()).unwrap();
+
+        crate::config::init(Some(root.clone())).unwrap();
+        let good_path = PROFILE_JSONS_PATH.join("good.json");
+        let bad_path = PROFILE_JSONS_PATH.join("bad.json");
+        std::fs::create_dir_all(good_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &good_path,
+            serde_json::json!({
+                "outbounds": [{"type": "direct", "tag": "direct"}],
+                "route": {"final": "direct"},
+                "clashtui": {"meta": true}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            &bad_path,
+            serde_json::json!({
+                "outbounds": [{"type": "direct", "tag": "direct"}],
+                "route": {"final": "bad"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let mut data = crate::config::CONFIG.data.lock().unwrap();
+            data.core_type = crate::config::CoreType::Singbox;
+            data.insert("good", ProfileType::Singbox);
+            data.insert("bad", ProfileType::Singbox);
+            data.to_file().unwrap();
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // 1. Failing sing-box check must leave config.json and current profile untouched.
+            std::fs::write(&status_file, "active\n").unwrap();
+            let err = select_with_check(db::get("bad").unwrap(), || true)
+                .await
+                .unwrap_err();
+            assert!(format!("{err:#}").contains("invalid route target"));
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                r#"{"old": true}"#
+            );
+            assert_eq!(db::get_current().name, "Unknown");
+            assert!(!reload_log.exists());
+
+            // 2. Inactive service: validates merged config, atomically writes (preserving 0o640),
+            //    and does NOT run reload_core.
+            std::fs::write(&status_file, "inactive\n").unwrap();
+            let outcome = select_with_check(db::get("good").unwrap(), || true)
+                .await
+                .unwrap();
+            assert_eq!(outcome, SelectionOutcome::Saved);
+            assert_eq!(db::get_current().name, "good");
+            assert!(!reload_log.exists());
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o640, "atomic replace must preserve file permissions");
+            let saved: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+            assert!(saved.get("clashtui").is_none());
+            assert!(saved["experimental"]["clash_api"].is_object());
+            // Ensure no temporary files remain in runtime_dir.
+            let entries: Vec<_> = std::fs::read_dir(&runtime_dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(entries, [std::ffi::OsStr::new("config.json")]);
+
+            // 3. Active service: validates, writes, and invokes reload_core.
+            std::fs::write(&status_file, "active\n").unwrap();
+            let outcome = select_with_check(db::get("good").unwrap(), || true)
+                .await
+                .unwrap();
+            assert_eq!(outcome, SelectionOutcome::Reloaded);
+            assert_eq!(std::fs::read_to_string(&reload_log).unwrap(), "reloaded\n");
+        });
     }
 
     #[test]

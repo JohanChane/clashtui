@@ -183,6 +183,7 @@ pub(super) struct Profile {
     filter: Option<String>,
     updating: HashSet<String>,
     jump_target: Cell<Option<String>>,
+    pending_singbox_reload: bool,
 }
 
 impl Profile {
@@ -237,6 +238,20 @@ impl Page for Profile {
         .spawn_at(cx);
     }
 
+    fn on_sync(&mut self, commands: &mut crate::tui::commands::Commands) {
+        if !self.pending_singbox_reload {
+            return;
+        }
+        match commands.reload_singbox() {
+            Ok(()) => self.pending_singbox_reload = false,
+            Err(_) if commands.is_busy() => {}
+            Err(error) => {
+                self.pending_singbox_reload = false;
+                Confirm::err(format!("Config saved, but reload failed: {error:#}"));
+            }
+        }
+    }
+
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
         match event {
             Event::Init | Event::Shown | Event::File(FileEvent::ProfilesChanged) => {
@@ -279,7 +294,14 @@ impl Page for Profile {
                         Action::CopyPath => {
                             commands.submit(core, ActionRequest::Copy(super::path_text(&path)))
                         }
-                        Action::Select => commands.check_config(target, CheckPurpose::Apply),
+                        Action::Select => match core {
+                            crate::config::CoreType::Mihomo => {
+                                commands.check_config(target, CheckPurpose::Apply)
+                            }
+                            crate::config::CoreType::Singbox => {
+                                commands.select_singbox_profile(profile)
+                            }
+                        },
                         Action::Operation(Operation::Edit) => {
                             commands.submit(core, ActionRequest::EditFile(path))
                         }
@@ -619,12 +641,25 @@ mod actions {
             content.updating.remove(&name);
             match result {
                 Ok(upd) => {
+                    let is_singbox =
+                        crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
+                    if is_singbox
+                        && matches!(
+                            upd.selection,
+                            Some(Ok(crate::functions::file::profile::SelectionOutcome::Saved))
+                        )
+                    {
+                        content.pending_singbox_reload = true;
+                    }
                     let mut msg = format!("Updated: {}", upd.name);
                     if !upd.net_updates.is_empty() {
                         msg.push('\n');
                         msg.push_str(&crate::functions::file::net_resource::format_net_updates(
                             &upd.net_updates,
                         ));
+                    }
+                    if let Some(Err(sel_err)) = &upd.selection {
+                        msg.push_str(&format!("\nApply failed: {sel_err:#}"));
                     }
                     Confirm::title("Updated".to_owned())
                         .with_prompt(msg)
@@ -646,11 +681,21 @@ mod actions {
         }
 
         wrapper(move |content: &mut C| {
+            let is_singbox = crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
             let mut msgs = Vec::with_capacity(results.len());
+            let mut has_errors = false;
             for (name, result) in results {
                 content.updating.remove(&name);
                 match result {
                     Ok(upd) => {
+                        if is_singbox
+                            && matches!(
+                                upd.selection,
+                                Some(Ok(crate::functions::file::profile::SelectionOutcome::Saved))
+                            )
+                        {
+                            content.pending_singbox_reload = true;
+                        }
                         let mut msg = format!("Updated: {}", upd.name);
                         if !upd.net_updates.is_empty() {
                             msg.push('\n');
@@ -660,12 +705,18 @@ mod actions {
                                 ),
                             );
                         }
+                        if let Some(Err(sel_err)) = &upd.selection {
+                            has_errors = true;
+                            msg.push_str(&format!("\n  Apply failed: {sel_err:#}"));
+                        }
                         msgs.push(msg);
                     }
-                    Err(e) => msgs.push(format!("{name}: {e}")),
+                    Err(e) => {
+                        has_errors = true;
+                        msgs.push(format!("{name}: {e}"));
+                    }
                 }
             }
-            let has_errors = msgs.iter().any(|m| m.contains(':') && !m.contains(": ok"));
             let title = if has_errors {
                 "Updated (some failed)"
             } else {

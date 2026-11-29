@@ -60,6 +60,10 @@ impl Page for SrvCtlContent {
             CommandEvent::Script { target, .. } if target.changes_service => {
                 self.statuses[target.core.index()] = None
             }
+            CommandEvent::SingboxProfileApplied {
+                result: Ok(crate::functions::service::SingboxReloadOutcome::Reloaded(_)),
+                ..
+            } => self.statuses[CoreType::Singbox.index()] = None,
             CommandEvent::CoreSwitched { src, .. } => self.statuses[src.index()] = None,
             _ => (),
         }

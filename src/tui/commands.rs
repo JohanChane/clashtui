@@ -64,6 +64,11 @@ pub enum CommandEvent {
         dst: CoreType,
         result: Result<()>,
     },
+    SingboxProfileApplied {
+        task: TaskId,
+        saved: bool,
+        result: Result<crate::functions::service::SingboxReloadOutcome>,
+    },
     Failed {
         task: TaskId,
         error: String,
@@ -77,6 +82,7 @@ impl CommandEvent {
             | Self::Tested { task, .. }
             | Self::Checked { task, .. }
             | Self::CoreSwitched { task, .. }
+            | Self::SingboxProfileApplied { task, .. }
             | Self::Failed { task, .. } => *task,
         }
     }
@@ -86,6 +92,8 @@ enum Job {
     Test(ProfileTarget, bool),
     Check(ProfileTarget, CheckPurpose),
     SwitchCore(CoreType, CoreType),
+    SelectSingboxProfile(crate::config::database::Profile),
+    ReloadSingbox,
 }
 impl Job {
     fn is_query(&self) -> bool {
@@ -161,7 +169,42 @@ impl Job {
                     result,
                 }
             }
+            Self::SelectSingboxProfile(profile) => {
+                if let Err(error) =
+                    crate::functions::file::profile::save_singbox_selection_with_check(
+                        profile,
+                        crate::functions::file::profile::SingboxCheckMode::Required,
+                        cancel,
+                    )
+                {
+                    return CommandEvent::SingboxProfileApplied {
+                        task,
+                        saved: false,
+                        result: Err(error),
+                    };
+                }
+                reload_singbox_event(task, true, cancel)
+            }
+            Self::ReloadSingbox => reload_singbox_event(task, false, cancel),
         }
+    }
+}
+
+fn reload_singbox_event(task: TaskId, saved: bool, cancel: &AtomicBool) -> CommandEvent {
+    let result = crate::functions::service::reload_singbox_if_running(
+        scripts::get(),
+        cancel,
+        |config, request| {
+            config.execute(CoreType::Singbox, request, cancel, |spec| {
+                run(task, spec, cancel)
+            })
+        },
+        crate::functions::service::singbox_api_running,
+    );
+    CommandEvent::SingboxProfileApplied {
+        task,
+        saved,
+        result,
     }
 }
 struct Active {
@@ -214,6 +257,15 @@ impl Commands {
     }
     pub fn check_config(&mut self, target: ProfileTarget, purpose: CheckPurpose) -> Result<()> {
         self.enqueue(Job::Check(target, purpose))
+    }
+    pub fn select_singbox_profile(
+        &mut self,
+        profile: crate::config::database::Profile,
+    ) -> Result<()> {
+        self.enqueue(Job::SelectSingboxProfile(profile))
+    }
+    pub fn reload_singbox(&mut self) -> Result<()> {
+        self.enqueue(Job::ReloadSingbox)
     }
     fn enqueue(&mut self, job: Job) -> Result<()> {
         ensure!(!self.closing, "Commands are shutting down");
@@ -362,10 +414,16 @@ pub fn present(
     target: &ScriptTarget,
     result: &Result<ActionResult>,
 ) -> Result<Option<&'static str>> {
-    let result = match result {
-        Ok(result) => result,
+    match result {
+        Ok(result) => present_action(target, result),
         Err(error) => bail!("{}", error_text(error)),
-    };
+    }
+}
+
+pub fn present_action(
+    target: &ScriptTarget,
+    result: &ActionResult,
+) -> Result<Option<&'static str>> {
     let ActionResult::Completed { display, process } = result else {
         return Ok(None);
     };

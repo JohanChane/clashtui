@@ -55,6 +55,24 @@
       }
     },
     {
+      "id": "reload_core",
+      "cores": ["singbox"],
+      "cmd": {
+        "program": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${root}/windows/service.ps1",
+          "-Operation",
+          "reload",
+          "-ServiceName",
+          "${service_name}"
+        ]
+      }
+    },
+    {
       "id": "status_core",
       "cmd": {
         "program": "powershell.exe",

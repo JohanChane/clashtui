@@ -82,6 +82,7 @@ Filtering by core and label preserves array order. Custom IDs work without Rust 
 | `start_core` | Start; already running succeeds, missing service fails |
 | `stop_core` | Stop; already stopped or confirmed missing succeeds |
 | `restart_core` | Restart; may start a stopped service, missing service fails |
+| `reload_core` | Reload a running service in place (e.g. `SIGHUP` on Unix, restart on Windows for `singbox`); inactive is a no-op, missing fails |
 | `status_core` | Query runtime state |
 | `enable_autostart_core` | Enable persistent autostart, without starting now |
 | `disable_autostart_core` | Disable persistent autostart, without stopping now |
@@ -164,10 +165,10 @@ Command tracing is off by default. Use `/bin/sh -x service.sh restart system mih
 
 ## Platform behavior
 
-- systemd: enable/disable omit `--now`; user services do not enable linger automatically.
-- OpenRC: user queries and writes preserve `--user`, requiring manager support and `XDG_RUNTIME_DIR`. Only the `default` runlevel is changed.
-- launchd: lifecycle uses load/unload; persistent autostart uses enable/disable. User scope means login autostart. Manual start/restart uses `load -F` to run even when autostart is disabled, preserving the persistent enable/disable setting.
-- Windows: NSSM manages lifecycle; SCM queries state. Autostart uses AUTO_START/DEMAND_START. Service writes request UAC when needed; cancellation fails. PowerShell files use UTF-8 BOM, protocol output does not. ExecutionPolicy Bypass cannot override group policy.
+- systemd: enable/disable omit `--now`; user services do not enable linger automatically. `reload` runs `systemctl reload` (`SIGHUP`) when active.
+- OpenRC: user queries and writes preserve `--user`, requiring manager support and `XDG_RUNTIME_DIR`. Only the `default` runlevel is changed. `reload` runs `rc-service <service> reload` (`supervise-daemon --signal HUP`) when active.
+- launchd: lifecycle uses load/unload; persistent autostart uses enable/disable. User scope means login autostart. Manual start/restart uses `load -F` to run even when autostart is disabled, preserving the persistent enable/disable setting. `reload` sends `launchctl kill SIGHUP` when active.
+- Windows: NSSM manages lifecycle; SCM queries state. Autostart uses AUTO_START/DEMAND_START. Service writes request UAC when needed; cancellation fails. PowerShell files use UTF-8 BOM, protocol output does not. ExecutionPolicy Bypass cannot override group policy. `reload` restarts via NSSM when active because Windows has no `SIGHUP`.
 - Windows proxy: current-user HKCU settings plus a change broadcast; enabling and disabling are independent actions.
 
 Cancellation, timeout and spawn failures have distinct error kinds and retain bounded partial diagnostics. Silent mode still hides captured output. Failed terminal actions never forward partial raw stdout. Cleanup covers the managed Unix process group or Windows Job; escaped descendants are outside that boundary, and UAC tracking requires the bundled script to join the Job.

@@ -82,6 +82,7 @@ CONFIG_ROOT/
 | `start_core` | 启动；已运行成功，未安装失败 |
 | `stop_core` | 停止；已停止或已确认未安装成功 |
 | `restart_core` | 重启；已停止可启动，未安装失败 |
+| `reload_core` | 重载运行中的服务（Unix 对 `singbox` 发送 `SIGHUP`，Windows 重启服务）；已停止无操作成功，未安装失败 |
 | `status_core` | 查询运行状态 |
 | `enable_autostart_core` | 开启持久自启；不立即启动 |
 | `disable_autostart_core` | 关闭持久自启；不立即停止 |
@@ -164,10 +165,10 @@ Unix 默认配置通过 `/bin/sh` 调用脚本；脚本仅给需要 system 权�
 
 ## 平台边界
 
-- systemd：enable/disable 不带 `--now`；用户服务不自动设置 linger。
-- OpenRC：用户模式所有查询与写操作保留 `--user`，需管理器支持及 `XDG_RUNTIME_DIR`；只修改 `default` runlevel。
-- launchd：启停保留 load/unload；自启用 enable/disable。用户模式是登录自启。手动启动/重启使用 `load -F`，允许关闭自启后仍运行，并保留持久 enable/disable 设置。
-- Windows：NSSM 管理生命周期，SCM 查询状态；自启为 AUTO_START/DEMAND_START。写服务时按需 UAC，拒绝即失败。PowerShell 脚本 UTF-8 BOM，协议输出无 BOM；ExecutionPolicy Bypass 不覆盖组策略。
+- systemd：enable/disable 不带 `--now`；用户服务不自动设置 linger。运行中时 `reload` 调用 `systemctl reload`（`SIGHUP`）。
+- OpenRC：用户模式所有查询与写操作保留 `--user`，需管理器支持及 `XDG_RUNTIME_DIR`；只修改 `default` runlevel。运行中时 `reload` 调用 `rc-service <service> reload`（`supervise-daemon --signal HUP`）。
+- launchd：启停保留 load/unload；自启用 enable/disable。用户模式是登录自启。手动启动/重启使用 `load -F`，允许关闭自启后仍运行，并保留持久 enable/disable 设置。运行中时 `reload` 调用 `launchctl kill SIGHUP`。
+- Windows：NSSM 管理生命周期，SCM 查询状态；自启为 AUTO_START/DEMAND_START。写服务时按需 UAC，拒绝即失败。PowerShell 脚本 UTF-8 BOM，协议输出无 BOM；ExecutionPolicy Bypass 不覆盖组策略。因 Windows 无 `SIGHUP`，运行中时 `reload` 通过 NSSM 重启服务。
 - Windows 代理：以当前用户修改 HKCU 并广播变更；启用、关闭各自独立。
 
 取消、超时、启动失败具有不同错误类别，并保留有限的部分诊断。silent 仍隐藏捕获内容；terminal 失败不发送原始部分 stdout。清理只覆盖受管理的 Unix 进程组或 Windows Job；脱离者不在保证范围，UAC 追踪依赖附带脚本加入 Job。

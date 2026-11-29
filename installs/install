@@ -646,12 +646,27 @@ EOF_OPENRC
 pidfile="/run/${RC_SVCNAME}.pid"
 EOF_OPENRC
   fi
+  if [ "$core" = sing-box ]; then
+    cat <<'EOF_OPENRC'
+extra_started_commands="reload"
+EOF_OPENRC
+  fi
   cat <<'EOF_OPENRC'
 
 depend() {
     need net
 }
 EOF_OPENRC
+  if [ "$core" = sing-box ]; then
+    cat <<'EOF_OPENRC'
+
+reload() {
+    ebegin "Reloading $RC_SVCNAME"
+    $supervisor "$RC_SVCNAME" --signal HUP
+    eend $?
+}
+EOF_OPENRC
+  fi
 }
 
 # Pure rendering: only stdout changes. The caller publishes the returned content.

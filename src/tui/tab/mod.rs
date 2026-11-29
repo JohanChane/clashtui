@@ -67,8 +67,8 @@ macro_rules! newtype_tab {
                 self.0.deliver(event);
             }
             fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) { self.0.command_done(event); }
-            fn sync(&mut self, now: std::time::Instant) {
-                self.0.sync(now);
+            fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands) {
+                self.0.sync(now, commands);
             }
         }
     };
@@ -89,8 +89,8 @@ macro_rules! newtype_tab {
                 self.0.deliver(event);
             }
             fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) { self.0.command_done(event); }
-            fn sync(&mut self, now: std::time::Instant) {
-                self.0.sync(now);
+            fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands) {
+                self.0.sync(now, commands);
             }
         }
     };
@@ -107,7 +107,7 @@ pub(in crate::tui) trait TuiTab {
     fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect);
     fn deliver(&mut self, event: &crate::tui::event::Event);
     fn command_done(&mut self, event: &crate::tui::commands::CommandEvent);
-    fn sync(&mut self, now: std::time::Instant);
+    fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands);
 }
 
 pub(super) mod connections;
@@ -163,9 +163,9 @@ macro_rules! enum_dispatch {
         fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) {
             match self { $(Self::$item(inner) => inner.command_done(event),)+ }
         }
-        fn sync(&mut self, now: std::time::Instant) {
+        fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands) {
             match self {
-                $(Self::$item(inner) => inner.sync(now),)+
+                $(Self::$item(inner) => inner.sync(now, commands),)+
             }
         }
     }

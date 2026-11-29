@@ -3,8 +3,74 @@ use crate::{
     command,
     config::{CONFIG, CoreType},
 };
-use anyhow::{Result, ensure};
-use std::{ffi::OsString, path::Path, sync::atomic::AtomicBool};
+use anyhow::{Context, Result, ensure};
+use std::{
+    ffi::OsString,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub fn check_singbox_config_content(merged_json: &str, cancel: &AtomicBool) -> Result<()> {
+    let cfg = &CONFIG.cfg_file.singbox.core;
+    let mut tmp_path = None;
+    for _ in 0..8 {
+        let candidate = std::env::temp_dir().join(format!(
+            "clashtui-singbox-check-{}-{}.json",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                file.write_all(merged_json.as_bytes())
+                    .with_context(|| format!("Failed to write {}", candidate.display()))?;
+                file.flush()
+                    .with_context(|| format!("Failed to flush {}", candidate.display()))?;
+                tmp_path = Some(candidate);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Failed to create {}", candidate.display()));
+            }
+        }
+    }
+    let tmp_path =
+        tmp_path.ok_or_else(|| anyhow::anyhow!("Failed to allocate temporary check file"))?;
+    let _cleanup = TempFileGuard(tmp_path.clone());
+
+    let output = command::capture(
+        cfg.bin_path.as_ref(),
+        &[
+            "check".into(),
+            "-D".into(),
+            cfg.config_dir.clone().into(),
+            "-c".into(),
+            tmp_path.as_os_str().into(),
+        ],
+        cancel,
+    )?;
+    ensure!(
+        output.status.success(),
+        "{} configuration check failed ({}):\n{}",
+        CoreType::Singbox,
+        output.status,
+        output.captured.diagnostic()
+    );
+    Ok(())
+}
 
 pub fn test_config(
     profile_path: Option<&Path>,
@@ -53,51 +119,8 @@ pub fn check_config(core: CoreType, profile_path: &Path, cancel: &AtomicBool) ->
             )?
         }
         CoreType::Singbox => {
-            let cfg = &CONFIG.cfg_file.singbox.core;
-            // Strip clashtui metadata before check — sing-box rejects unknown fields
-            let check_path = if let Ok(content) = std::fs::read_to_string(profile_path) {
-                if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if value
-                        .as_object_mut()
-                        .is_some_and(|obj| obj.remove("clashtui").is_some())
-                    {
-                        let tmp = profile_path.with_file_name(format!(
-                            "{}.raw.json",
-                            profile_path
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("tmp")
-                        ));
-                        let _ = std::fs::write(
-                            &tmp,
-                            serde_json::to_string_pretty(&value).unwrap_or_default(),
-                        );
-                        tmp
-                    } else {
-                        profile_path.to_path_buf()
-                    }
-                } else {
-                    profile_path.to_path_buf()
-                }
-            } else {
-                profile_path.to_path_buf()
-            };
-
-            let output = command::capture(
-                cfg.bin_path.as_ref(),
-                &[
-                    "check".into(),
-                    "-D".into(),
-                    cfg.config_dir.clone().into(),
-                    "-c".into(),
-                    check_path.as_os_str().into(),
-                ],
-                cancel,
-            );
-            if check_path != profile_path {
-                let _ = std::fs::remove_file(&check_path);
-            }
-            output?
+            let merged = crate::functions::file::profile::render_singbox_config(profile_path)?;
+            return check_singbox_config_content(&merged, cancel);
         }
     };
     ensure!(

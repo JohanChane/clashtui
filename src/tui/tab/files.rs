@@ -65,8 +65,8 @@ impl crate::tui::tab::TuiTab for FileTab {
     fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) {
         self.0.command_done(event);
     }
-    fn sync(&mut self, now: std::time::Instant) {
-        self.0.sync(now);
+    fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands) {
+        self.0.sync(now, commands);
     }
 }
 

@@ -40,6 +40,21 @@
       }
     },
     {
+      "id": "reload_core",
+      "cores": [
+        "singbox"
+      ],
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/openrc/service.sh",
+          "reload",
+          "${scope}",
+          "${service_name}"
+        ]
+      }
+    },
+    {
       "id": "status_core",
       "cmd": {
         "program": "/bin/sh",

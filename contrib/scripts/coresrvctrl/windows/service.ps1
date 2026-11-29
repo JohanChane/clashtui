@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('start','stop','restart','status','enable-autostart','disable-autostart','install','uninstall')]
+    [ValidateSet('start','stop','restart','reload','status','enable-autostart','disable-autostart','install','uninstall')]
     [string]$Operation,
     [string]$ServiceName,
     [ValidateSet('mihomo','singbox')][string]$CoreType,
@@ -138,6 +138,7 @@ function Test-OperationComplete([string]$State) {
     switch ($Operation) {
         'start' { return $State -eq 'active' }
         'stop' { return ($State -eq 'missing') -or ((Get-CoreServiceStatus $ServiceName) -eq 'Stopped') }
+        'reload' { return $State -eq 'inactive' }
         'uninstall' { return $State -eq 'missing' }
         'install' { return $State -ne 'missing' }
         default { return $false }
@@ -226,6 +227,7 @@ function Main {
         'start' { Start-CoreService }
         'stop' { Stop-CoreService }
         'restart' { Restart-CoreService }
+        'reload' { Restart-CoreService }
         'enable-autostart' { Enable-CoreAutostart }
         'disable-autostart' { Disable-CoreAutostart }
         'install' { Install-CoreService }

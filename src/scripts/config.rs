@@ -286,4 +286,27 @@ mod tests {
         assert!(load(&dir).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn shipped_templates_define_hidden_singbox_reload_core() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for rel in [
+            "contrib/scripts/coresrvctrl/systemd/default.json",
+            "contrib/scripts/coresrvctrl/openrc/default.json",
+            "contrib/scripts/coresrvctrl/launchd/default.json",
+            "contrib/scripts/coresrvctrl/windows/system.json",
+        ] {
+            let text = std::fs::read_to_string(manifest_dir.join(rel))
+                .unwrap()
+                .replace("\"${scope}\"", "\"system\"");
+            let config = parse(&std::env::temp_dir(), &text).unwrap();
+            let reload = config
+                .actions
+                .iter()
+                .find(|action| action.id == "reload_core")
+                .unwrap_or_else(|| panic!("{rel} missing reload_core"));
+            assert!(reload.applies_to(CoreType::Singbox), "{rel}");
+            assert!(!reload.applies_to(CoreType::Mihomo), "{rel}");
+            assert!(reload.label.is_none(), "{rel} reload_core should be hidden");
+        }
+    }
 }

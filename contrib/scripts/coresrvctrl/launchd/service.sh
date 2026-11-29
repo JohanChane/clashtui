@@ -13,7 +13,7 @@ parse_arguments() {
     service=$3
 
     case "$operation" in
-        start|stop|restart|status|enable-autostart|disable-autostart) ;;
+        start|stop|restart|reload|status|enable-autostart|disable-autostart) ;;
         *) fail "Unknown operation: $operation" ;;
     esac
     case "$scope" in
@@ -141,6 +141,13 @@ restart_service() {
     load_service
 }
 
+reload_service() {
+    query_status
+    require_installed
+    [ "$state" = active ] || return 0
+    run_launchctl kill SIGHUP "$target"
+}
+
 print_status() {
     query_status
     printf '%s\n' "$state"
@@ -168,6 +175,7 @@ main() {
         start) start_service ;;
         stop) stop_service ;;
         restart) restart_service ;;
+        reload) reload_service ;;
         status) print_status ;;
         enable-autostart) enable_autostart ;;
         disable-autostart) disable_autostart ;;
