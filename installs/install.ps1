@@ -13,20 +13,30 @@
     GitHub repository for clashtui and contrib (default: JohanChane/clashtui)
 .PARAMETER Branch
     Branch for contrib resources (default: main)
+.PARAMETER NoPrompt
+    Download all optional items (templates, rules-dat) without prompting
+.PARAMETER Help
+    Show help message
 .EXAMPLE
-    .\install.ps1
-    .\install.ps1 -InstallDir "D:\MyTools\ClashTui"
-    .\install.ps1 -Core mihomo
+    .\installs\install.ps1
+.EXAMPLE
+    .\installs\install.ps1 -InstallDir "D:\MyTools\ClashTui"
+.EXAMPLE
+    .\installs\install.ps1 -Core mihomo -NoPrompt
 #>
 
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$InstallDir = "D:\ClashTui",
     [ValidateSet("mihomo", "sing-box", "all")]
     [string]$Core = "all",
     [string]$Repo = "JohanChane/clashtui",
     [string]$Branch = "main",
-    [switch]$NoPrompt
+    [switch]$NoPrompt,
+    [Alias("h")]
+    [switch]$Help,
+    [Parameter(DontShow = $true, ValueFromRemainingArguments = $true)]
+    [string[]]$RemainingArgs
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,6 +59,43 @@ function Write-Warn {
 function Write-ErrorLog {
     param([string]$Message)
     Write-Host "[ERROR] $Message" -ForegroundColor Red
+}
+
+# --- Help ---
+function Show-Help {
+    @'
+Usage: .\installs\install.ps1 [OPTIONS]
+
+Install ClashTui, proxy cores (mihomo, sing-box), and default configs on Windows.
+Does NOT manage Windows services (use ClashTui's CoreSrvCtl for that).
+
+Options:
+  -InstallDir <PATH>    Installation directory for binaries (default: D:\ClashTui)
+                        Must not contain spaces or be under Program Files.
+  -Core <TYPE>          Core type to install: mihomo, sing-box, all (default: all)
+  -Repo <OWNER/REPO>    GitHub repository for clashtui and contrib (default: JohanChane/clashtui)
+  -Branch <NAME>        Branch for contrib resources (default: main)
+  -NoPrompt             Download all optional items (templates, rules-dat) without prompting
+  -Help, -h, --help     Show this help message
+
+Examples:
+  .\installs\install.ps1
+  .\installs\install.ps1 -InstallDir "D:\MyTools\ClashTui"
+  .\installs\install.ps1 -Core mihomo -NoPrompt
+  iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core mihomo"
+'@
+}
+
+function Test-HelpRequested {
+    if ($Help) { return $true }
+    if ($RemainingArgs) {
+        foreach ($arg in $RemainingArgs) {
+            if ($arg -in @("--help", "-h", "-help", "/?", "-?")) {
+                return $true
+            }
+        }
+    }
+    return $false
 }
 
 # --- Validation ---
@@ -630,6 +677,16 @@ function Invoke-OptionalDownloads {
 
 # --- Main ---
 function Main {
+    if (Test-HelpRequested) {
+        Show-Help
+        return
+    }
+
+    if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
+        Write-ErrorLog "Unknown option: $($RemainingArgs[0]) (use -Help or --help for usage)"
+        exit 1
+    }
+
     if ((Get-OS) -ne "windows") {
         Write-ErrorLog "This script is for Windows only. Use the bash install script for Linux/macOS."
         exit 1
