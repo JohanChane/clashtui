@@ -1,20 +1,14 @@
-use super::extract_domain;
-use std::{fs::File, path::PathBuf};
-
 use crate::config::database::{Profile, ProfileType};
+use crate::functions::http::extract_domain;
+use std::{fs::File, path::PathBuf};
 
 impl Profile {
     pub fn local_path(&self) -> PathBuf {
-        use super::super::PROFILE_JSONS_PATH;
-        use super::PROFILE_YAMLS_PATH;
-        match super::profile_core(self) {
-            crate::config::CoreType::Mihomo => {
-                PROFILE_YAMLS_PATH.join(format!("{}.yaml", self.name))
-            }
-            crate::config::CoreType::Singbox => {
-                PROFILE_JSONS_PATH.join(format!("{}.json", self.name))
-            }
-        }
+        crate::config::profiles_dir(self.core).join(format!(
+            "{}.{}",
+            self.name,
+            self.core.profile_ext()
+        ))
     }
 
     pub fn load_local_profile(self) -> anyhow::Result<LocalProfile> {
@@ -87,7 +81,7 @@ impl LocalProfile {
 impl ProfileType {
     pub fn get_domain(&self) -> Option<String> {
         match self {
-            ProfileType::File | ProfileType::Singbox | ProfileType::Template { .. } => None,
+            ProfileType::File | ProfileType::Template { .. } => None,
             ProfileType::Url(url) => extract_domain(url).map(|s| s.to_owned()),
         }
     }

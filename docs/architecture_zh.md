@@ -5,7 +5,7 @@
 服务控制按[脚本协议](service_scripts_zh.md)执行。平台服务命令在 `contrib/scripts/coresrvctrl/`；Rust 仅保留通用配置、执行、终端与进程适配。
 
 
-`scripts/config` 保存只读定义，`scripts/variables` 解析本次调用变量，`scripts/action` 解释动作输入和状态协议。`command` 执行通用进程选项；内部检查用 capture，权限修复用 inherit。`tui/commands` 单任务调度并向 App 返回完成事件，`tui/term` 提供可取消的终端交接。`functions/service` 保留同步 CLI 桥接。安装器管理默认资源。
+`scripts/config` 保存只读定义，`scripts/variables` 接收调用方提供的 `ScriptEnv` 与端口解析回调展开变量，`scripts/action` 解释动作输入和状态协议。`command` 执行通用进程选项；配置检查用 capture，权限修复用 inherit。`tui/commands` 持有已加载的脚本配置，执行单任务调度并向 App 返回完成事件，`tui/term` 提供可取消的终端交接与终端模式恢复。`functions/service` 保留双核按需重载与同步 CLI 桥接。安装器管理默认资源。
 
 ## 技术栈
 
@@ -21,74 +21,58 @@
 
 ```
 src/
+├── main.rs              # 入口：五阶段启动流程
 ├── command.rs           # 通用进程执行：capture / inherit / run
 ├── command/             # Unix 进程组／Windows Job、信号作用域
-├── scripts.rs           # 启动时加载脚本配置
+├── config.rs            # 配置模块入口（按 CoreType 对称访问路径与端点）
+├── config/
+│   ├── core.rs          # CoreType 枚举、ConfigFile、MihomoOverride
+│   ├── database.rs      # ProfileManager（按核心分区隔离；ProfileType 为 File/Url/Template）
+│   ├── singbox.rs       # sing-box inbounds 解析与本地代理端口提取
+│   └── fs.rs            # 配置目录解析、atomic_write、load_save! 宏、文件名常量
+├── scripts.rs           # 内置动作 ID 常量与协议类型导出（无全局单例）
 ├── scripts/             # config.rs / variables.rs / action.rs
-├── main.rs              # 入口：五阶段启动流程
-├── cli.rs               # CLI 模块入口，re-exports from cli/
-│   └── cli/
-│       ├── handler.rs   # CLI 子命令处理（profile/service/mode/update）
-│       ├── widgets.rs   # CLI 交互组件（Confirm、Select）
-│       └── utils.rs     # 版本信息、shell 补全生成
-├── config.rs            # 配置模块入口，re-exports from config/
-│   └── config/
-│       ├── core.rs      # CoreType 枚举、core 配置
-│       ├── database.rs  # ProfileManager（Profile 持久化结构）
-│       └── util.rs      # 配置目录解析、load_save! 宏、文件路径常量
-├── functions.rs         # 业务逻辑入口，re-exports from functions/
-│   └── functions/
-│       ├── command.rs   # 核心 Test/Check；CLI restart/stop 入口
-│       ├── service.rs   # 同步 CLI 脚本桥接
-│       ├── file.rs      # 文件操作（Profile 导入/更新、Template 处理）
-│       └── restful.rs   # REST API 调用（config/mode/proxies/connections）
-├── tui.rs               # TUI 模块入口，re-exports from tui/
-│   └── tui/
-│       ├── app.rs       # App 结构体、事件循环（~50fps）、按键路由
-│       ├── commands.rs  # 单任务调度、完成事件
-│       ├── app/
-│       │   ├── actions.rs   # 全局动作、标签目标和默认绑定
-│       │   ├── hub.rs       # 标签页列表和 CoreMonitor；Init、Shown、Hidden、广播
-│       │   └── tests.rs     # 全局快捷键和标签标题回归测试
-│       ├── event.rs     # Event、CoreEvent、FileEvent、CoreStatus
-│       ├── event/
-│       │   └── bus.rs   # emit 和 Inbox
-│       ├── page.rs      # Page、Cx、Host、Tick
-│       ├── page/
-│       │   └── split.rs # 双页面容器（Profile 和 Template）
-│       ├── monitor.rs   # CoreMonitor 和状态快照
-│       ├── ops.rs       # 操作模块声明与统一事件约定
-│       ├── ops/
-│       │   ├── profile.rs     # Profile 选择与更新
-│       │   ├── config.rs      # 核心运行时配置修改
-│       │   └── connections.rs # 连接关闭与事件
-│       ├── key.rs       # 按键、类型化序列、默认绑定宏和统一加载入口
-│       ├── key/
-│       │   ├── defaults.rs  # 类型化单键和双键声明
-│       │   ├── config.rs    # 解析、覆盖、解绑、作用域内校验
-│       │   ├── runtime.rs # 统一绑定存储、ID 索引、全局冲突校验
-│       │   ├── matcher.rs   # App 持有的组合键状态机
-│       │   └── notation.rs  # 按键记法解析和显示
-│       ├── signals.rs   # OS 信号处理
-│       ├── input.rs     # 唯一输入线程；暂停后确认交接
-│       ├── term.rs      # 终端独占租约、恢复与挂起
-│       ├── theme.rs     # 主题加载
-│       ├── utils.rs     # 工具函数
-│       ├── popmsg.rs    # 弹窗定义（Confirm、Input 等）
-│       ├── widget/
-│       │   ├── mod.rs   # help、which、popmsg
-│       │   ├── help.rs  # 可滚动帮助面板
-│       │   ├── which.rs # 后续按键提示
-│       │   └── popmsg.rs   # 弹窗容器（渲染 + 事件分发）
-│       └── tab/
-│           ├── mod.rs   # Tab 枚举、newtype_tab!/enum_dispatch! 宏
-│           ├── status.rs     # 状态标签页
-│           ├── files.rs      # FileTab（Split: Profile + Template）
-│           ├── proxies.rs    # 代理标签页
-│           ├── connections.rs # 连接标签页
-│           ├── logs.rs       # 日志标签页
-│           ├── settings.rs   # 设置标签页
-│           └── srvctl.rs     # 核心服务控制标签页
+├── perms.rs             # Unix 启动核心目录权限检查与交互式 sudo 修复
+├── darwin_dns.rs        # macOS launchd sing-box TUN DNS 守护包装器
+├── functions.rs         # 无 UI 业务逻辑入口
+├── functions/
+│   ├── core_check.rs    # 双核合并配置校验（mihomo -t / sing-box check）
+│   ├── service.rs       # 双核按需重载状态机、代理端口探测与 CLI 脚本桥接
+│   ├── http.rs          # 外部订阅/资源 HTTP 下载、BasicAuth 与域名提取
+│   ├── file.rs          # 文件领域入口（net_resource / profile / template）
+│   ├── file/
+│   │   ├── net_resource.rs   # 远程 provider 资源提取与并发更新
+│   │   ├── profile.rs        # Profile CRUD、导入、更新与统一双核渲染落盘
+│   │   ├── profile/local.rs  # 本地 Profile 读写模型
+│   │   └── template.rs       # 模板占位符解析与展开（mihomo.rs / singbox.rs）
+│   ├── restful.rs       # 本地核心 Clash REST API 客户端（含核心匹配守卫）
+│   └── restful/         # types.rs / core_detect.rs / proxies.rs / utils.rs
+├── cli.rs               # CLI 参数定义与早期退出转发
+├── cli/
+│   ├── handler.rs       # CLI 子命令分派（profile/service/mode）
+│   ├── update.rs        # GitHub Release 版本检查与更新
+│   └── utils.rs         # 版本信息、shell 补全生成
+├── tui.rs               # TUI 模块入口
+└── tui/
+    ├── app.rs           # App 结构体、事件循环（~50fps）、按键路由
+    ├── app/
+    │   ├── actions.rs   # 全局动作、标签目标和默认绑定
+    │   ├── hub.rs       # 标签页列表和 CoreMonitor；Init、Shown、Hidden、广播
+    │   └── tests.rs     # 全局快捷键和标签标题回归测试
+    ├── commands.rs      # 单任务调度（持有 ScriptConfig）、完成事件与输出展示
+    ├── event.rs         # Event、CoreEvent、FileEvent、CoreStatus（+ event/bus.rs）
+    ├── page.rs          # Page、Cx、Host、Tick（+ page/split.rs）
+    ├── monitor.rs       # CoreMonitor 和双核服务状态快照
+    ├── ops.rs           # 共享业务操作与事件广播
+    ├── key.rs           # 按键、类型化序列、默认绑定宏和统一加载入口（+ key/*）
+    ├── signals.rs       # OS 信号处理
+    ├── input.rs         # 唯一输入线程；暂停后确认交接
+    ├── term.rs          # 终端独占租约、raw_mode 与 TerminalState 恢复
+    ├── theme.rs         # 主题加载
+    ├── utils.rs         # 通用格式化工具
+    ├── popup.rs         # 模态弹窗容器与弹窗实现（+ popup/{builder,wrapper,confirm,input,fzf}.rs）
+    ├── widget.rs        # 辅助浮层组件入口（+ widget/{help,which}.rs）
+    └── tab.rs           # Tab 枚举、newtype_tab!/enum_dispatch! 宏（+ tab/*）
 ```
 
 ## 启动流程（5 阶段）
@@ -117,8 +101,8 @@ src/
 ### 配置加载
 
 - `ConfigFile` — 从 `config.yaml` 加载核心路径和服务配置
-- `BasicInfo` — 从 `core_override_config.yaml` 加载 API 地址、密钥等
-- `ProfileManager` — 从 `clashtui.db` 加载 Profile 列表和当前选择
+- `MihomoOverride` / `core_override_config.json` — 分别加载两核的 API 地址、密钥和本地代理地址
+- `ProfileManager` — 从 `clashtui.db` 加载分核隔离的 Profile 列表和当前选择
 - 以上三者合并为 `Config` 结构体，通过 `config::CONFIG` 全局访问
 
 ### 持久化
@@ -196,11 +180,11 @@ src/
 
 | 宏 | 位置 | 用途 |
 |-----|------|------|
-| `tri!` | `tab/mod.rs` | 异步回调中的错误处理 |
+| `tri!` | `tab.rs` | 异步回调中的错误处理 |
 | `key_map!` | `key.rs` | 声明默认绑定和配置解析器；无运行时可变状态 |
-| `newtype_tab!` | `tab/mod.rs` | 生成包住 `Host` 的标签页包装器，实现 `TuiTab` |
-| `enum_dispatch!` | `tab/mod.rs` | 将各 Tab 枚举变体分发到 trait 方法 |
-| `load_save!` | `config/util.rs` | 为 YAML 配置类型生成 `from_file()` / `to_file()` |
+| `newtype_tab!` | `tab.rs` | 生成包住 `Host` 的标签页包装器，实现 `TuiTab` |
+| `enum_dispatch!` | `tab.rs` | 将各 Tab 枚举变体分发到 trait 方法 |
+| `load_save!` | `config/fs.rs` | 为 YAML 配置类型生成 `from_file()` / `to_file()` |
 
 ### key_map! 宏
 
@@ -220,14 +204,15 @@ src/
 
 ## 业务逻辑
 
-`functions/` 保留文件操作、核心配置检查、CLI 服务调用和 REST API：
+`functions/` 保留双核配置校验、服务重载桥接、外部 HTTP 下载、文件操作和本地核心 REST API：
 
 | 模块 | 职责 |
 |------|------|
-| `command` | 核心 Test/Check 使用 capture；保留 CLI restart/stop 入口 |
-| `file` | Profile 管理：导入、更新（下载 + 解析）、Template 展开、订阅类型检测 |
-| `service` | CLI 脚本桥接 |
-| `restful` | REST API：获取/设置 config、切换 proxies、查询 connections、获取日志 |
+| `core_check` | 双核合并配置校验（`mihomo -t` / `sing-box check`），通过 `command::capture` 执行 |
+| `service` | 双核按需重载状态机、代理端口探测与 CLI 脚本桥接 |
+| `http` | 外部订阅下载、BasicAuth 处理与域名提取 |
+| `file` | Profile 导入/更新/统一渲染落盘、远程资源拉取、Template 展开 |
+| `restful` | 本地核心 Clash REST API：获取/设置 config、切换 proxies、查询 connections、获取日志 |
 
 ## 构建脚本
 
@@ -243,6 +228,6 @@ src/
 
 1. 定义内容类型，实现 `BasicTabContent` 和 `TabContent`（或双面板 traits）。
 2. 在 `key/runtime.rs` 添加 `Scope`、`Action` 变体和配置加载器，并在 `key/config.rs` 注册配置作用域。
-3. 用 `key_map!` 声明默认绑定，用 `newtype_tab!(MyTab(Tab<MyContent>), MyScope)` 生成包装器；在 `tab/mod.rs` 的 `enum_dispatch!` 注册。
+3. 用 `key_map!` 声明默认绑定，用 `newtype_tab!(MyTab(MyContent), MyScope)` 生成包装器；在 `tab.rs` 的 `enum_dispatch!` 注册。
 4. 在 `App::new()` 添加标签实例，并更新 `TabTarget` 及默认切页绑定；两者顺序必须与标签列表一致。
 5. 双面板分别提供动作类型和作用域，由 `input_scope` 根据焦点选择有效表。

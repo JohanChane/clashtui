@@ -5,7 +5,7 @@ This document describes the code architecture of Clashtui for developers to unde
 Service control follows the [script protocol](service_scripts_en.md). Platform service commands live in `contrib/scripts/coresrvctrl/`; Rust handles generic configuration, execution, terminal ownership and process management.
 
 
-`scripts/config` loads immutable definitions, `scripts/variables` resolves one invocation, and `scripts/action` owns action inputs and status parsing. `command` runs neutral process specifications; internal checks use capture and permission repair uses inherit. `tui/commands` schedules one task and returns completion events to App; `tui/term` provides cancellable terminal handoff. `functions/service` preserves the synchronous CLI bridge. Installers own default resources.
+`scripts/config` loads immutable definitions, `scripts/variables` expands templates using caller-provided `ScriptEnv` and port resolver closures, and `scripts/action` owns action inputs and status parsing. `command` runs neutral process specifications; core checks use capture and permission repair uses inherit. `tui/commands` owns the loaded script config, schedules one task at a time, and returns completion events to App; `tui/term` provides cancellable terminal handoff and mode restoration. `functions/service` owns dual-core reload orchestration and the synchronous CLI bridge. Installers own default resources.
 
 ## Tech Stack
 
@@ -21,74 +21,58 @@ Service control follows the [script protocol](service_scripts_en.md). Platform s
 
 ```
 src/
+├── main.rs              # Entry point: five-phase startup flow
 ├── command.rs           # Neutral process engine: capture / inherit / run
 ├── command/             # Unix process groups / Windows Jobs and signal scopes
-├── scripts.rs           # Startup script configuration
+├── config.rs            # Config module entry (symmetric CoreType path & endpoint access)
+├── config/
+│   ├── core.rs          # CoreType enum, ConfigFile, MihomoOverride
+│   ├── database.rs      # ProfileManager (per-core isolated; ProfileType: File/Url/Template)
+│   ├── singbox.rs       # sing-box inbounds parser and local proxy port extraction
+│   └── fs.rs            # Config dir resolution, atomic_write, load_save! macro, filename constants
+├── scripts.rs           # Built-in action ID constants and protocol exports (no global state)
 ├── scripts/             # config.rs / variables.rs / action.rs
-├── main.rs              # Entry point: five-phase startup flow
-├── cli.rs               # CLI module entry, re-exports from cli/
-│   └── cli/
-│       ├── handler.rs   # CLI subcommand handling (profile/service/mode/update)
-│       ├── widgets.rs   # CLI interactive components (Confirm, Select)
-│       └── utils.rs     # Version info, shell completion generation
-├── config.rs            # Config module entry, re-exports from config/
-│   └── config/
-│       ├── core.rs      # CoreType enum and core configuration
-│       ├── database.rs  # ProfileManager (Profile persistence structures)
-│       └── util.rs      # Config dir resolution, load_save! macro, file path constants
-├── functions.rs         # Business logic entry, re-exports from functions/
-│   └── functions/
-│       ├── command.rs   # Core Test/Check; CLI restart/stop entry points
-│       ├── service.rs   # Synchronous CLI script bridge
-│       ├── file.rs      # File operations (Profile import/update, Template processing)
-│       └── restful.rs   # REST API calls (config/mode/proxies/connections)
-├── tui.rs               # TUI module entry, re-exports from tui/
-│   └── tui/
-│       ├── app.rs       # App struct, event loop (~50fps), key routing
-│       ├── commands.rs  # Single-task scheduling and completion events
-│       ├── app/
-│       │   ├── actions.rs   # Global actions, tab targets, and default bindings
-│       │   ├── hub.rs       # Tab list and CoreMonitor; Init, Shown, Hidden, broadcast
-│       │   └── tests.rs     # Global shortcut and tab-label regression tests
-│       ├── event.rs     # Event, CoreEvent, FileEvent, CoreStatus
-│       ├── event/
-│       │   └── bus.rs   # emit and Inbox
-│       ├── page.rs      # Page, Cx, Host, and Tick
-│       ├── page/
-│       │   └── split.rs # Two-page container (Profile and Template)
-│       ├── monitor.rs   # CoreMonitor and the status snapshot
-│       ├── ops.rs       # Operation modules and shared event contracts
-│       ├── ops/
-│       │   ├── profile.rs     # Profile selection and updates
-│       │   ├── config.rs      # Core runtime configuration changes
-│       │   └── connections.rs # Connection closing and events
-│       ├── key.rs       # Keys, typed sequences, default-binding macro, and loading entry point
-│       ├── key/
-│       │   ├── defaults.rs  # Typed single-key and chord declarations
-│       │   ├── config.rs    # Parsing, overrides, unbinding, scope validation
-│       │   ├── runtime.rs # Binding store, ID lookup tables, and global conflict validation
-│       │   ├── matcher.rs   # Pending-chord state owned by App
-│       │   └── notation.rs  # Key notation parsing and formatting
-│       ├── signals.rs   # OS signal handling
-│       ├── input.rs     # Single reader with acknowledged pause
-│       ├── term.rs      # Exclusive terminal lease, restoration and suspension
-│       ├── theme.rs     # Theme loading
-│       ├── utils.rs     # Utility functions
-│       ├── popmsg.rs    # Popup definitions (Confirm, Input, etc.)
-│       ├── widget/
-│       │   ├── mod.rs   # help, which, and popmsg
-│       │   ├── help.rs  # Scrollable help panel
-│       │   ├── which.rs # Pending-chord hints
-│       │   └── popmsg.rs   # Popup container (rendering + event dispatch)
-│       └── tab/
-│           ├── mod.rs   # Tab enum, newtype_tab!/enum_dispatch! macros
-│           ├── status.rs     # Status tab
-│           ├── files.rs      # FileTab (Split: Profile + Template)
-│           ├── proxies.rs    # Proxies tab
-│           ├── connections.rs # Connections tab
-│           ├── logs.rs       # Logs tab
-│           ├── settings.rs   # Settings tab
-│           └── srvctl.rs     # Core service control tab
+├── perms.rs             # Unix startup core directory permission checks and interactive sudo repair
+├── darwin_dns.rs        # macOS launchd sing-box TUN DNS supervisor wrapper
+├── functions.rs         # Headless business logic entry
+├── functions/
+│   ├── core_check.rs    # Dual-core merged config validation (mihomo -t / sing-box check)
+│   ├── service.rs       # Dual-core reload state machine, proxy port lookup, and CLI script bridge
+│   ├── http.rs          # External subscription/provider HTTP downloads, BasicAuth, domain parsing
+│   ├── file.rs          # File domain entry (net_resource / profile / template)
+│   ├── file/
+│   │   ├── net_resource.rs   # Remote provider extraction and parallel updates
+│   │   ├── profile.rs        # Profile CRUD, import, update, unified dual-core rendering & save
+│   │   ├── profile/local.rs  # Local profile disk model
+│   │   └── template.rs       # Placeholder resolution and expansion (mihomo.rs / singbox.rs)
+│   ├── restful.rs       # Local core Clash REST API client (including core mismatch guard)
+│   └── restful/         # types.rs / core_detect.rs / proxies.rs / utils.rs
+├── cli.rs               # Clap CLI definitions and early-exit dispatch
+├── cli/
+│   ├── handler.rs       # CLI subcommand dispatch (profile/service/mode)
+│   ├── update.rs        # GitHub Release version check and binary update
+│   └── utils.rs         # Version info and shell completion generation
+├── tui.rs               # TUI module entry
+└── tui/
+    ├── app.rs           # App struct, event loop (~50fps), key routing
+    ├── app/
+    │   ├── actions.rs   # Global actions, tab targets, and default bindings
+    │   ├── hub.rs       # Tab list and CoreMonitor; Init, Shown, Hidden, broadcast
+    │   └── tests.rs     # Global shortcut and tab-label regression tests
+    ├── commands.rs      # Single-task scheduler (owns ScriptConfig), completion events, presentation
+    ├── event.rs         # Event, CoreEvent, FileEvent, CoreStatus (+ event/bus.rs)
+    ├── page.rs          # Page, Cx, Host, and Tick (+ page/split.rs)
+    ├── monitor.rs       # CoreMonitor and dual-core service status snapshots
+    ├── ops.rs           # Shared operations and event broadcasts
+    ├── key.rs           # Keys, typed sequences, default-binding macro, loading (+ key/*)
+    ├── signals.rs       # OS signal handling
+    ├── input.rs         # Single reader with acknowledged pause
+    ├── term.rs          # Exclusive terminal lease, raw_mode, and TerminalState restoration
+    ├── theme.rs         # Theme loading
+    ├── utils.rs         # Formatting utilities
+    ├── popup.rs         # Modal popup container & definitions (+ popup/{builder,wrapper,confirm,input,fzf}.rs)
+    ├── widget.rs        # Overlay widgets entry (+ widget/{help,which}.rs)
+    └── tab.rs           # Tab enum, newtype_tab!/enum_dispatch! macros (+ tab/*)
 ```
 
 ## Startup Flow (5 Phases)
@@ -117,8 +101,8 @@ Priority from high to low:
 ### Config Loading
 
 - `ConfigFile` — Loads core paths and service config from `config.yaml`
-- `BasicInfo` — Loads API address, secret, etc. from `core_override_config.yaml`
-- `ProfileManager` — Loads Profile list and current selection from `clashtui.db`
+- `MihomoOverride` / `core_override_config.json` — Loads API address, secret, and local proxy address for each core
+- `ProfileManager` — Loads per-core isolated profile lists and current selections from `clashtui.db`
 - The three are merged into a `Config` struct, globally accessible via `config::CONFIG`
 
 ### Persistence
@@ -196,11 +180,11 @@ Popups use a `oneshot` channel pattern:
 
 | Macro | Location | Purpose |
 |-------|----------|---------|
-| `tri!` | `tab/mod.rs` | Error handling in async callbacks |
+| `tri!` | `tab.rs` | Error handling in async callbacks |
 | `key_map!` | `key.rs` | Declare default bindings and parsers, without mutable runtime state |
-| `newtype_tab!` | `tab/mod.rs` | Generate a tab wrapper around `Host`, implement `TuiTab` |
-| `enum_dispatch!` | `tab/mod.rs` | Dispatch Tab enum variants to trait methods |
-| `load_save!` | `config/util.rs` | Generate `from_file()` / `to_file()` for YAML config types |
+| `newtype_tab!` | `tab.rs` | Generate a tab wrapper around `Host`, implement `TuiTab` |
+| `enum_dispatch!` | `tab.rs` | Dispatch Tab enum variants to trait methods |
+| `load_save!` | `config/fs.rs` | Generate `from_file()` / `to_file()` for YAML config types |
 
 ### key_map! Macro
 
@@ -220,14 +204,15 @@ Use `#[cfg(feature = "tui")]` rather than `#[cfg(feature = "customized-theme")]`
 
 ## Business Logic
 
-File operations, core configuration checks, CLI service calls and REST APIs remain in `functions/`:
+Dual-core config validation, service reload bridging, external HTTP downloads, file operations, and local Clash REST APIs live in `functions/`:
 
 | Module | Responsibility |
 |--------|----------------|
-| `command` | Core Test/Check through capture; CLI restart/stop entry points |
-| `file` | Profile management: import, update (download + parse), Template expansion, subscription type detection |
-| `service` | Synchronous CLI script bridge |
-| `restful` | REST API: get/set config, switch proxies, query connections, get logs |
+| `core_check` | Dual-core merged config validation (`mihomo -t` / `sing-box check`) through `command::capture` |
+| `service` | Dual-core reload state machine, proxy port lookup, and synchronous CLI script bridge |
+| `http` | External subscription downloads, BasicAuth handling, and domain extraction |
+| `file` | Profile import/update/unified rendering, remote provider fetches, and Template expansion |
+| `restful` | Local core Clash REST API: get/set config, switch proxies, query connections, stream logs |
 
 ## Build Script
 
@@ -243,6 +228,6 @@ File operations, core configuration checks, CLI service calls and REST APIs rema
 
 1. Define content implementing `BasicTabContent` and `TabContent` (or the dual-panel traits).
 2. Add `Scope`, `Action`, and a configuration loader in `key/runtime.rs`; register the configuration scope in `key/config.rs`.
-3. Declare defaults with `key_map!`, generate the wrapper with `newtype_tab!(MyTab(Tab<MyContent>), MyScope)`, and register it in `tab/mod.rs`'s `enum_dispatch!`.
+3. Declare defaults with `key_map!`, generate the wrapper with `newtype_tab!(MyTab(MyContent), MyScope)`, and register it in `tab.rs`'s `enum_dispatch!`.
 4. Add the tab to `App::new()` and update `TabTarget` and default navigation bindings. Keep their order consistent with the tab list.
 5. Dual panels expose separate actions and scopes; `input_scope` selects the effective map by focus.

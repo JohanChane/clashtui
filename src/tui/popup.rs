@@ -5,10 +5,29 @@ use std::sync::{LazyLock, Mutex, mpsc};
 use tokio::sync::oneshot::Sender;
 
 mod builder;
+mod confirm;
+mod fzf;
+pub(crate) mod input;
 mod wrapper;
 
 pub use builder::MsgBuilder;
+pub use confirm::Confirm;
 use wrapper::{Prompt, Wrapped};
+
+mod dev {
+    pub(super) use super::{Msg, MsgBuilder, PopupLayout, Route};
+    pub(super) use crate::tui::Key;
+    pub use crossterm::event::KeyCode;
+    pub use ratatui::prelude::{Frame, Rect};
+    pub use ratatui::widgets::Block;
+    pub use tokio::sync::oneshot::Sender;
+}
+
+pub mod prelude {
+    pub use super::confirm::Confirm;
+    pub use super::fzf::FzfFinder;
+    pub use super::input::Input;
+}
 
 static PAIR: LazyLock<(mpsc::Sender<Wrapped>, Mutex<mpsc::Receiver<Wrapped>>)> =
     LazyLock::new(|| {
@@ -52,9 +71,7 @@ impl PopUp {
     pub fn check(&mut self) -> bool {
         !self.content.is_empty()
     }
-}
 
-impl PopUp {
     pub fn handle_key_event(&mut self, kv: &Key) {
         if let Some(instance) = self.content.last_mut() {
             match instance.handle_key_event(kv) {

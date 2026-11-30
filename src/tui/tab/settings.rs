@@ -42,7 +42,7 @@ impl Document for Action {
 }
 
 use crate::config::CoreType;
-use crate::functions::restful::config_struct::{Mode, TunStack};
+use crate::functions::restful::types::{Mode, TunStack};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsOp {

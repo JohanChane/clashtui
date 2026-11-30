@@ -1,55 +1,39 @@
-//! under the data folder:
-//! * [`BasicInfo`] mihomo/core_override_config.yaml
-//! * [`ProfileManager`] clashtui.db
-//! * [`log`] clashtui.log
-//! * [`ConfigFile`] config.yaml
-//! * `Folder` mihomo/profiles/
-//! * `Folder` mihomo/templates/
-//! * `Folder` sing-box/profiles/
-//! * `Folder` sing-box/templates/
-//! * `Folder` sing-box/proxy-providers/
+//! Under the data folder:
+//! * [`MihomoOverride`] `mihomo/core_override_config.yaml`
+//! * `sing-box/core_override_config.json`
+//! * [`ProfileManager`] `clashtui.db`
+//! * `clashtui.log`
+//! * [`ConfigFile`] `config.yaml`
+//! * `mihomo/profiles/`, `mihomo/templates/`
+//! * `sing-box/profiles/`, `sing-box/templates/`, `sing-box/proxy-providers/`
 
 use anyhow::{Context, Result, ensure};
 use core::*;
 use database::*;
+use fs::*;
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
     sync::{Mutex, OnceLock},
 };
-use util::*;
 
 mod core;
 #[macro_use]
-mod util;
+mod fs;
 
-pub use core::CoreType;
-pub use util::{atomic_write, check_startup_perms};
+pub use core::{CoreSection, CoreType};
+pub use fs::atomic_write;
 pub mod database;
 pub mod singbox;
 
-/// Load using [init]
+/// Load using [`init`].
 pub const CONFIG: Wrapper = Wrapper;
-
-static CORE_MISMATCH: AtomicBool = AtomicBool::new(false);
-
-/// API-layer guard. CoreMonitor is the only writer: true while status is Mismatch.
-pub fn set_core_mismatch(mismatch: bool) {
-    CORE_MISMATCH.store(mismatch, Ordering::Release);
-}
-
-/// True when the running core does not match the configured core type.
-/// Tabs should skip displaying API data when this returns true.
-pub fn is_core_mismatch() -> bool {
-    CORE_MISMATCH.load(Ordering::Acquire)
-}
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static _CONFIG: OnceLock<Config> = OnceLock::new();
 
-/// Wrapper around [Config], only purpose is to deref as [Config].
+/// Wrapper around [`Config`], only purpose is to deref as [`Config`].
 ///
-/// Do Not use it directly
+/// Do not use it directly.
 pub struct Wrapper;
 
 impl std::ops::Deref for Wrapper {
@@ -60,22 +44,24 @@ impl std::ops::Deref for Wrapper {
     }
 }
 
-/// Do Not use it directly, use [CONFIG] instead
+struct CoreEndpoint {
+    controller: String,
+    secret: Option<String>,
+    proxy_addr: Option<String>,
+}
+
+/// Do not use directly; use [`CONFIG`] instead.
 pub struct Config {
     pub cfg_file: ConfigFile,
     pub data: Mutex<ProfileManager>,
-    pub external_controller: String,
-    pub proxy_addr: String,
-    pub secret: Option<String>,
+    endpoints: [CoreEndpoint; 2],
     pub global_ua: Option<String>,
-    pub singbox_external_controller: String,
-    pub singbox_secret: Option<String>,
 }
 
 impl Config {
     fn load() -> Result<Self> {
         let mut cfg_file = ConfigFile::from_file()?;
-        let basic_info = BasicInfo::from_file()?;
+        let mihomo_override = MihomoOverride::from_file()?;
         let data: Mutex<ProfileManager> = ProfileManager::from_file()?.into();
 
         for core in CoreType::ALL {
@@ -94,10 +80,17 @@ impl Config {
             }
         }
 
-        let (singbox_controller, singbox_secret) = {
+        let mihomo_endpoint = CoreEndpoint {
+            controller: mihomo_override.external_controller(),
+            secret: mihomo_override.secret.clone().filter(|s| !s.is_empty()),
+            proxy_addr: mihomo_override.proxy_addr(),
+        };
+
+        let singbox_endpoint = {
+            let override_json = load_singbox_override().ok();
             let mut secret = None;
-            let controller = load_basic_singbox()
-                .ok()
+            let controller = override_json
+                .as_ref()
                 .and_then(|v| {
                     let clash_api = v.get("experimental")?.get("clash_api")?;
                     let controller = clash_api.get("external_controller")?.as_str()?.to_owned();
@@ -113,24 +106,33 @@ impl Config {
                     )
                 })
                 .unwrap_or_else(|| "127.0.0.1:9090".to_owned());
-            let url = if controller.starts_with("http") {
+            let controller = if controller.starts_with("http") {
                 controller
             } else {
                 format!("http://{controller}")
             };
-            (url, secret)
+            let proxy_addr = override_json
+                .as_ref()
+                .and_then(|v| singbox::proxy_addr(&singbox::parse_inbounds(v)))
+                .or_else(|| {
+                    let path = &cfg_file.singbox.core.config_path;
+                    (!path.is_empty())
+                        .then(|| singbox::load_inbounds(Path::new(path)).ok())
+                        .flatten()
+                        .and_then(|inbounds| singbox::proxy_addr(&inbounds))
+                });
+            CoreEndpoint {
+                controller,
+                secret,
+                proxy_addr,
+            }
         };
+
         Ok(Self {
             cfg_file,
             data,
-            external_controller: basic_info.get_external_controller(),
-            proxy_addr: basic_info
-                .get_proxy_addr()
-                .context("Failed to determine proxy port")?,
-            secret: basic_info.secret.filter(|s| !s.is_empty()),
-            global_ua: basic_info.global_ua,
-            singbox_external_controller: singbox_controller,
-            singbox_secret,
+            endpoints: [mihomo_endpoint, singbox_endpoint],
+            global_ua: mihomo_override.global_ua,
         })
     }
 
@@ -143,17 +145,15 @@ impl Config {
     }
 
     pub fn controller(&self, core: CoreType) -> &str {
-        match core {
-            CoreType::Mihomo => &self.external_controller,
-            CoreType::Singbox => &self.singbox_external_controller,
-        }
+        &self.endpoints[core.index()].controller
     }
 
     pub fn secret(&self, core: CoreType) -> Option<&str> {
-        match core {
-            CoreType::Mihomo => self.secret.as_deref(),
-            CoreType::Singbox => self.singbox_secret.as_deref(),
-        }
+        self.endpoints[core.index()].secret.as_deref()
+    }
+
+    pub fn proxy_addr(&self, core: CoreType) -> Option<&str> {
+        self.endpoints[core.index()].proxy_addr.as_deref()
     }
 
     pub fn controller_for_core(&self) -> &str {
@@ -162,6 +162,10 @@ impl Config {
 
     pub fn secret_for_core(&self) -> Option<&str> {
         self.secret(self.core_type())
+    }
+
+    pub fn proxy_addr_for_core(&self) -> Option<&str> {
+        self.proxy_addr(self.core_type())
     }
 }
 
@@ -207,13 +211,13 @@ pub fn init(base_path: Option<PathBuf>) -> Result<()> {
 
         let mihomo_override = core_subdir(path, CoreType::Mihomo).join(defs::CORE_OVERRIDE_FILE);
         if !mihomo_override.exists() {
-            fs::write(&mihomo_override, BasicInfo::DEFAULT)
+            fs::write(&mihomo_override, MihomoOverride::DEFAULT)
                 .with_context(|| format!("Failed to write {}", mihomo_override.display()))?;
         }
         let singbox_override =
             core_subdir(path, CoreType::Singbox).join(defs::CORE_OVERRIDE_SINGBOX_FILE);
         if !singbox_override.exists() {
-            fs::write(&singbox_override, DEFAULT_SINGBOX_BASIC_CONFIG)
+            fs::write(&singbox_override, DEFAULT_SINGBOX_OVERRIDE_CONFIG)
                 .with_context(|| format!("Failed to write {}", singbox_override.display()))?;
         }
         let db = path.join(defs::DATA_FILE);
@@ -239,10 +243,13 @@ pub fn init_config() -> Result<()> {
     fs::create_dir_all(&mihomo)?;
     fs::create_dir_all(&singbox)?;
 
-    fs::write(mihomo.join(defs::CORE_OVERRIDE_FILE), BasicInfo::DEFAULT)?;
+    fs::write(
+        mihomo.join(defs::CORE_OVERRIDE_FILE),
+        MihomoOverride::DEFAULT,
+    )?;
     fs::write(
         singbox.join(defs::CORE_OVERRIDE_SINGBOX_FILE),
-        DEFAULT_SINGBOX_BASIC_CONFIG,
+        DEFAULT_SINGBOX_OVERRIDE_CONFIG,
     )?;
     const DEFAULT_TEMPLATE_PPG: &str =
         include_str!("../contrib/default_configs/template_proxy_providers.yaml");
@@ -256,12 +263,16 @@ pub fn init_config() -> Result<()> {
     )?;
     ConfigFile::default().to_file()?;
     ProfileManager::default().to_file()?;
-    crate::tui::keymap_init()?;
+    fs::write(
+        keymap_path(),
+        "# Optional overrides; unlisted bindings keep their defaults.\n\
+         # Example: logs: [{on: x, action: Clear, desc: Clear logs}]\n{}\n",
+    )?;
 
     fs::create_dir(mihomo.join(defs::TEMPLATE_DIR))?;
-    fs::create_dir(mihomo.join(defs::PROFILE_YAMLS_DIR))?;
+    fs::create_dir(mihomo.join(defs::PROFILES_DIR))?;
     fs::create_dir(singbox.join(defs::TEMPLATE_DIR))?;
-    fs::create_dir(singbox.join(defs::PROFILE_JSONS_DIR))?;
+    fs::create_dir(singbox.join(defs::PROFILES_DIR))?;
     fs::create_dir(singbox.join(defs::PROXY_PROVIDERS_DIR))?;
 
     Ok(())
@@ -275,67 +286,58 @@ fn core_subdir(base: &Path, core_type: CoreType) -> PathBuf {
 pub fn theme_path() -> PathBuf {
     DATA_DIR.get().unwrap().join(defs::THEME_FILE)
 }
-fn mihomo_dir() -> PathBuf {
-    core_data_dir(CoreType::Mihomo)
-}
-fn singbox_dir() -> PathBuf {
-    core_data_dir(CoreType::Singbox)
-}
+
 pub fn config_dir_path() -> PathBuf {
     DATA_DIR.get().unwrap().clone()
 }
-pub fn core_data_dir(core_type: CoreType) -> PathBuf {
-    core_subdir(DATA_DIR.get().unwrap(), core_type)
+
+pub fn core_data_dir(core: CoreType) -> PathBuf {
+    core_subdir(DATA_DIR.get().unwrap(), core)
 }
-pub fn template_path() -> PathBuf {
-    mihomo_dir().join(defs::TEMPLATE_DIR)
+
+pub fn templates_dir(core: CoreType) -> PathBuf {
+    core_data_dir(core).join(defs::TEMPLATE_DIR)
 }
-pub fn singbox_template_path() -> PathBuf {
-    singbox_dir().join(defs::TEMPLATE_DIR)
+
+pub fn profiles_dir(core: CoreType) -> PathBuf {
+    core_data_dir(core).join(defs::PROFILES_DIR)
 }
-pub fn profile_yamls_path() -> PathBuf {
-    mihomo_dir().join(defs::PROFILE_YAMLS_DIR)
-}
-pub fn profile_jsons_path() -> PathBuf {
-    singbox_dir().join(defs::PROFILE_JSONS_DIR)
-}
+
 pub fn singbox_proxy_providers_path() -> PathBuf {
-    singbox_dir().join(defs::PROXY_PROVIDERS_DIR)
+    core_data_dir(CoreType::Singbox).join(defs::PROXY_PROVIDERS_DIR)
 }
-pub fn singbox_core_override_path() -> PathBuf {
-    singbox_dir().join(defs::CORE_OVERRIDE_SINGBOX_FILE)
+
+pub fn core_override_path(core: CoreType) -> PathBuf {
+    match core {
+        CoreType::Mihomo => core_data_dir(core).join(defs::CORE_OVERRIDE_FILE),
+        CoreType::Singbox => core_data_dir(core).join(defs::CORE_OVERRIDE_SINGBOX_FILE),
+    }
 }
-pub fn load_basic() -> anyhow::Result<serde_yml::Mapping> {
-    let fp = std::fs::File::open(mihomo_dir().join(defs::CORE_OVERRIDE_FILE))?;
+
+pub fn load_mihomo_override() -> anyhow::Result<serde_yml::Mapping> {
+    let fp = std::fs::File::open(core_override_path(CoreType::Mihomo))?;
     serde_yml::from_reader(fp).map_err(Into::into)
 }
-pub fn load_basic_singbox() -> anyhow::Result<serde_json::Value> {
-    let fp = std::fs::File::open(singbox_dir().join(defs::CORE_OVERRIDE_SINGBOX_FILE))?;
+
+pub fn load_singbox_override() -> anyhow::Result<serde_json::Value> {
+    let fp = std::fs::File::open(core_override_path(CoreType::Singbox))?;
     serde_json::from_reader(fp).map_err(Into::into)
 }
-pub const DEFAULT_SINGBOX_BASIC_CONFIG: &str =
+
+pub const DEFAULT_SINGBOX_OVERRIDE_CONFIG: &str =
     include_str!("../contrib/default_configs/sing-box/core_override_config_no_tun.json");
 
 pub fn keymap_path() -> PathBuf {
     DATA_DIR.get().unwrap().join(defs::KEYMAP_FILE)
 }
 
-load_save!(BasicInfo, defs::CORE_OVERRIDE_FILE, no_save, "mihomo");
+load_save!(MihomoOverride, defs::CORE_OVERRIDE_FILE, no_save, "mihomo");
 load_save!(ConfigFile, defs::CONFIG_FILE);
 load_save!(ProfileManager, defs::DATA_FILE, no_save);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn core_mismatch_flag_toggle() {
-        assert!(!is_core_mismatch());
-        set_core_mismatch(true);
-        assert!(is_core_mismatch());
-        set_core_mismatch(false);
-        assert!(!is_core_mismatch());
-    }
 
     #[test]
     fn core_subdir_uses_expected_directory_names() {

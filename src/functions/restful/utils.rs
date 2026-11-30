@@ -11,7 +11,7 @@ pub fn request(
     sub_url: &str,
     payload: Option<String>,
 ) -> Result<minreq::Response> {
-    if sub_url != "/version" && crate::config::is_core_mismatch() {
+    if sub_url != "/version" && is_core_mismatch() {
         return Err(minreq::Error::IoError(std::io::Error::other(
             "core mismatch",
         )));

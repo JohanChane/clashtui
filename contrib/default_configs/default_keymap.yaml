@@ -22,7 +22,7 @@ app:
   - {on: "q", action: Quit}
   - {on: "?", action: Help}
   - {on: ["<C-g>", "c"], action: OpenClashtuiCoreDir}
-  - {on: ["<C-g>", "m"], action: OpenCoreDir}
+  - {on: ["<C-g>", "m"], action: OpenCoreConfigDir}
   - {on: ["<C-g>", "f"], action: RestartCoreService}
   - {on: ["<C-g>", "t"], action: CloseAllConnections}
 
@@ -73,7 +73,7 @@ connections:
     action: SortByUlSpeed
     desc: Sort by Ul Speed
   - on: ["s", "r"]
-    action: SortReset
+    action: ResetSort
     desc: Reset Sort
   - on: "/"
     action: Search
@@ -117,7 +117,7 @@ file:
       action: Select
       desc: Select
     - on: "i"
-      action: Add
+      action: Import
       desc: Import (URL or file)
     - on: "D"
       action: Delete
@@ -134,9 +134,6 @@ file:
     - on: "/"
       action: Search
       desc: Search/Filter
-    - on: "t"
-      action: Test
-      desc: Test
     - on: "c"
       action: Check
       desc: Check config
@@ -147,7 +144,7 @@ file:
       action: GoTop
       desc: Go to top
     - on: "G"
-      action: GoEnd
+      action: GoBottom
       desc: Go to bottom
     - on: "P"
       action: ToggleNoPp
@@ -207,7 +204,7 @@ file:
       action: GoTop
       desc: Go to top
     - on: "G"
-      action: GoEnd
+      action: GoBottom
       desc: Go to bottom
     - on: "/"
       action: Search

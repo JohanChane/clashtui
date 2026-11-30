@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::time::Instant;
 
+use crate::scripts::ScriptConfig;
 use crate::tui::event::Event;
 use crate::tui::monitor::CoreMonitor;
 use crate::tui::tab::TuiTab;
@@ -13,7 +15,7 @@ pub(in crate::tui::app) struct Hub {
 }
 
 impl Hub {
-    pub fn new() -> Self {
+    pub fn new(scripts: Arc<Result<ScriptConfig, String>>) -> Self {
         Self {
             tabs: vec![
                 StatusTab::default().into(),
@@ -22,7 +24,7 @@ impl Hub {
                 ConnectionsTab::default().into(),
                 LogsTab::default().into(),
                 SettingsTab::default().into(),
-                CoreSrvCtlTab::default().into(),
+                CoreSrvCtlTab::new(scripts).into(),
             ],
             shown: 0,
             monitor: CoreMonitor::start(),

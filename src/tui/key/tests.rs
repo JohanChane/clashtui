@@ -254,21 +254,20 @@ mod configuration {
     #[test]
     fn file_actions_use_plain_names_and_reject_nested_actions() {
         for (name, description) in [
-            ("Add", "Import (URL or file)"),
+            ("Import", "Import (URL or file)"),
             ("Delete", "Delete"),
             ("Edit", "Edit"),
             ("Preview", "Preview"),
             ("Update", "Update"),
             ("UpdateAll", "Update all"),
             ("Search", "Search/Filter"),
-            ("Test", "Test"),
             ("Check", "Check config"),
             ("FzfFind", "Find profile"),
             ("ToggleNoPp", "Toggle no proxy-provider"),
             ("ToggleUpdateWithProxy", "Toggle update with proxy"),
             ("Traffic", "Show traffic"),
             ("GoTop", "Go to top"),
-            ("GoEnd", "Go to bottom"),
+            ("GoBottom", "Go to bottom"),
         ] {
             let input = serde_yml::from_str(&format!("- {{on: x, action: {name}}}")).unwrap();
             let docs = scope_docs(Scope::Profile, input).unwrap();

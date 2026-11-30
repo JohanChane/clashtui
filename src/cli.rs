@@ -1,8 +1,6 @@
 mod handler;
-#[cfg(target_os = "macos")]
-mod singbox_dns;
+mod update;
 mod utils;
-mod widgets;
 
 pub use handler::handle_cli;
 
@@ -14,9 +12,7 @@ pub use handler::handle_cli;
     about,
     after_help=concat!("If you have any question or suggestion, please visit ", env!("CARGO_PKG_REPOSITORY"))
 )]
-/// Mihomo (Clash.Meta) TUI Client
-///
-/// A tool for mihomo, also support other Clash API
+/// TUI & CLI client for Mihomo and sing-box.
 pub struct Cmds {
     #[command(subcommand)]
     pub(crate) command: Option<ArgCommand>,
@@ -51,7 +47,7 @@ pub fn from_env() -> Cmds {
 }
 
 impl Cmds {
-    /// `--generate_shell_completion` and `migrate`
+    /// Handle `--generate-shell-completion` and internal early-exit subcommands.
     pub fn handle_early_exit(self) -> Option<Self> {
         if let Some(generate_shell_completion) = self.generate_shell_completion {
             utils::gen_complete(generate_shell_completion);
@@ -61,7 +57,7 @@ impl Cmds {
 
         #[cfg(target_os = "macos")]
         if let Some(ArgCommand::SingboxDarwinRun { config, args }) = self.command {
-            let code = singbox_dns::run(&config, &args);
+            let code = crate::darwin_dns::run(&config, &args);
             std::process::exit(code);
         }
 
@@ -141,8 +137,6 @@ pub(crate) enum ProfileTypeFilter {
     Url,
     /// template-based profiles
     Template,
-    /// sing-box profiles
-    Singbox,
 }
 
 impl ProfileTypeFilter {
@@ -158,9 +152,6 @@ impl ProfileTypeFilter {
             ) | (
                 ProfileTypeFilter::Template,
                 crate::config::database::ProfileType::Template { .. },
-            ) | (
-                ProfileTypeFilter::Singbox,
-                crate::config::database::ProfileType::Singbox
             )
         )
     }

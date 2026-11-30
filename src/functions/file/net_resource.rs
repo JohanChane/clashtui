@@ -38,7 +38,7 @@ pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
     updates
         .iter()
         .map(|u| {
-            let domain = extract_domain(&u.url).unwrap_or(&u.url);
+            let domain = crate::functions::http::extract_domain(&u.url).unwrap_or(&u.url);
             if u.ok {
                 format!("  {} {} {}: ok", u.section, u.name, domain)
             } else {
@@ -53,13 +53,6 @@ pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn extract_domain(url: &str) -> Option<&str> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    rest.split('/').next()
 }
 
 pub trait ExtractNetResources {

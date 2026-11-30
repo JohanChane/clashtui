@@ -1,5 +1,5 @@
 use super::dev::*;
-use crate::tui::{theme::Theme, widget::popmsg::PopupLayout};
+use crate::tui::theme::Theme;
 use ratatui::{
     layout::{Constraint, Layout, Margin},
     text::Line,

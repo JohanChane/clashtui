@@ -35,6 +35,13 @@ impl CoreType {
             Self::Singbox => 1,
         }
     }
+
+    pub const fn profile_ext(self) -> &'static str {
+        match self {
+            Self::Mihomo => "yaml",
+            Self::Singbox => "json",
+        }
+    }
 }
 
 impl std::fmt::Display for CoreType {
@@ -129,7 +136,7 @@ impl Default for ConfigFile {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct BasicInfo {
+pub struct MihomoOverride {
     external_controller: String,
     mixed_port: Option<u32>,
     port: Option<u32>,
@@ -138,12 +145,12 @@ pub struct BasicInfo {
     pub global_ua: Option<String>,
 }
 
-impl BasicInfo {
+impl MihomoOverride {
     const LOCALHOST: &str = "127.0.0.1";
     pub const DEFAULT: &str =
         include_str!("../../contrib/default_configs/mihomo/core_override_config_no_tun.yaml");
 
-    pub fn get_external_controller(&self) -> String {
+    pub fn external_controller(&self) -> String {
         let str = self
             .external_controller
             .strip_prefix("http://")
@@ -155,7 +162,7 @@ impl BasicInfo {
         }
     }
 
-    pub fn get_proxy_addr(&self) -> Option<String> {
+    pub fn proxy_addr(&self) -> Option<String> {
         match self.mixed_port.or(self.port) {
             Some(p) => Some(format!("http://{}:{p}", Self::LOCALHOST)),
             None => self

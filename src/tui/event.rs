@@ -1,6 +1,6 @@
 //! All events a page can receive. Match a variant in `on_event` to subscribe to it.
 
-use crate::config::{CONFIG, CoreType};
+use crate::config::{CONFIG, CoreType, database::Profile};
 
 mod bus;
 pub(in crate::tui) use bus::{Inbox, emit};
@@ -43,6 +43,8 @@ pub enum CoreEvent {
 pub enum FileEvent {
     /// Profile list or metadata changed: import, delete, update, select, toggle options, or generate from a template.
     ProfilesChanged,
+    /// The active profile's files finished updating and should be re-applied through `Commands`.
+    ActiveProfileUpdated(Profile),
 }
 
 /// Current state of the configured core, combining service and API status:

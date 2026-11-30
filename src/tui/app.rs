@@ -7,10 +7,10 @@ use super::*;
 #[cfg(test)]
 pub(in crate::tui) use actions::TabTarget;
 pub(in crate::tui) use actions::{AppAction, km};
+use popup::{Confirm, PopUp};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tab::TuiTab;
 use widget::help::HelpPanel;
-use widget::popmsg::PopUp;
 
 // 50fps
 const TICK_RATE: std::time::Duration = std::time::Duration::from_millis(20);
@@ -21,6 +21,7 @@ pub(crate) static QUIT: AtomicBool = AtomicBool::new(false);
 pub struct App {
     hub: Hub,
     commands: commands::Commands,
+    pending_apply: Option<crate::config::database::Profile>,
     status_due: [std::time::Instant; 2],
     next_status: usize,
     copy_notice: Option<(&'static str, std::time::Instant)>,
@@ -32,9 +33,17 @@ pub struct App {
 
 impl App {
     fn new() -> Self {
+        let scripts = std::sync::Arc::new(
+            crate::scripts::config::load(&crate::config::config_dir_path())
+                .map_err(|error| format!("{error:#}")),
+        );
+        if let Err(error) = scripts.as_ref() {
+            log::warn!("{error}");
+        }
         Self {
-            hub: Hub::new(),
-            commands: commands::Commands::default(),
+            hub: Hub::new(std::sync::Arc::clone(&scripts)),
+            commands: commands::Commands::new(scripts),
+            pending_apply: None,
             status_due: [std::time::Instant::now(); 2],
             next_status: crate::config::CONFIG.core_type().index(),
             copy_notice: None,
@@ -210,9 +219,18 @@ impl App {
     }
 
     fn on_event(&mut self, event: event::Event) {
-        if self.switched_core.is_none() {
-            self.hub.dispatch(&event);
+        if self.switched_core.is_some() {
+            return;
         }
+        if let event::Event::File(event::FileEvent::ActiveProfileUpdated(profile)) = event {
+            if self.commands.is_busy() {
+                self.pending_apply = Some(profile);
+            } else if let Err(error) = self.commands.apply_profile(profile, false) {
+                Confirm::err(format!("Apply failed: {error:#}"));
+            }
+            return;
+        }
+        self.hub.dispatch(&event);
     }
 
     fn handle_action(&mut self, action: AppAction) {
@@ -233,11 +251,35 @@ impl App {
             AppAction::Help => self.help.toggle(),
             AppAction::Global(action) => {
                 if let Err(error) = action.execute(&mut self.commands) {
-                    popmsg::prelude::Confirm::err(format!("{error:#}"));
+                    Confirm::err(format!("{error:#}"));
                 }
             }
         }
     }
+
+    fn invalidate_service_status(&mut self, core: crate::config::CoreType) {
+        self.status_due[core.index()] = std::time::Instant::now();
+        monitor::set_service_status(core, None);
+        event::emit(event::CoreEvent::ServiceCommandDone);
+    }
+
+    fn finish_script_action(
+        &mut self,
+        target: &commands::ScriptTarget,
+        result: &anyhow::Result<crate::scripts::ActionResult>,
+    ) -> anyhow::Result<()> {
+        if target.changes_service {
+            self.invalidate_service_status(target.core);
+        }
+        if let Some(message) = commands::present(target, result)? {
+            self.copy_notice = Some((
+                message,
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+            ));
+        }
+        Ok(())
+    }
+
     fn sync(&mut self) {
         if self.switched_core.is_some() {
             return;
@@ -266,61 +308,39 @@ impl App {
                         Ok(crate::functions::service::CoreReloadOutcome::ReloadedScript(
                             action_result,
                         )) => {
-                            self.status_due[core.index()] = std::time::Instant::now();
-                            monitor::set_service_status(*core, None);
-                            event::emit(event::CoreEvent::ServiceCommandDone);
+                            self.invalidate_service_status(*core);
                             let target = commands::ScriptTarget {
                                 core: *core,
-                                id: "reload_core".into(),
+                                id: crate::scripts::id::RELOAD_CORE.into(),
                                 path: None,
                                 copy: false,
                                 changes_service: true,
                             };
                             match commands::present_action(&target, action_result) {
                                 Ok(_) => event::emit(event::CoreEvent::ConfigChanged),
-                                Err(error) => popmsg::prelude::Confirm::err(format!(
+                                Err(error) => Confirm::err(format!(
                                     "Config saved, but {} reload_core failed: {error:#}",
                                     core.id()
                                 )),
                             }
                         }
-                        Err(error) => popmsg::prelude::Confirm::err(commands::error_text(error)),
+                        Err(error) => Confirm::err(commands::error_text(error)),
                     }
                 }
                 CommandEvent::Script { target, result, .. } => {
-                    if target.changes_service {
-                        self.status_due[target.core.index()] = std::time::Instant::now();
-                        monitor::set_service_status(target.core, None);
-                        event::emit(event::CoreEvent::ServiceCommandDone);
-                    }
-                    match commands::present(target, result) {
-                        Ok(Some(message)) => {
-                            self.copy_notice = Some((
-                                message,
-                                std::time::Instant::now() + std::time::Duration::from_secs(3),
-                            ))
-                        }
-                        Ok(None) => (),
-                        Err(error) => popmsg::prelude::Confirm::err(format!("{error:#}")),
+                    if let Err(error) = self.finish_script_action(target, result) {
+                        Confirm::err(format!("{error:#}"));
                     }
                 }
-                CommandEvent::Tested { target, result, .. } => match result {
-                    Ok(text) => {
-                        popmsg::prelude::Confirm::title(format!("Test: {}", target.name))
-                            .with_prompt(text.clone())
-                            .build_and_send();
-                    }
-                    Err(error) => popmsg::prelude::Confirm::err(commands::error_text(error)),
-                },
-                CommandEvent::Checked { target, result, .. } => match result {
+                CommandEvent::Checked { name, result, .. } => match result {
                     Ok(()) => {
-                        popmsg::prelude::Confirm::title("Check Passed".into())
-                            .with_prompt(target.name.clone())
+                        Confirm::title("Check Passed".into())
+                            .with_prompt(name.clone())
                             .build_and_send();
                     }
-                    Err(error) => popmsg::prelude::Confirm::err(commands::error_text(error)),
+                    Err(error) => Confirm::err(commands::error_text(error)),
                 },
-                CommandEvent::Failed { error, .. } => popmsg::prelude::Confirm::err(error.clone()),
+                CommandEvent::Failed { error, .. } => Confirm::err(error.clone()),
                 CommandEvent::Status { core, result, .. } => {
                     match result {
                         Ok(report) => {
@@ -344,9 +364,9 @@ impl App {
             return;
         }
         if !self.commands.is_busy() {
-            if let Some(profile) = ops::profile::take_pending_apply() {
+            if let Some(profile) = self.pending_apply.take() {
                 if let Err(error) = self.commands.apply_profile(profile, false) {
-                    popmsg::prelude::Confirm::err(format!("Apply failed: {error:#}"));
+                    Confirm::err(format!("Apply failed: {error:#}"));
                 }
             } else {
                 let now = std::time::Instant::now();
@@ -378,16 +398,14 @@ impl App {
         dst: crate::config::CoreType,
         result: &anyhow::Result<()>,
     ) {
-        self.status_due[src.index()] = std::time::Instant::now();
-        monitor::set_service_status(src, None);
-        event::emit(event::CoreEvent::ServiceCommandDone);
+        self.invalidate_service_status(src);
         match result {
             Ok(()) => {
                 self.switched_core = Some(dst);
                 self.input.cancel();
                 self.commands.begin_shutdown();
             }
-            Err(error) => popmsg::prelude::Confirm::err(format!(
+            Err(error) => Confirm::err(format!(
                 "Failed to switch core to {dst}: {}",
                 commands::error_text(error)
             )),

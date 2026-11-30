@@ -1,7 +1,10 @@
 mod cli;
 mod command;
 mod config;
+#[cfg(target_os = "macos")]
+mod darwin_dns;
 mod functions;
+mod perms;
 mod scripts;
 mod tui;
 
@@ -38,7 +41,7 @@ fn main() {
         return;
     }
 
-    config::check_startup_perms();
+    perms::check_startup_perms();
 
     let log_path = config::config_dir_path().join("clashtui.log");
     let log_file = std::fs::OpenOptions::new()

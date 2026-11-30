@@ -2,12 +2,14 @@
 use crate::{
     command::{self, CommandError, CommandResult, CommandSpec, ProcessOutput, ProcessOutputMode},
     config::{self, CONFIG, CoreType},
-    scripts::{self, ActionRequest, ActionResult, OutputMode, ScriptConfig, ServiceState},
+    scripts::{
+        self, ActionRequest, ActionResult, OutputMode, ScriptConfig, ScriptEnv, ServiceState,
+    },
 };
 use anyhow::{Context, Result, bail};
 use std::{
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -22,6 +24,76 @@ pub enum CoreReloadOutcome {
     ReloadedApi,
     /// Running sing-box executed the `reload_core` script action.
     ReloadedScript(ActionResult),
+}
+
+pub fn execute_script(
+    config: &ScriptConfig,
+    core: CoreType,
+    request: ActionRequest,
+    cancel: &AtomicBool,
+    run: impl FnOnce(CommandSpec) -> CommandResult<ProcessOutput>,
+) -> Result<ActionResult> {
+    let env = ScriptEnv {
+        core,
+        section: CONFIG.cfg_file.section(core),
+    };
+    config.execute(env, request, cancel, || resolve_core_proxy_port(core), run)
+}
+
+pub fn resolve_core_proxy_port(core: CoreType) -> Result<u16> {
+    let controller = CONFIG.controller(core);
+    let secret = CONFIG.secret(core);
+    let response = crate::functions::restful::config::fetch_from(controller, secret)
+        .context("Cannot query target core proxy port")?;
+    let paths = &CONFIG.cfg_file.section(core).core;
+    let singbox_config = (core == CoreType::Singbox && !paths.config_path.is_empty())
+        .then(|| resolve_config_path(&config::config_dir_path(), &paths.config_path));
+    resolve_proxy_port_from_response(core, &response, singbox_config.as_deref())
+}
+
+fn resolve_config_path(config_root: &Path, raw: &str) -> PathBuf {
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        config_root.join(path)
+    }
+}
+
+fn valid_port(value: Option<&serde_json::Value>) -> Option<u16> {
+    value?.as_u64()?.try_into().ok().filter(|port| *port != 0)
+}
+
+fn select_proxy_port(mixed_port: Option<u16>, port: Option<u16>) -> Result<u16> {
+    mixed_port
+        .filter(|v| *v != 0)
+        .or(port.filter(|v| *v != 0))
+        .context("Target core has no valid mixed-port or port")
+}
+
+fn resolve_proxy_port_from_response(
+    core: CoreType,
+    response: &serde_json::Value,
+    singbox_config_path: Option<&Path>,
+) -> Result<u16> {
+    if let Ok(port) = select_proxy_port(
+        valid_port(response.get("mixed-port")),
+        valid_port(response.get("port")),
+    ) {
+        return Ok(port);
+    }
+    if core == CoreType::Singbox {
+        let path = singbox_config_path
+            .filter(|p| !p.as_os_str().is_empty())
+            .context(
+                "Target sing-box core has no valid mixed-port or port, and core_config_path is empty",
+            )?;
+        let inbounds = crate::config::singbox::load_inbounds(path)
+            .with_context(|| format!("Failed to read sing-box inbounds from {}", path.display()))?;
+        return crate::config::singbox::proxy_port(&inbounds)
+            .context("Target sing-box config has no valid mixed or http inbound listen_port");
+    }
+    bail!("Target core has no valid mixed-port or port")
 }
 
 pub fn core_api_running(core: CoreType) -> bool {
@@ -92,7 +164,7 @@ pub fn reload_core_if_running(
         }
         CoreType::Singbox => {
             let config = scripts_config.expect("sing-box active requires scripts_config");
-            let result = execute(config, ActionRequest::Run("reload_core".into()))
+            let result = execute(config, ActionRequest::Run(scripts::id::RELOAD_CORE.into()))
                 .with_context(|| format!("Config saved, but cannot reload running {core}"))?;
             Ok(CoreReloadOutcome::ReloadedScript(result))
         }
@@ -143,9 +215,13 @@ pub fn execute_current(id: &str) -> Result<String> {
     let core = CONFIG.core_type();
     let config = scripts::config::load(&config::config_dir_path())?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let result = config.execute(core, ActionRequest::Run(id.into()), &cancel, |spec| {
-        run_cli_spec(core, id, spec, &cancel)
-    })?;
+    let result = execute_script(
+        &config,
+        core,
+        ActionRequest::Run(id.into()),
+        &cancel,
+        |spec| run_cli_spec(core, id, spec, &cancel),
+    )?;
     present_cli_result(core, id, result)
 }
 
@@ -160,7 +236,7 @@ pub fn reload_core_cli(core: CoreType, out_path: &Path) -> Result<bool> {
         &cancel,
         |config, request| {
             let id = request.id().to_owned();
-            config.execute(core, request, &cancel, |spec| {
+            execute_script(config, core, request, &cancel, |spec| {
                 run_cli_spec(core, &id, spec, &cancel)
             })
         },
@@ -171,7 +247,7 @@ pub fn reload_core_cli(core: CoreType, out_path: &Path) -> Result<bool> {
         CoreReloadOutcome::Saved => Ok(false),
         CoreReloadOutcome::ReloadedApi => Ok(true),
         CoreReloadOutcome::ReloadedScript(result) => {
-            present_cli_result(core, "reload_core", result)
+            present_cli_result(core, scripts::id::RELOAD_CORE, result)
                 .with_context(|| format!("Config saved, but {} reload_core failed", core.id()))?;
             Ok(true)
         }
@@ -220,6 +296,68 @@ mod tests {
     }
 
     #[test]
+    fn port_fallback_and_validation() {
+        assert_eq!(select_proxy_port(Some(0), Some(7890)).unwrap(), 7890);
+        assert_eq!(select_proxy_port(Some(7891), Some(7890)).unwrap(), 7891);
+        assert!(select_proxy_port(None, Some(0)).is_err());
+        for value in [
+            serde_json::json!(-1),
+            serde_json::json!(65536),
+            serde_json::json!("bad"),
+        ] {
+            assert!(valid_port(Some(&value)).is_none());
+        }
+    }
+
+    #[test]
+    fn singbox_proxy_port_falls_back_to_config_inbounds() {
+        let dir = std::env::temp_dir().join(format!("clashtui-var-port-{}", fastrand::u32(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.json");
+        std::fs::write(
+            &cfg,
+            r#"{"inbounds":[{"type":"tun","address":["172.18.0.1/30"]},{"type":"mixed","listen":"127.0.0.1","listen_port":2080}]}"#,
+        )
+        .unwrap();
+
+        let zero_api = serde_json::json!({"port": 0, "mixed-port": 0});
+        assert_eq!(
+            resolve_proxy_port_from_response(CoreType::Singbox, &zero_api, Some(&cfg)).unwrap(),
+            2080
+        );
+        assert!(resolve_proxy_port_from_response(CoreType::Mihomo, &zero_api, Some(&cfg)).is_err());
+
+        let api_with_port = serde_json::json!({"port": 0, "mixed-port": 7890});
+        assert_eq!(
+            resolve_proxy_port_from_response(CoreType::Singbox, &api_with_port, Some(&cfg))
+                .unwrap(),
+            7890
+        );
+
+        std::fs::write(
+            &cfg,
+            r#"{"inbounds":[{"type":"http","listen":"127.0.0.1","listen_port":8080}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_proxy_port_from_response(CoreType::Singbox, &zero_api, Some(&cfg)).unwrap(),
+            8080
+        );
+
+        std::fs::write(
+            &cfg,
+            r#"{"inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":1080}]}"#,
+        )
+        .unwrap();
+        assert!(
+            resolve_proxy_port_from_response(CoreType::Singbox, &zero_api, Some(&cfg)).is_err()
+        );
+        assert!(resolve_proxy_port_from_response(CoreType::Singbox, &zero_api, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reload_dispatches_per_core_when_active() {
         let config = load_script_config(
             r#"{"root":".","actions":[
@@ -237,7 +375,7 @@ mod tests {
                 called.push(request.id().to_owned());
                 Ok(match request {
                     ActionRequest::Status => status_report(ServiceState::Active),
-                    ActionRequest::Run(id) if id == "reload_core" => ok_completed(),
+                    ActionRequest::Run(id) if id == scripts::id::RELOAD_CORE => ok_completed(),
                     _ => panic!("unexpected request"),
                 })
             },
@@ -246,7 +384,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(outcome, CoreReloadOutcome::ReloadedScript(_)));
-        assert_eq!(called, ["status_core", "reload_core"]);
+        assert_eq!(called, [scripts::id::STATUS_CORE, scripts::id::RELOAD_CORE]);
 
         let mut api_reloaded = false;
         let outcome = reload_core_if_running(
@@ -324,7 +462,7 @@ mod tests {
             &cancel,
             |_, request| match request {
                 ActionRequest::Status => Ok(status_report(ServiceState::Unsupported)),
-                ActionRequest::Run(id) if id == "reload_core" => Ok(ok_completed()),
+                ActionRequest::Run(id) if id == scripts::id::RELOAD_CORE => Ok(ok_completed()),
                 _ => panic!("unexpected request"),
             },
             |_| true,

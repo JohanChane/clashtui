@@ -2,8 +2,8 @@
 use crate::{
     command::{self, CommandResult, CommandSpec, ProcessOutput, ProcessOutputMode},
     config::{CoreType, database::Profile},
-    functions::service::CoreReloadOutcome,
-    scripts::{self, ActionRequest, ActionResult, OutputMode, StatusReport},
+    functions::service::{self, CoreReloadOutcome},
+    scripts::{self, ActionRequest, ActionResult, OutputMode, ScriptConfig, StatusReport},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -17,12 +17,6 @@ use std::{
 };
 
 pub type TaskId = u64;
-#[derive(Debug, Clone)]
-pub struct ProfileTarget {
-    pub core: CoreType,
-    pub name: String,
-    pub path: PathBuf,
-}
 #[derive(Debug)]
 pub struct ScriptTarget {
     pub core: CoreType,
@@ -43,14 +37,9 @@ pub enum CommandEvent {
         core: CoreType,
         result: Result<StatusReport>,
     },
-    Tested {
-        task: TaskId,
-        target: ProfileTarget,
-        result: Result<String>,
-    },
     Checked {
         task: TaskId,
-        target: ProfileTarget,
+        name: String,
         result: Result<()>,
     },
     CoreSwitched {
@@ -75,7 +64,6 @@ impl CommandEvent {
         match self {
             Self::Script { task, .. }
             | Self::Status { task, .. }
-            | Self::Tested { task, .. }
             | Self::Checked { task, .. }
             | Self::CoreSwitched { task, .. }
             | Self::ProfileApplied { task, .. }
@@ -85,8 +73,7 @@ impl CommandEvent {
 }
 enum Job {
     Script(CoreType, ActionRequest),
-    Test(ProfileTarget, bool),
-    Check(ProfileTarget),
+    Check(Profile),
     SwitchCore(CoreType, CoreType),
     ApplyProfile {
         profile: Profile,
@@ -103,16 +90,24 @@ impl Job {
     fn execute(
         self,
         task: TaskId,
+        scripts_config: &std::result::Result<ScriptConfig, String>,
         cancel: &AtomicBool,
         runtime: Option<&tokio::runtime::Handle>,
     ) -> CommandEvent {
+        let scripts_ref = || {
+            scripts_config
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("{error}"))
+        };
         match self {
             Self::SwitchCore(src, dst) => {
-                let result = scripts::get().and_then(|config| {
+                let result = scripts_ref().and_then(|config| {
                     switch_core(
                         cancel,
                         |request| {
-                            config.execute(src, request, cancel, |spec| run(task, spec, cancel))
+                            service::execute_script(config, src, request, cancel, |spec| {
+                                run(task, spec, cancel)
+                            })
                         },
                         || crate::config::CONFIG.data.lock().unwrap().switch_core(dst),
                     )
@@ -133,8 +128,10 @@ impl Job {
                     copy: matches!(request, ActionRequest::Copy(_)),
                     changes_service: matches!(request, ActionRequest::Run(_)),
                 };
-                let result = scripts::get().and_then(|config| {
-                    config.execute(core, request, cancel, |spec| run(task, spec, cancel))
+                let result = scripts_ref().and_then(|config| {
+                    service::execute_script(config, core, request, cancel, |spec| {
+                        run(task, spec, cancel)
+                    })
                 });
                 if query {
                     CommandEvent::Status {
@@ -153,29 +150,17 @@ impl Job {
                     }
                 }
             }
-            Self::Test(target, geodata) => {
+            Self::Check(profile) => {
+                let name = profile.name.clone();
                 let result =
-                    crate::functions::command::test_config(Some(&target.path), geodata, cancel);
-                CommandEvent::Tested {
-                    task,
-                    target,
-                    result,
-                }
-            }
-            Self::Check(target) => {
-                let result =
-                    crate::functions::command::check_config(target.core, &target.path, cancel);
-                CommandEvent::Checked {
-                    task,
-                    target,
-                    result,
-                }
+                    crate::functions::core_check::check_profile_blocking(&profile, cancel, runtime);
+                CommandEvent::Checked { task, name, result }
             }
             Self::ApplyProfile {
                 profile,
                 require_check,
             } => {
-                let fallback_core = crate::functions::file::profile::profile_core(&profile);
+                let fallback_core = profile.core;
                 let (core, out_path) =
                     match crate::functions::file::profile::save_profile_selection_blocking(
                         profile,
@@ -193,15 +178,17 @@ impl Job {
                             };
                         }
                     };
-                let result = crate::functions::service::reload_core_if_running(
+                let result = service::reload_core_if_running(
                     core,
-                    scripts::get(),
+                    scripts_ref(),
                     cancel,
                     |config, request| {
-                        config.execute(core, request, cancel, |spec| run(task, spec, cancel))
+                        service::execute_script(config, core, request, cancel, |spec| {
+                            run(task, spec, cancel)
+                        })
                     },
-                    crate::functions::service::core_api_running,
-                    || crate::functions::service::reload_mihomo_api(&out_path),
+                    service::core_api_running,
+                    || service::reload_mihomo_api(&out_path),
                 );
                 CommandEvent::ProfileApplied {
                     task,
@@ -222,6 +209,7 @@ struct Active {
     worker: thread::JoinHandle<CommandEvent>,
 }
 pub struct Commands {
+    scripts: Arc<std::result::Result<ScriptConfig, String>>,
     active: Option<Active>,
     pending_user: Option<Job>,
     awaiting: Option<TaskId>,
@@ -231,7 +219,13 @@ pub struct Commands {
 }
 impl Default for Commands {
     fn default() -> Self {
+        Self::new(Arc::new(Err("Scripts have not been initialized".into())))
+    }
+}
+impl Commands {
+    pub fn new(scripts: Arc<std::result::Result<ScriptConfig, String>>) -> Self {
         Self {
+            scripts,
             active: None,
             pending_user: None,
             awaiting: None,
@@ -240,8 +234,6 @@ impl Default for Commands {
             next: 0,
         }
     }
-}
-impl Commands {
     pub fn cancellation(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
     }
@@ -255,15 +247,8 @@ impl Commands {
         ensure!(src != dst, "Already using {dst}");
         self.enqueue(Job::SwitchCore(src, dst))
     }
-    pub fn test_config(&mut self, target: ProfileTarget, geodata: bool) -> Result<()> {
-        ensure!(
-            target.core == CoreType::Mihomo,
-            "Test is only available for Mihomo"
-        );
-        self.enqueue(Job::Test(target, geodata))
-    }
-    pub fn check_config(&mut self, target: ProfileTarget) -> Result<()> {
-        self.enqueue(Job::Check(target))
+    pub fn check_profile(&mut self, profile: Profile) -> Result<()> {
+        self.enqueue(Job::Check(profile))
     }
     pub fn apply_profile(&mut self, profile: Profile, require_check: bool) -> Result<()> {
         self.enqueue(Job::ApplyProfile {
@@ -296,13 +281,14 @@ impl Commands {
         self.cancel
             .store(command::shutdown_requested(), Ordering::Release);
         let cancel = self.cancel.clone();
+        let scripts = Arc::clone(&self.scripts);
         let runtime = tokio::runtime::Handle::try_current().ok();
         self.active = Some(Active {
             id,
             query: job.is_query(),
             copy: job.is_copy(),
             discard: false,
-            worker: thread::spawn(move || job.execute(id, &cancel, runtime.as_ref())),
+            worker: thread::spawn(move || job.execute(id, &scripts, &cancel, runtime.as_ref())),
         });
     }
     pub fn poll(&mut self) -> Option<CommandEvent> {
@@ -366,8 +352,8 @@ fn switch_core(
     persist: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     // Always stop: status protocols may report transitional states as inactive.
-    let stopped =
-        execute(ActionRequest::Run("stop_core".into())).context("Failed to stop source core")?;
+    let stopped = execute(ActionRequest::Run(scripts::id::STOP_CORE.into()))
+        .context("Failed to stop source core")?;
     let ActionResult::Completed { display, process } = stopped else {
         bail!("Invalid stop_core result");
     };
@@ -453,7 +439,7 @@ pub fn present_action(
         }
     };
     if !diagnostic.is_empty() {
-        super::popmsg::prelude::Confirm::title(title)
+        super::popup::Confirm::title(title)
             .with_prompt(diagnostic)
             .build_and_send();
     }

@@ -90,7 +90,7 @@ fn default_global_chords_execute_and_clear_pending_state() {
             GlobalAction::OpenClashtuiCoreDir,
             "Open ClashTui core dir",
         ),
-        ("m", GlobalAction::OpenCoreDir, "Open core config dir"),
+        ("m", GlobalAction::OpenCoreConfigDir, "Open core config dir"),
         (
             "f",
             GlobalAction::RestartCoreService,
@@ -228,7 +228,7 @@ fn global_overrides_add_replace_unbind_and_update_hints() {
     ));
     assert!(matches!(
         resolve_global(&map, &["<C-g>", "m"]),
-        Some(AppAction::Global(GlobalAction::OpenCoreDir))
+        Some(AppAction::Global(GlobalAction::OpenCoreConfigDir))
     ));
     assert!(resolve_global(&map, &["<C-g>", "f"]).is_none());
     assert!(resolve_global(&map, &["q"]).is_none());
@@ -285,7 +285,10 @@ fn all_global_actions_have_plain_names_and_reject_parameters() {
             "OpenClashtuiCoreDir",
             AppAction::Global(GlobalAction::OpenClashtuiCoreDir),
         ),
-        ("OpenCoreDir", AppAction::Global(GlobalAction::OpenCoreDir)),
+        (
+            "OpenCoreConfigDir",
+            AppAction::Global(GlobalAction::OpenCoreConfigDir),
+        ),
         (
             "RestartCoreService",
             AppAction::Global(GlobalAction::RestartCoreService),

@@ -6,7 +6,7 @@ mod dev {
     pub use ratatui::style::{Color, Stylize as _};
     pub use ratatui::widgets::{Block, List, ListState, StatefulWidget};
 
-    pub use crate::tui::popmsg::prelude::*;
+    pub use crate::tui::popup::prelude::*;
     pub(crate) use crate::tui::theme::Theme;
 
     pub(in crate::tui) use crate::tui::event::{CoreEvent, CoreStatus, Event, FileEvent, emit};

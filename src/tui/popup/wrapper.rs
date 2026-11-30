@@ -150,7 +150,7 @@ fn calc_area_from(dialog_width: u16, dialog_height: u16, area: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::popmsg::prelude::{FzfFinder, Input};
+    use crate::tui::popup::prelude::{FzfFinder, Input};
     use ratatui::{Terminal, backend::TestBackend};
     use tokio::sync::oneshot;
 

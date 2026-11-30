@@ -1,7 +1,8 @@
 //! Built-in action inputs and status protocol; execution is supplied by the caller.
 use super::{
     config::{ActionDefinition, OutputMode, ScriptConfig},
-    variables::{ScriptContext, validate_host_path},
+    id,
+    variables::{ScriptContext, ScriptEnv, validate_host_path},
 };
 use crate::{
     command::{CommandError, CommandResult, CommandSpec, Input, ProcessOutput, ProcessOutputMode},
@@ -22,16 +23,18 @@ pub enum ActionRequest {
     OpenDir(PathBuf),
     Status,
 }
+
 impl ActionRequest {
     pub fn id(&self) -> &str {
         match self {
             Self::Run(id) => id,
-            Self::Copy(_) => "copy",
-            Self::EditFile(_) => "edit_file",
-            Self::OpenDir(_) => "open_dir",
-            Self::Status => "status_core",
+            Self::Copy(_) => id::COPY,
+            Self::EditFile(_) => id::EDIT_FILE,
+            Self::OpenDir(_) => id::OPEN_DIR,
+            Self::Status => id::STATUS_CORE,
         }
     }
+
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::EditFile(path) | Self::OpenDir(path) => Some(path),
@@ -56,6 +59,7 @@ pub enum ServiceState {
     Missing,
     Unsupported,
 }
+
 impl ServiceState {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -116,31 +120,37 @@ pub fn check_process_output(
 }
 
 impl ScriptConfig {
-    fn find(&self, core: CoreType, id: &str) -> Option<&ActionDefinition> {
+    fn find(&self, core: CoreType, action_id: &str) -> Option<&ActionDefinition> {
         self.actions
             .iter()
-            .find(|action| action.applies_to(core) && action.id == id)
+            .find(|action| action.applies_to(core) && action.id == action_id)
     }
+
     pub fn menu(&self, core: CoreType) -> impl Iterator<Item = &ActionDefinition> {
         self.actions.iter().filter(move |action| {
-            action.applies_to(core) && action.label.is_some() && !context_action(&action.id)
+            action.applies_to(core) && action.label.is_some() && !reserved_action(&action.id)
         })
     }
+
     pub fn execute(
         &self,
-        core: CoreType,
+        env: ScriptEnv<'_>,
         request: ActionRequest,
         cancel: &AtomicBool,
+        resolve_proxy_port: impl FnOnce() -> Result<u16>,
         run: impl FnOnce(CommandSpec) -> CommandResult<ProcessOutput>,
     ) -> Result<ActionResult> {
         if cancel.load(Ordering::Acquire) {
             return Err(CommandError::cancelled().into());
         }
-        if let ActionRequest::Run(id) = &request {
-            ensure!(!context_action(id), "{id} requires action input");
+        if let ActionRequest::Run(action_id) = &request {
+            ensure!(
+                !reserved_action(action_id),
+                "{action_id} cannot be invoked as a plain Run action"
+            );
         }
         let status = matches!(request, ActionRequest::Status);
-        let Some(action) = self.find(core, request.id()) else {
+        let Some(action) = self.find(env.core, request.id()) else {
             if status {
                 return Ok(ActionResult::Status(StatusReport {
                     state: ServiceState::Unsupported,
@@ -149,7 +159,7 @@ impl ScriptConfig {
             }
             bail!(
                 "{} does not support {} in scripts.json",
-                core.id(),
+                env.core.id(),
                 request.id()
             );
         };
@@ -158,9 +168,10 @@ impl ScriptConfig {
         }
         let mut context = ScriptContext {
             config: self,
-            core,
+            env,
             path: request.path(),
             proxy_port: None,
+            resolve_proxy_port: Some(resolve_proxy_port),
         };
         let program = context.expand(&action.cmd.program)?;
         ensure!(!program.trim().is_empty(), "Empty command program");
@@ -243,8 +254,11 @@ impl ScriptConfig {
     }
 }
 
-fn context_action(id: &str) -> bool {
-    matches!(id, "copy" | "edit_file" | "open_dir")
+fn reserved_action(action_id: &str) -> bool {
+    matches!(
+        action_id,
+        id::STATUS_CORE | id::COPY | id::EDIT_FILE | id::OPEN_DIR
+    )
 }
 
 fn parse_status(output: &[u8]) -> Result<ServiceState> {
@@ -266,6 +280,15 @@ fn parse_status(output: &[u8]) -> Result<ServiceState> {
 mod tests {
     use super::*;
     use crate::command::{CapturedOutput, CommandErrorKind};
+    use crate::config::CoreSection;
+
+    fn test_env(core: CoreType, section: &CoreSection) -> ScriptEnv<'_> {
+        ScriptEnv { core, section }
+    }
+
+    fn no_port() -> Result<u16> {
+        bail!("unexpected proxy_port lookup")
+    }
 
     fn output(text: &[u8]) -> ProcessOutput {
         #[cfg(unix)]
@@ -283,13 +306,22 @@ mod tests {
 
     #[test]
     fn copy_keeps_bytes_for_both_interactive_modes_and_retains_error_display() {
+        let section = CoreSection::default();
         for interactive in [false, true] {
             let config = super::super::config::parse(&std::env::temp_dir(), &serde_json::json!({"root":".","actions":[{"id":"copy","cmd":{"program":"tool","args":[],"interactive":interactive,"output":"terminal"}}]}).to_string()).unwrap();
-            let result = config.execute(CoreType::Mihomo, ActionRequest::Copy("中文 ${path}".into()), &AtomicBool::new(false), |spec| {
-                assert!(matches!(spec.stdin, Input::Bytes(ref bytes) if bytes == "中文 ${path}".as_bytes()));
-                assert_eq!(matches!(spec.output, ProcessOutputMode::Inherit), interactive);
-                Err(CommandError::cancelled())
-            }).unwrap();
+            let result = config
+                .execute(
+                    test_env(CoreType::Mihomo, &section),
+                    ActionRequest::Copy("中文 ${path}".into()),
+                    &AtomicBool::new(false),
+                    no_port,
+                    |spec| {
+                        assert!(matches!(spec.stdin, Input::Bytes(ref bytes) if bytes == "中文 ${path}".as_bytes()));
+                        assert_eq!(matches!(spec.output, ProcessOutputMode::Inherit), interactive);
+                        Err(CommandError::cancelled())
+                    },
+                )
+                .unwrap();
             let ActionResult::Completed { display, process } = result else {
                 panic!()
             };
@@ -305,9 +337,10 @@ mod tests {
             assert!(
                 config
                     .execute(
-                        CoreType::Mihomo,
-                        ActionRequest::Run("copy".into()),
+                        test_env(CoreType::Mihomo, &section),
+                        ActionRequest::Run(id::COPY.into()),
                         &AtomicBool::new(false),
+                        no_port,
                         |_| panic!()
                     )
                     .is_err()
@@ -315,9 +348,10 @@ mod tests {
             assert!(
                 config
                     .execute(
-                        CoreType::Mihomo,
+                        test_env(CoreType::Mihomo, &section),
                         ActionRequest::Copy("x".repeat(1024 * 1024 + 1)),
                         &AtomicBool::new(false),
+                        no_port,
                         |_| panic!()
                     )
                     .is_err()
@@ -326,17 +360,30 @@ mod tests {
     }
 
     #[test]
-    fn internal_status_uses_configured_cmd_and_keeps_stderr() {
+    fn internal_status_uses_configured_cmd_rejects_plain_run_and_keeps_stderr() {
+        let section = CoreSection::default();
         let config = super::super::config::parse(
             &std::env::temp_dir(),
             r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[],"interactive":false,"timeout_secs":10}}]}"#,
         )
         .unwrap();
+        assert!(
+            config
+                .execute(
+                    test_env(CoreType::Mihomo, &section),
+                    ActionRequest::Run(id::STATUS_CORE.into()),
+                    &AtomicBool::new(false),
+                    no_port,
+                    |_| panic!()
+                )
+                .is_err()
+        );
         let result = config
             .execute(
-                CoreType::Mihomo,
+                test_env(CoreType::Mihomo, &section),
                 ActionRequest::Status,
                 &AtomicBool::new(false),
+                no_port,
                 |spec| {
                     assert!(matches!(spec.stdin, Input::Closed));
                     assert!(matches!(
@@ -377,6 +424,7 @@ mod tests {
 
     #[test]
     fn context_actions_are_hidden_and_target_path_is_literal() {
+        let section = CoreSection::default();
         let config = super::super::config::parse(&std::env::temp_dir(), r#"{"root":".","actions":[{"id":"edit_file","label":"Edit","cmd":{"program":"tool","args":["${path}"]}},{"id":"custom","label":"Visible","cmd":{"program":"tool","args":[]}},{"id":"hidden","cmd":{"program":"tool","args":[]}}]}"#).unwrap();
         assert_eq!(
             config
@@ -388,9 +436,10 @@ mod tests {
         let path = std::env::temp_dir().join("中文 ${root}");
         config
             .execute(
-                CoreType::Mihomo,
+                test_env(CoreType::Mihomo, &section),
                 ActionRequest::EditFile(path.clone()),
                 &AtomicBool::new(false),
+                no_port,
                 |spec| {
                     let expected = if cfg!(windows) {
                         super::super::variables::sanitize_windows_path(path.to_str().unwrap())
@@ -405,9 +454,10 @@ mod tests {
             .unwrap();
         let result = config
             .execute(
-                CoreType::Mihomo,
+                test_env(CoreType::Mihomo, &section),
                 ActionRequest::Status,
                 &AtomicBool::new(false),
+                no_port,
                 |_| panic!(),
             )
             .unwrap();

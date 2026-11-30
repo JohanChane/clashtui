@@ -25,7 +25,7 @@ key_map!(
             (KeyCode::Char('p'), Action::Operation(Operation::Preview)),
             (KeyCode::Enter, Action::Operation(Operation::Generate)),
             (KeyCode::Char('f'), Action::Operation(Operation::FzfFind)),
-            (KeyCode::Char('G'), Action::GoEnd),
+            (KeyCode::Char('G'), Action::GoBottom),
             (KeyCode::Char('/'), Action::Operation(Operation::Search)),
         ])
         .with_chords(KeyCode::Char('g'), [(KeyCode::Char('g'), Action::GoTop)])
@@ -39,7 +39,7 @@ pub(in crate::tui) enum Action {
     MoveUp,
     MoveDown,
     GoTop,
-    GoEnd,
+    GoBottom,
 
     // Expose file operations as plain action names in user configuration.
     #[serde(untagged)]
@@ -54,7 +54,7 @@ impl Document for Action {
             Self::MoveUp => MOVE_UP,
             Self::MoveDown => MOVE_DOWN,
             Self::GoTop => GO_TOP,
-            Self::GoEnd => GO_BOTTOM,
+            Self::GoBottom => GO_BOTTOM,
             Self::Operation(Operation::Generate) => "Generate",
             Self::Operation(Operation::Delete) => "Delete",
             Self::Operation(Operation::Edit) => "Edit",
@@ -113,7 +113,7 @@ impl Page for Template {
                             state.selected(),
                         )
                         .ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
-                        crate::functions::file::TEMPLATE_PATH.join(name)
+                        crate::config::templates_dir(core).join(name)
                     };
                     commands.submit(
                         core,
@@ -132,7 +132,7 @@ impl Page for Template {
             Action::MoveDown => state.select_next(),
             Action::MoveUp => state.select_previous(),
             Action::GoTop => state.select_first(),
-            Action::GoEnd => state.select_last(),
+            Action::GoBottom => state.select_last(),
 
             Action::Operation(action) => {
                 log::debug!("Template::Operation: {action:?}");
@@ -259,7 +259,7 @@ mod actions {
             return do_nothing();
         }
 
-        let path = crate::functions::file::TEMPLATE_PATH.join(&name);
+        let path = crate::config::templates_dir(crate::config::CONFIG.core_type()).join(&name);
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -276,7 +276,7 @@ mod actions {
     }
 
     async fn preview(name: String) -> CB {
-        let path = crate::functions::file::TEMPLATE_PATH.join(&name);
+        let path = crate::config::templates_dir(crate::config::CONFIG.core_type()).join(&name);
         let content = tri!(std::fs::read_to_string(&path));
         let prompt = if content.is_empty() {
             "Template file is empty.".to_owned()

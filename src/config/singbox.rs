@@ -114,6 +114,16 @@ pub fn proxy_port(inbounds: &[SingboxInbound]) -> Option<u16> {
         .or_else(|| find_port(inbounds, "http", false))
 }
 
+/// Build a local proxy URL (`http://` for mixed/http, `socks5://` for socks).
+pub fn proxy_addr(inbounds: &[SingboxInbound]) -> Option<String> {
+    if let Some(port) = proxy_port(inbounds) {
+        return Some(format!("http://127.0.0.1:{port}"));
+    }
+    find_port(inbounds, "socks", true)
+        .or_else(|| find_port(inbounds, "socks", false))
+        .map(|port| format!("socks5://127.0.0.1:{port}"))
+}
+
 fn find_port(inbounds: &[SingboxInbound], target_type: &str, local_only: bool) -> Option<u16> {
     inbounds.iter().find_map(|inbound| match inbound {
         SingboxInbound::Listener {

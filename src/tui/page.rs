@@ -84,8 +84,14 @@ pub struct Host<P: Page> {
 impl<P: Page + Default> Default for Host<P> {
     /// Construct without spawning tasks. Hub delivers Init.
     fn default() -> Self {
+        Self::new(P::default())
+    }
+}
+
+impl<P: Page> Host<P> {
+    pub fn new(page: P) -> Self {
         Self {
-            page: P::default(),
+            page,
             state: P::State::default(),
             event_tasks: FutureSet::new(),
             action_tasks: FutureSet::new(),
@@ -93,9 +99,7 @@ impl<P: Page + Default> Default for Host<P> {
             next_tick: None,
         }
     }
-}
 
-impl<P: Page> Host<P> {
     /// Deliver a lifecycle or broadcast event.
     pub fn deliver(&mut self, event: &Event) {
         if let Event::Shown | Event::Hidden = event {

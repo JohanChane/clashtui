@@ -1,8 +1,9 @@
 //! Resolve variables lazily for one action; only proxy_port is cached.
 use super::config::ScriptConfig;
-use crate::config::{CONFIG, CoreType};
+use crate::config::{CoreSection, CoreType};
 use anyhow::{Context, Result, bail, ensure};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
 const VARIABLES: [&str; 9] = [
     "root",
     "config_root",
@@ -15,13 +16,21 @@ const VARIABLES: [&str; 9] = [
     "path",
 ];
 
-pub(super) struct ScriptContext<'a> {
-    pub config: &'a ScriptConfig,
+#[derive(Clone, Copy)]
+pub struct ScriptEnv<'a> {
     pub core: CoreType,
+    pub section: &'a CoreSection,
+}
+
+pub(super) struct ScriptContext<'a, F> {
+    pub config: &'a ScriptConfig,
+    pub env: ScriptEnv<'a>,
     pub path: Option<&'a Path>,
     pub proxy_port: Option<u16>,
+    pub resolve_proxy_port: Option<F>,
 }
-impl ScriptContext<'_> {
+
+impl<F: FnOnce() -> Result<u16>> ScriptContext<'_, F> {
     pub fn expand(&mut self, template: &str) -> Result<String> {
         expand(template, &mut |name| {
             let value = self
@@ -53,43 +62,38 @@ impl ScriptContext<'_> {
         match name {
             "root" => return path_text(&self.config.root),
             "config_root" => return path_text(&self.config.config_root),
-            "core_type" => return Ok(self.core.id().into()),
+            "core_type" => return Ok(self.env.core.id().into()),
             "path" => {
                 return path_text(&std::path::absolute(
                     self.path.context("This action has no target path")?,
                 )?);
             }
+            "proxy_port" => {
+                if self.proxy_port.is_none() {
+                    let resolve = self
+                        .resolve_proxy_port
+                        .take()
+                        .context("proxy_port resolver unavailable")?;
+                    self.proxy_port = Some(resolve()?);
+                }
+                return Ok(self.proxy_port.unwrap().to_string());
+            }
             _ => (),
         }
-        let section = CONFIG.cfg_file.section(self.core);
-        let paths = &section.core;
-        let service = &section.core_service;
-        let controller = CONFIG.controller(self.core);
-        let secret = CONFIG.secret(self.core);
+        let paths = &self.env.section.core;
+        let service = &self.env.section.core_service;
         let raw = match name {
             "service_name" => &service.service_name,
             "core_bin" => &paths.bin_path,
             "core_config_dir" => &paths.config_dir,
             "core_config_path" => &paths.config_path,
-            "proxy_port" => {
-                if self.proxy_port.is_none() {
-                    let response =
-                        crate::functions::restful::config::fetch_from(controller, secret)
-                            .context("Cannot query target core proxy port")?;
-                    let singbox_config = (self.core == CoreType::Singbox
-                        && !paths.config_path.is_empty())
-                    .then(|| resolve_config_path(&self.config.config_root, &paths.config_path));
-                    self.proxy_port = Some(resolve_proxy_port(
-                        self.core,
-                        &response,
-                        singbox_config.as_deref(),
-                    )?);
-                }
-                return Ok(self.proxy_port.unwrap().to_string());
-            }
             _ => bail!("Unknown script variable: {name}"),
         };
-        ensure!(!raw.is_empty(), "{}: missing ${{{name}}}", self.core.id());
+        ensure!(
+            !raw.is_empty(),
+            "{}: missing ${{{name}}}",
+            self.env.core.id()
+        );
         if name == "service_name" {
             return Ok(raw.clone());
         }
@@ -132,9 +136,11 @@ impl ScriptContext<'_> {
             .to_owned())
     }
 }
+
 fn path_text(path: &Path) -> Result<String> {
     Ok(path.to_str().context("Path is not valid UTF-8")?.to_owned())
 }
+
 pub(crate) fn sanitize_windows_path(path: &str) -> String {
     if let Some(path) = path.strip_prefix(r"\\?\UNC\") {
         return format!("//{}", path.replace('\\', "/"));
@@ -143,6 +149,7 @@ pub(crate) fn sanitize_windows_path(path: &str) -> String {
         .unwrap_or(path)
         .replace('\\', "/")
 }
+
 pub(super) fn validate_template(text: &str) -> Result<()> {
     expand(text, &mut |_| Ok(String::new())).map(|_| ())
 }
@@ -194,54 +201,10 @@ fn validate_windows_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn resolve_config_path(config_root: &Path, raw: &str) -> PathBuf {
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        config_root.join(path)
-    }
-}
-
-fn valid_port(value: Option<&serde_json::Value>) -> Option<u16> {
-    value?.as_u64()?.try_into().ok().filter(|port| *port != 0)
-}
-
-fn proxy_port(mixed_port: Option<u16>, port: Option<u16>) -> Result<u16> {
-    mixed_port
-        .filter(|v| *v != 0)
-        .or(port.filter(|v| *v != 0))
-        .context("Target core has no valid mixed-port or port")
-}
-
-fn resolve_proxy_port(
-    core: CoreType,
-    response: &serde_json::Value,
-    singbox_config_path: Option<&Path>,
-) -> Result<u16> {
-    if let Ok(port) = proxy_port(
-        valid_port(response.get("mixed-port")),
-        valid_port(response.get("port")),
-    ) {
-        return Ok(port);
-    }
-    if core == CoreType::Singbox {
-        let path = singbox_config_path
-            .filter(|p| !p.as_os_str().is_empty())
-            .context(
-                "Target sing-box core has no valid mixed-port or port, and core_config_path is empty",
-            )?;
-        let inbounds = crate::config::singbox::load_inbounds(path)
-            .with_context(|| format!("Failed to read sing-box inbounds from {}", path.display()))?;
-        return crate::config::singbox::proxy_port(&inbounds)
-            .context("Target sing-box config has no valid mixed or http inbound listen_port");
-    }
-    bail!("Target core has no valid mixed-port or port")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn replacement_is_single_pass_and_literal_escape_does_not_lookup() {
         let mut queried = Vec::new();
@@ -258,16 +221,26 @@ mod tests {
         assert_eq!(queried, ["path", "core_type"]);
         assert!(expand("${unknown}", &mut |_| panic!("must validate first")).is_err());
     }
+
     #[test]
-    fn context_paths_are_lazy_and_do_not_require_application_configuration() {
+    fn context_paths_are_lazy_and_cache_proxy_port() {
         let root = std::env::temp_dir();
         let config = super::super::config::parse(&root, r#"{"root":".","actions":[]}"#).unwrap();
+        let section = CoreSection::default();
         let path = root.join("中文 'quote' ${root}");
+        let calls = std::cell::Cell::new(0usize);
         let mut context = ScriptContext {
             config: &config,
-            core: CoreType::Singbox,
+            env: ScriptEnv {
+                core: CoreType::Singbox,
+                section: &section,
+            },
             path: Some(&path),
             proxy_port: None,
+            resolve_proxy_port: Some(|| {
+                calls.set(calls.get() + 1);
+                Ok(2080)
+            }),
         };
         let expected = if cfg!(windows) {
             sanitize_windows_path(path.to_str().unwrap())
@@ -277,21 +250,17 @@ mod tests {
         assert_eq!(context.expand("${path}").unwrap(), expected);
         assert_eq!(context.expand("${core_type}").unwrap(), "singbox");
         assert!(context.proxy_port.is_none());
+        assert_eq!(
+            context.expand("${proxy_port}:${proxy_port}").unwrap(),
+            "2080:2080"
+        );
+        assert_eq!(calls.get(), 1);
         context.path = None;
         assert!(context.expand("${path}").is_err());
     }
+
     #[test]
-    fn port_fallback_and_windows_paths() {
-        assert_eq!(proxy_port(Some(0), Some(7890)).unwrap(), 7890);
-        assert_eq!(proxy_port(Some(7891), Some(7890)).unwrap(), 7891);
-        assert!(proxy_port(None, Some(0)).is_err());
-        for value in [
-            serde_json::json!(-1),
-            serde_json::json!(65536),
-            serde_json::json!("bad"),
-        ] {
-            assert!(valid_port(Some(&value)).is_none());
-        }
+    fn windows_path_sanitization_and_validation() {
         assert_eq!(
             sanitize_windows_path(r"\\?\UNC\server\share\中文 file"),
             "//server/share/中文 file"
@@ -301,50 +270,5 @@ mod tests {
             assert!(validate_windows_path(path).is_err());
         }
         assert!(validate_windows_path(r"C:\absolute").is_ok());
-    }
-
-    #[test]
-    fn singbox_proxy_port_falls_back_to_config_inbounds() {
-        let dir = std::env::temp_dir().join(format!("clashtui-var-port-{}", fastrand::u32(..)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg = dir.join("config.json");
-        std::fs::write(
-            &cfg,
-            r#"{"inbounds":[{"type":"tun","address":["172.18.0.1/30"]},{"type":"mixed","listen":"127.0.0.1","listen_port":2080}]}"#,
-        )
-        .unwrap();
-
-        let zero_api = serde_json::json!({"port": 0, "mixed-port": 0});
-        assert_eq!(
-            resolve_proxy_port(CoreType::Singbox, &zero_api, Some(&cfg)).unwrap(),
-            2080
-        );
-        assert!(resolve_proxy_port(CoreType::Mihomo, &zero_api, Some(&cfg)).is_err());
-
-        let api_with_port = serde_json::json!({"port": 0, "mixed-port": 7890});
-        assert_eq!(
-            resolve_proxy_port(CoreType::Singbox, &api_with_port, Some(&cfg)).unwrap(),
-            7890
-        );
-
-        std::fs::write(
-            &cfg,
-            r#"{"inbounds":[{"type":"http","listen":"127.0.0.1","listen_port":8080}]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            resolve_proxy_port(CoreType::Singbox, &zero_api, Some(&cfg)).unwrap(),
-            8080
-        );
-
-        std::fs::write(
-            &cfg,
-            r#"{"inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":1080}]}"#,
-        )
-        .unwrap();
-        assert!(resolve_proxy_port(CoreType::Singbox, &zero_api, Some(&cfg)).is_err());
-        assert!(resolve_proxy_port(CoreType::Singbox, &zero_api, None).is_err());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

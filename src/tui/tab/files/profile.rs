@@ -1,5 +1,5 @@
 use crate::functions::file::profile::db;
-use crate::functions::restful::download;
+use crate::functions::http;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, atomic::Ordering};
@@ -43,7 +43,7 @@ fn parse_traffic_info(header_value: &str) -> TrafficInfo {
 pub fn fetch_traffic_for_url(url: &str, with_proxy: bool) {
     let url = url.to_owned();
     std::thread::spawn(move || {
-        if let Ok(Some(userinfo)) = download::fetch_subscription_userinfo(&url, with_proxy) {
+        if let Ok(Some(userinfo)) = http::fetch_subscription_userinfo(&url, with_proxy) {
             let info = parse_traffic_info(&userinfo);
             TRAFFIC_CACHE.lock().unwrap().insert(url, info);
         }
@@ -59,7 +59,7 @@ fn traffic_percentage(used: u64, total: u64) -> f64 {
 }
 
 fn format_traffic_entry(name: &str, url: &str, info: &TrafficInfo) -> [String; 2] {
-    let domain = crate::functions::file::profile::extract_domain(url).unwrap_or(url);
+    let domain = http::extract_domain(url).unwrap_or(url);
     let used = info.upload + info.download;
     let total_str = if info.total == 0 {
         "unlimited".to_owned()
@@ -90,16 +90,15 @@ key_map!(
             (KeyCode::Char('j'), Action::MoveDown),
             (KeyCode::Char('k'), Action::MoveUp),
             (KeyCode::Enter, Action::Select),
-            (KeyCode::Char('i'), Action::Operation(Operation::Add)),
+            (KeyCode::Char('i'), Action::Operation(Operation::Import)),
             (KeyCode::Char('D'), Action::Operation(Operation::Delete)),
             (KeyCode::Char('e'), Action::Operation(Operation::Edit)),
             (KeyCode::Char('p'), Action::Operation(Operation::Preview)),
             (KeyCode::Char('u'), Action::Operation(Operation::Update)),
             (KeyCode::Char('/'), Action::Operation(Operation::Search)),
-            (KeyCode::Char('t'), Action::Operation(Operation::Test)),
             (KeyCode::Char('c'), Action::Operation(Operation::Check)),
             (KeyCode::Char('f'), Action::Operation(Operation::FzfFind)),
-            (KeyCode::Char('G'), Action::GoEnd),
+            (KeyCode::Char('G'), Action::GoBottom),
             (KeyCode::Char('P'), Action::Operation(Operation::ToggleNoPp)),
             (
                 KeyCode::Char('O'),
@@ -126,7 +125,7 @@ pub(in crate::tui) enum Action {
     MoveDown,
     Select,
     GoTop,
-    GoEnd,
+    GoBottom,
 
     // Expose file operations as plain action names in user configuration.
     #[serde(untagged)]
@@ -144,15 +143,14 @@ impl Document for Action {
             Self::MoveDown => MOVE_DOWN,
             Self::Select => "Select",
             Self::GoTop => GO_TOP,
-            Self::GoEnd => GO_BOTTOM,
-            Self::Operation(Operation::Add) => "Import (URL or file)",
+            Self::GoBottom => GO_BOTTOM,
+            Self::Operation(Operation::Import) => "Import (URL or file)",
             Self::Operation(Operation::Delete) => "Delete",
             Self::Operation(Operation::Edit) => "Edit",
             Self::Operation(Operation::Preview) => "Preview",
             Self::Operation(Operation::Update) => "Update",
             Self::Operation(Operation::UpdateAll) => "Update all",
             Self::Operation(Operation::Search) => FILTER,
-            Self::Operation(Operation::Test) => "Test",
             Self::Operation(Operation::Check) => "Check config",
             Self::Operation(Operation::FzfFind) => "Find profile",
             Self::Operation(Operation::ToggleNoPp) => "Toggle no proxy-provider",
@@ -164,14 +162,13 @@ impl Document for Action {
 
 #[derive_aliases::derive(..Action, Debug)]
 pub(in crate::tui) enum Operation {
-    Add,
+    Import,
     Delete,
     Edit,
     Preview,
     Update,
     UpdateAll,
     Search,
-    Test,
     Check,
     FzfFind,
     ToggleNoPp,
@@ -228,8 +225,8 @@ impl Page for Profile {
             Action::CopySubscription
             | Action::CopyPath
             | Action::Select
-            | Action::Operation(Operation::Edit | Operation::Test | Operation::Check) => {
-                use crate::{scripts::ActionRequest, tui::commands::ProfileTarget};
+            | Action::Operation(Operation::Edit | Operation::Check) => {
+                use crate::scripts::ActionRequest;
                 let result = (|| -> anyhow::Result<()> {
                     let name = self
                         .selected_name(state)
@@ -237,13 +234,8 @@ impl Page for Profile {
                         .clone();
                     let profile = db::get(&name)
                         .ok_or_else(|| anyhow::anyhow!("Profile no longer exists"))?;
-                    let core = crate::config::CONFIG.core_type();
+                    let core = profile.core;
                     let path = profile.local_path();
-                    let target = ProfileTarget {
-                        core,
-                        name,
-                        path: path.clone(),
-                    };
                     match action {
                         Action::CopySubscription => commands.submit(
                             core,
@@ -256,8 +248,7 @@ impl Page for Profile {
                         Action::Operation(Operation::Edit) => {
                             commands.submit(core, ActionRequest::EditFile(path))
                         }
-                        Action::Operation(Operation::Test) => commands.test_config(target, false),
-                        Action::Operation(Operation::Check) => commands.check_config(target),
+                        Action::Operation(Operation::Check) => commands.check_profile(profile),
                         _ => unreachable!(),
                     }
                 })();
@@ -270,7 +261,7 @@ impl Page for Profile {
             Action::MoveDown => state.select_next(),
 
             Action::GoTop => state.select_first(),
-            Action::GoEnd => state.select_last(),
+            Action::GoBottom => state.select_last(),
             Action::Operation(action) => match action {
                 Operation::Traffic => {
                     let name = get_name!(self, state);
@@ -280,7 +271,7 @@ impl Page for Profile {
                     let items = self.items.clone();
                     actions::fzf_find(items).spawn_at(cx)
                 }
-                Operation::Add => action.act(String::new()).spawn_at(cx),
+                Operation::Import => action.act(String::new()).spawn_at(cx),
                 Operation::UpdateAll => {
                     for name in &self.items {
                         self.updating.insert(name.clone());
@@ -385,12 +376,11 @@ mod actions {
         pub(super) async fn act(self, name: String) -> CB {
             match self {
                 Self::Search => search().await,
-                Self::Add => import().await,
+                Self::Import => import().await,
                 Self::Edit => unreachable!("Edit is submitted through Commands"),
                 Self::Delete => delete(name).await,
                 Self::Preview => preview(name).await,
                 Self::Update => update(name).await,
-                Self::Test => unreachable!("Test is submitted through Commands"),
                 Self::Check => unreachable!("Check is submitted through Commands"),
                 Self::ToggleNoPp => toggle_no_pp(name).await,
                 Self::ToggleUpdateWithProxy => toggle_update_with_proxy(name).await,
@@ -453,55 +443,30 @@ mod actions {
         );
 
         let is_url = source.starts_with("http://") || source.starts_with("https://");
-        let is_singbox = crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
+        let core = crate::config::CONFIG.core_type();
 
-        if is_singbox {
-            let content: serde_json::Value = if is_url {
-                let mut response =
-                    tri!(crate::functions::restful::download::profile(&source, false));
-                tri!(serde_json::from_reader(&mut response))
-            } else {
-                let file = tri!(std::fs::File::open(&source));
-                tri!(serde_json::from_reader(file))
-            };
-            let path = crate::functions::file::PROFILE_JSONS_PATH.join(format!("{name}.json"));
-            {
-                if let Some(parent) = path.parent() {
-                    tri!(std::fs::create_dir_all(parent));
-                }
-                tri!(std::fs::create_dir_all(
-                    &*crate::functions::file::PROFILE_JSONS_PATH
-                ));
-                let file = tri!(std::fs::File::create(&path));
-                tri!(serde_json::to_writer(file, &content));
-            }
-            {
-                let mut pm = crate::config::CONFIG.data.lock().unwrap();
-                let dtype = if is_url {
-                    crate::config::database::ProfileType::Url(source.clone())
-                } else {
-                    crate::config::database::ProfileType::Singbox
-                };
-                pm.insert(&name, dtype);
-                tri!(pm.to_file());
-            }
-        } else if is_url {
-            let path = crate::functions::file::PROFILE_YAMLS_PATH.join(format!("{name}.yaml"));
-            {
-                let mut response =
-                    tri!(crate::functions::restful::download::profile(&source, false));
-                let content: serde_yml::Mapping = tri!(serde_yml::from_reader(&mut response));
-                if let Some(parent) = path.parent() {
-                    tri!(std::fs::create_dir_all(parent));
-                }
-                let file = tri!(std::fs::File::create(&path));
-                tri!(serde_yml::to_writer(file, &content));
-            }
-            tri!(db::create(name, source));
-        } else {
+        if !is_url {
             tri!(crate::functions::file::profile::import_profile_from_file(
                 &source, &name
             ));
+        } else if core == crate::config::CoreType::Singbox {
+            let mut response = tri!(http::download_profile(&source, false));
+            let content: serde_json::Value = tri!(serde_json::from_reader(&mut response));
+            let dir = crate::config::profiles_dir(core);
+            tri!(std::fs::create_dir_all(&dir));
+            let path = dir.join(format!("{name}.json"));
+            let file = tri!(std::fs::File::create(&path));
+            tri!(serde_json::to_writer_pretty(file, &content));
+            tri!(db::create(name, source));
+        } else {
+            let dir = crate::config::profiles_dir(core);
+            tri!(std::fs::create_dir_all(&dir));
+            let path = dir.join(format!("{name}.yaml"));
+            let mut response = tri!(http::download_profile(&source, false));
+            let content: serde_yml::Mapping = tri!(serde_yml::from_reader(&mut response));
+            let file = tri!(std::fs::File::create(&path));
+            tri!(serde_yml::to_writer(file, &content));
+            tri!(db::create(name, source));
         }
 
         emit(FileEvent::ProfilesChanged);
@@ -511,13 +476,7 @@ mod actions {
     async fn toggle_no_pp(name: String) -> CB {
         {
             let pf = tri!(db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found")));
-            if pf.dtype == crate::config::database::ProfileType::Singbox
-                || crate::config::CONFIG
-                    .data
-                    .lock()
-                    .unwrap()
-                    .contains_in_singbox(&pf.name)
-            {
+            if pf.core == crate::config::CoreType::Singbox {
                 Confirm::err(anyhow::anyhow!(
                     "no_pp is not applicable for sing-box profiles (proxy-provider not supported)"
                 ));
@@ -687,30 +646,29 @@ mod actions {
             }
         }
 
-        let profile_yaml_path =
-            crate::functions::file::PROFILE_YAMLS_PATH.join(format!("{name}.yaml"));
-        if let Ok(content) = std::fs::read_to_string(&profile_yaml_path)
-            && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
-        {
-            for resource in mapping.extract(&[ResourceSection::ProxyProvider]) {
-                if !pp_urls.iter().any(|(_, u)| u == &resource.url) {
-                    pp_urls.push((resource.name.clone(), resource.url.clone()));
+        if let Some(ref p) = pf {
+            let path = p.local_path();
+            if p.core == crate::config::CoreType::Mihomo {
+                if let Ok(content) = std::fs::read_to_string(&path)
+                    && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
+                {
+                    for resource in mapping.extract(&[ResourceSection::ProxyProvider]) {
+                        if !pp_urls.iter().any(|(_, u)| u == &resource.url) {
+                            pp_urls.push((resource.name.clone(), resource.url.clone()));
+                        }
+                    }
                 }
-            }
-        }
-
-        let profile_json_path =
-            crate::functions::file::PROFILE_JSONS_PATH.join(format!("{name}.json"));
-        if let Ok(content) = std::fs::read_to_string(&profile_json_path)
-            && let Ok(mapping) = serde_json::from_str::<serde_json::Value>(&content)
-            && let Some(pp_map) = mapping.get("proxy-providers")
-            && let Some(obj) = pp_map.as_object()
-        {
-            for (pp_name, pp_val) in obj {
-                if let Some(pp_url) = pp_val.get("url").and_then(|v| v.as_str()) {
-                    let url = pp_url.to_string();
-                    if !pp_urls.iter().any(|(_, u)| u == &url) {
-                        pp_urls.push((pp_name.clone(), url));
+            } else if let Ok(content) = std::fs::read_to_string(&path)
+                && let Ok(mapping) = serde_json::from_str::<serde_json::Value>(&content)
+                && let Some(pp_map) = mapping.get("proxy-providers")
+                && let Some(obj) = pp_map.as_object()
+            {
+                for (pp_name, pp_val) in obj {
+                    if let Some(pp_url) = pp_val.get("url").and_then(|v| v.as_str()) {
+                        let url = pp_url.to_string();
+                        if !pp_urls.iter().any(|(_, u)| u == &url) {
+                            pp_urls.push((pp_name.clone(), url));
+                        }
                     }
                 }
             }
@@ -728,7 +686,7 @@ mod actions {
             let entry_name_c = entry_name.clone();
             let wp = with_proxy;
             fetch_handles.push(tokio::task::spawn_blocking(move || {
-                match download::fetch_subscription_userinfo(&entry_url_c, wp) {
+                match http::fetch_subscription_userinfo(&entry_url_c, wp) {
                     Ok(Some(userinfo)) => Some((entry_name_c, entry_url_c, userinfo)),
                     _ => None,
                 }
@@ -763,7 +721,7 @@ mod actions {
 
 pub(super) fn get_profiles_with_readable_atime() -> (Vec<String>, Vec<String>) {
     use crate::config::database::ProfileType;
-    use crate::functions::file::profile::extract_domain;
+    use crate::functions::http::extract_domain;
 
     let mut composed: Vec<(String, String)> = crate::functions::file::profile::db::get_all()
         .into_iter()
@@ -771,16 +729,10 @@ pub(super) fn get_profiles_with_readable_atime() -> (Vec<String>, Vec<String>) {
             let name = pf.name.clone();
             let no_pp = pf.no_pp;
             let update_with_proxy = pf.update_with_proxy;
-            let is_singbox = pf.dtype == ProfileType::Singbox
-                || crate::config::CONFIG
-                    .data
-                    .lock()
-                    .unwrap()
-                    .contains_in_singbox(&pf.name);
+            let is_singbox = pf.core == crate::config::CoreType::Singbox;
             let domain = match &pf.dtype {
                 ProfileType::File => "local import".to_owned(),
                 ProfileType::Url(url) => extract_domain(url).unwrap_or("unknown").to_owned(),
-                ProfileType::Singbox => "singbox profile".to_owned(),
                 ProfileType::Template { .. } => "template".to_owned(),
             };
             let atime = pf
@@ -870,7 +822,6 @@ mod tests {
         );
         for dtype in [
             ProfileType::File,
-            ProfileType::Singbox,
             ProfileType::Template {
                 template: "test.yaml".into(),
             },

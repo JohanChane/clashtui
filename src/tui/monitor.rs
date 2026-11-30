@@ -95,7 +95,7 @@ fn publish(status: CoreStatus) {
         }
         *current = status.clone();
     }
-    crate::config::set_core_mismatch(matches!(status, CoreStatus::Mismatch { .. }));
+    crate::functions::restful::set_core_mismatch(matches!(status, CoreStatus::Mismatch { .. }));
     emit(CoreEvent::StatusChanged(status));
 }
 

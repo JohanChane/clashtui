@@ -49,7 +49,7 @@ impl TabTarget {
 #[derive_aliases::derive(..Action, Debug)]
 pub enum GlobalAction {
     OpenClashtuiCoreDir,
-    OpenCoreDir,
+    OpenCoreConfigDir,
     RestartCoreService,
     CloseAllConnections,
 }
@@ -66,17 +66,18 @@ impl GlobalAction {
                 let dir = crate::config::core_data_dir(core);
                 commands.submit(core, ActionRequest::OpenDir(dir))
             }
-            Self::OpenCoreDir => {
+            Self::OpenCoreConfigDir => {
                 let dir = std::path::PathBuf::from(&CONFIG.cfg_file.section(core).core.config_dir);
                 commands.submit(core, ActionRequest::OpenDir(dir))
             }
-            Self::RestartCoreService => {
-                commands.submit(core, ActionRequest::Run("restart_core".into()))
-            }
+            Self::RestartCoreService => commands.submit(
+                core,
+                ActionRequest::Run(crate::scripts::id::RESTART_CORE.into()),
+            ),
             Self::CloseAllConnections => {
                 tokio::task::spawn_blocking(|| {
                     if let Err(error) = crate::tui::ops::connections::close_all() {
-                        crate::tui::popmsg::prelude::Confirm::err(error);
+                        crate::tui::popup::Confirm::err(error);
                     }
                 });
                 Ok(())
@@ -113,7 +114,7 @@ fn defaults() -> DefaultBindings<AppAction> {
                 ),
                 (
                     KeyCode::Char('m'),
-                    AppAction::Global(GlobalAction::OpenCoreDir),
+                    AppAction::Global(GlobalAction::OpenCoreConfigDir),
                 ),
                 (
                     KeyCode::Char('f'),
@@ -151,7 +152,7 @@ impl Document for AppAction {
             Self::Help => "Help",
             Self::Global(action) => match action {
                 GlobalAction::OpenClashtuiCoreDir => "Open ClashTui core dir",
-                GlobalAction::OpenCoreDir => "Open core config dir",
+                GlobalAction::OpenCoreConfigDir => "Open core config dir",
                 GlobalAction::RestartCoreService => "Restart core service",
                 GlobalAction::CloseAllConnections => "Close all connections",
             },

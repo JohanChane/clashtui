@@ -181,7 +181,11 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
             action.cmd.timeout_secs != Some(0),
             "{field}.cmd.timeout_secs: must be positive; omit for no timeout"
         );
-        if action.id == "status_core" {
+        if action.id == super::id::STATUS_CORE {
+            ensure!(
+                action.label.is_none(),
+                "{field}.label: status_core must not define a menu label"
+            );
             ensure!(
                 !action.cmd.interactive,
                 "{field}.cmd.interactive: status_core must set interactive: false"
@@ -288,6 +292,10 @@ mod tests {
                 manifest(serde_json::json!([{"id":"status_core","cmd":invalid_status}])).is_err()
             );
         }
+        assert!(
+            manifest(serde_json::json!([{"id":"status_core","label":"Status","cmd":{"program":"tool","args":[],"interactive":false}}]))
+                .is_err()
+        );
     }
 
     #[test]

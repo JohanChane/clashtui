@@ -100,7 +100,7 @@ File permission detection and repair:
 - If inconsistent, repair uniformly. Otherwise, do nothing.
 - Also ensure the Core directory has the group sticky bit set.
 
-This works on both Linux and macOS (true implementations in `macos.rs`, not stubs).
+This works on both Linux and macOS (`src/perms.rs`).
 
 To let the user know what was modified, ClashTui switches to CLI mode and prompts the user for their password. After fixing file permissions, ClashTui restarts.
 

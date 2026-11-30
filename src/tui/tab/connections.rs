@@ -41,7 +41,7 @@ key_map!(
                 (KeyCode::Char('u'), Action::SortBy(SortColumn::Upload)),
                 (KeyCode::Char('d'), Action::SortBy(SortColumn::DlSpeed)),
                 (KeyCode::Char('s'), Action::SortBy(SortColumn::UlSpeed)),
-                (KeyCode::Char('r'), Action::SortReset),
+                (KeyCode::Char('r'), Action::ResetSort),
             ]
         )
 );
@@ -54,7 +54,7 @@ pub(in crate::tui) enum Action {
     GoBottom,
     Terminate,
     TerminateAll,
-    SortReset,
+    ResetSort,
     Search,
     TogglePause,
     FzfFind,
@@ -81,7 +81,7 @@ impl Document for Action {
                 SortColumn::DlSpeed => "Sort by Dl Speed",
                 SortColumn::UlSpeed => "Sort by Ul Speed",
             },
-            Self::SortReset => "Reset Sort",
+            Self::ResetSort => "Reset Sort",
             Self::Search => FILTER,
             Self::TogglePause => PAUSE,
             Self::FzfFind => "Find",
@@ -364,7 +364,7 @@ impl Page for Connections {
                 }
             }
             Action::SortBy(col) => self.toggle_sort(col),
-            Action::SortReset => {
+            Action::ResetSort => {
                 self.sort_state = SortState::default();
                 self.apply_sort();
             }
@@ -594,7 +594,7 @@ impl Connections {
     fn refresh_display_rows(&mut self) {
         self.display_rows = make_display_rows(&self.conns, &mut self.last_bytes);
         // Store original order index in a separate field would be ideal,
-        // but we can rebuild from conns on SortReset since conns retains API order
+        // but we can rebuild from conns on ResetSort since conns retains API order
         self.apply_sort();
         // Clamp cursor to valid range
         if self.display_rows.is_empty() {

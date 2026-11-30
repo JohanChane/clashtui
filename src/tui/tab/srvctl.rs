@@ -1,11 +1,18 @@
 use super::dev::*;
 use crate::{
     config::CoreType,
-    scripts::{self, ActionRequest, ServiceState, config::ActionDefinition},
+    scripts::{ActionDefinition, ActionRequest, ScriptConfig, ServiceState},
 };
 use ratatui::widgets::ListItem;
+use std::sync::Arc;
 
 newtype_tab!(CoreSrvCtlTab(SrvCtlContent), Srvctl);
+
+impl CoreSrvCtlTab {
+    pub fn new(scripts: Arc<Result<ScriptConfig, String>>) -> Self {
+        Self(crate::tui::page::Host::new(SrvCtlContent::new(scripts)))
+    }
+}
 
 key_map!(
     Srvctl,
@@ -37,12 +44,30 @@ impl Document for Action {
     }
 }
 
-#[derive(Default)]
 struct SrvCtlContent {
-    entries: Vec<&'static ActionDefinition>,
+    scripts: Arc<Result<ScriptConfig, String>>,
+    entries: Vec<ActionDefinition>,
     core: CoreType,
     error: Option<String>,
 }
+
+impl Default for SrvCtlContent {
+    fn default() -> Self {
+        Self::new(Arc::new(Err("Scripts have not been initialized".into())))
+    }
+}
+
+impl SrvCtlContent {
+    fn new(scripts: Arc<Result<ScriptConfig, String>>) -> Self {
+        Self {
+            scripts,
+            entries: Vec::new(),
+            core: CoreType::default(),
+            error: None,
+        }
+    }
+}
+
 impl Page for SrvCtlContent {
     type Action = Action;
     type State = ListState;
@@ -52,9 +77,9 @@ impl Page for SrvCtlContent {
             return;
         }
         self.core = crate::config::CONFIG.core_type();
-        match scripts::get() {
-            Ok(config) => self.entries = config.menu(self.core).collect(),
-            Err(error) => self.error = Some(format!("{error:#}")),
+        match self.scripts.as_ref() {
+            Ok(config) => self.entries = config.menu(self.core).cloned().collect(),
+            Err(error) => self.error = Some(error.clone()),
         }
     }
     fn on_action(&mut self, action: Action, cx: &mut Cx<Self>, state: &mut ListState) {

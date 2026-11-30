@@ -1,21 +1,20 @@
-//! Script definitions and action protocol, independent of the caller's UI.
+//! Script definitions and action protocol, independent of the caller's UI or global state.
+
 mod action;
 pub mod config;
 pub(crate) mod variables;
-pub use action::{ActionRequest, ActionResult, ServiceState, StatusReport, check_process_output};
-use anyhow::{Result, anyhow};
-pub use config::{OutputMode, ScriptConfig};
-use std::{path::Path, sync::OnceLock};
 
-static SCRIPT_CONFIG: OnceLock<std::result::Result<ScriptConfig, String>> = OnceLock::new();
-pub fn init(root: &Path) -> Result<()> {
-    SCRIPT_CONFIG.get_or_init(|| config::load(root).map_err(|error| format!("{error:#}")));
-    get().map(|_| ())
+/// Built-in protocol action IDs referenced by clashtui.
+pub mod id {
+    pub const STOP_CORE: &str = "stop_core";
+    pub const RESTART_CORE: &str = "restart_core";
+    pub const RELOAD_CORE: &str = "reload_core";
+    pub const STATUS_CORE: &str = "status_core";
+    pub const COPY: &str = "copy";
+    pub const EDIT_FILE: &str = "edit_file";
+    pub const OPEN_DIR: &str = "open_dir";
 }
-pub fn get() -> Result<&'static ScriptConfig> {
-    SCRIPT_CONFIG
-        .get()
-        .ok_or_else(|| anyhow!("Scripts have not been initialized"))?
-        .as_ref()
-        .map_err(|error| anyhow!(error.clone()))
-}
+
+pub use action::{ActionRequest, ActionResult, ServiceState, StatusReport, check_process_output};
+pub use config::{ActionDefinition, OutputMode, ScriptConfig};
+pub use variables::ScriptEnv;
