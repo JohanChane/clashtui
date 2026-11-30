@@ -2,44 +2,39 @@
 
 ## Feature Classification
 
-- Core API-related features:
-    - Status, Proxies, Connections, and Settings tabs
-- Non-API features (may also use API):
-    - Files tab
-        - Profile panel
-        - Template panel
-    - CoreSrvCtl tab
+- **Core API features**: Status, Proxies, Connections, and Settings tabs.
+- **Non-API-centric features** (may still call the API): Files tab (Profile panel, Template panel) and CoreSrvCtl tab.
 
-## ClashTui File Structure Design
+## Directory Layout
 
-ClashTui config file structure:
+ClashTui config directory (e.g. `~/.config/clashtui`):
 
 ```
 .
-├── clashtui.db                     # Stores ClashTui's persistent data
-├── clashtui.log                    # ClashTui logs
+├── clashtui.db                     # Persistent state
+├── clashtui.log                    # Application log
 ├── config.yaml                     # ClashTui configuration
 ├── mihomo
-│   ├── core_override_config.yaml   # When generating the config_path file, this file's top-level keys override the Profile's top-level keys
-│   ├── profiles                    # YAML files corresponding to Profiles (Mihomo config format is YAML)
-│   ├── template_proxy_providers.yaml    # Stores pvd_name-url pairs needed for generating template type profiles
-│   └── templates                   # Template storage directory
+│   ├── core_override_config.yaml   # Top-level keys override Profile top-level keys when generating config_path
+│   ├── profiles                    # Raw YAML profile files
+│   ├── template_proxy_providers.yaml # pvd_name-url pairs for generating template profiles
+│   └── templates                   # Templates directory
 └── sing-box
-    ├── proxy-providers             # Root directory for proxy-provider files
+    ├── proxy-providers             # Root directory for cached proxy-provider files
     ├── core_override_config.json
-    ├── profiles                    # JSON files corresponding to Profiles (sing-box config format is JSON)
+    ├── profiles                    # Raw JSON profile files
     ├── template_proxy_providers.yaml
     └── templates
 ```
 
-ClashTui Core file structure design:
+Core installation directory (e.g. `/opt/clashtui`):
 
 ```
 .
 ├── bin
 │   └── clashtui -> /home/johan/.local/bin/clashtui
 ├── mihomo
-│   ├── clashtui_mihomo.service       # Mihomo Core systemd unit file
+│   ├── clashtui_mihomo.service       # Mihomo systemd unit
 │   ├── config                        # Core Config Dir
 │   │   └── config.yaml               # Core Config Path
 │   └── mihomo -> /usr/bin/mihomo
@@ -50,11 +45,15 @@ ClashTui Core file structure design:
     └── sing-box -> /usr/bin/sing-box
 ```
 
-## Service scripts
+## Service Scripts
 
-The installer selects the platform backend and writes `scripts.json`: systemd or OpenRC on Linux, launchd on macOS, and PowerShell/NSSM on Windows. Rust executes configured actions through the shared process engine. Backend and scope are installer choices, not compile-time service controllers. See [script guide (中文)](../script/overview_zh.md).
+The installer selects the platform backend and scope and writes `scripts.json`: systemd or OpenRC on Linux, launchd on macOS, and PowerShell/NSSM on Windows. Backend and scope are installer choices rather than compile-time service controllers, and Rust runs actions through the shared process engine. See [script guide (中文)](../script/overview_zh.md).
 
-## ClashTui clashtui.db Format Design
+## `clashtui.db` and `config.yaml` Design
+
+Design principle: Mihomo and sing-box do not share state or config, so each has its own section in both `clashtui.db` and `config.yaml`.
+
+`clashtui.db`:
 
 ```yaml
 core_type: mihomo
@@ -66,9 +65,7 @@ sing-box:
   profiles:
 ```
 
-Design principle: Mihomo and sing-box cannot be used together, so they are placed in separate `mihomo` and `sing-box` sections.
-
-## ClashTui Config Design
+`config.yaml`:
 
 ```yaml
 mihomo:
@@ -88,18 +85,10 @@ singbox:
 timeout: null
 ```
 
-Design principle: Mihomo and sing-box cannot be used together, so they are placed in separate `mihomo` and `sing-box` sections.
+## Core File Permission Management
 
-## ClashTui Core File Management Design
+ClashTui manages Core files via Unix group permissions on Linux and macOS (`src/perms.rs`): users only need membership in the group owning each Core directory.
 
-ClashTui uses Unix group file permissions to manage Core files: the user only needs to join the group that owns each Core's files.
-
-File permission detection and repair:
-- On ClashTui startup, obtain the group name of the Core directory (e.g. `/opt/clashtui/mihomo`)
-- Recursively check whether files under the Core directory have consistent group names
-- If inconsistent, repair uniformly. Otherwise, do nothing.
-- Also ensure the Core directory has the group sticky bit set.
-
-This works on both Linux and macOS (`src/perms.rs`).
-
-To let the user know what was modified, ClashTui switches to CLI mode and prompts the user for their password. After fixing file permissions, ClashTui restarts.
+Startup check and repair:
+1. Read the group of the Core directory (e.g. `/opt/clashtui/mihomo`), recursively check that all files underneath share that group, and verify the group sticky bit on the directory.
+2. Do nothing if consistent. Otherwise, switch to CLI mode, prompt for a password so the user sees what changes, repair permissions uniformly, and restart ClashTui.

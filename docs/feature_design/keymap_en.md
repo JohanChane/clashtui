@@ -1,10 +1,10 @@
 # Key Conflict Detection Design
 
-Startup applies the active core configuration, default overrides, and unbindings before composing an effective map for each page/focus context.
+At startup, Clashtui applies the active core config, default overrides, and unbindings to build one effective keymap per page/focus scope:
 
-- Duplicate complete sequences within a scope, and single keys overlapping chord prefixes, stop startup with an error.
-- The same conflicts between `app` and any page are also rejected. Errors identify both scopes, sequences, and actions.
-- `gp` and `gg` can share their prefix. Separate pages and file panes can reuse complete sequences.
-- User configuration overrides built-in bindings by complete sequence. `action: null` removes a binding before conflict validation.
+- Duplicate complete sequences in the same scope, or a single key overlapping a chord prefix, abort startup with an error.
+- The same overlaps between `app` and any page also fail, reporting both scopes, sequences, and actions.
+- Chords that only share a prefix (such as `gp` and `gg`) can coexist; separate pages and file panes may reuse complete sequences.
+- User config overrides built-in bindings by complete sequence; `action: null` removes a binding before conflict validation.
 
-App owns the single pending-chord state. Dispatch, Which, and help read the same effective map so their behavior stays consistent. Tab labels show fixed one-based positions, independent of key bindings.
+`App` owns the single pending-chord state. Dispatch, `Which`, and help read the same effective keymap so display and behavior never diverge. Tab labels always show fixed 1-based positions regardless of key bindings.

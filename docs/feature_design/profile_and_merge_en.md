@@ -1,35 +1,26 @@
 # Config Merge and Profile Management Design
 
-## Mihomo and sing-box Config Merge Design
+## Config Merge Design
 
-### Mihomo Config Merge
+### Mihomo: Top-Level Key Override
 
-Use the top-level keys of `basic_core_config` to override the profile's top-level keys.
+Top-level keys in `basic_core_config` replace matching top-level keys in the profile. Because Mihomo's top-level sections have low coupling, top-level replacement avoids cross-section pollution.
 
-I believe Mihomo's merge rules are better than sing-box's because they are less prone to pollution. Mihomo's top-level sections have low coupling.
+### sing-box: Recursive Deep Merge
 
-### sing-box Config Merge
+sing-box's top-level sections are tightly coupled (for example, overriding `inbounds` must not drop the profile's `route`, `dns`, or `outbounds`). Clashtui implements recursive deep merge internally rather than calling `sing-box merge`, avoiding external CLI version issues and keeping full control over merge semantics.
 
-Because sing-box's top-level sections have high coupling, the following merge approach is used.
+Merge rules:
+- **Object**: merge recursively. Keys in the override replace matching profile values; keys unique to the profile are kept.
+- **Array**: replace as a whole. Override arrays completely replace profile arrays — matching GUI.for.SingBox, keeping semantics explicit, and preventing duplicate `inbounds`.
+- **Scalar (string, number, bool, null)**: override directly.
 
-sing-box merging is implemented by Clashtui itself via recursive deep merge, no longer depending on the external `sing-box merge` command.
+Triggered when selecting a profile:
+1. Read `sing-box/profiles/<profile_name>.json` as base.
+2. Read `sing-box/core_override_config.json` as overlay; if absent, skip merging and use the profile as-is.
+3. Deep-merge overlay into base, write to the core config path, and reload the core service.
 
-Merge algorithm:
-
-- Object: recursive merge. Keys present in the override replace the profile's corresponding values; keys unique to the profile are preserved (no intersecting keys).
-- Array: full replacement. Arrays in the override completely replace the profile's corresponding arrays. This prevents ending up with multiple inbounds.
-- Scalar (string, number, bool, null): direct override.
-
-Merge timing: triggered when the user selects a profile. The flow is:
-
-1. Read `sing-box/profiles/<profile_name>.json` as base
-2. Read `sing-box/core_override_config.json` as overlay (if the file doesn't exist, skip merge and use profile as-is)
-3. Recursively deep-merge the overlay into the base
-4. Write the merged result to the core config path
-5. Reload core service
-
-`core_override_config.json` uses standard sing-box JSON syntax, with fields consistent with the sing-box config documentation.
-Users only need to write the parts they want to override. For example, overriding only inbounds + experimental + log:
+`core_override_config.json` uses standard sing-box JSON syntax (matching upstream docs) and only needs the fields to override. Example overriding `inbounds`, `experimental`, and `log`:
 
 ```json
 {
@@ -97,16 +88,9 @@ Result (config.json):
 }
 ```
 
-Design rationale:
-
-- Unlike Mihomo's entire-top-level-key replacement, sing-box needs deep merge because users may only want to override inbounds without losing the profile's route/dns/outbounds.
-- Using standard sing-box JSON syntax lowers the learning curve; users can reference the sing-box documentation directly.
-- Not depending on `sing-box merge` avoids version compatibility issues with external commands, and the merge logic is fully controlled by Clashtui.
-- Array full replacement (rather than element-level merge) is consistent behavior with GUI.for.SingBox and has clear semantics: whatever inbounds the user writes are exactly what they get.
-
 ## Profile Management Design
 
-Profiles' information is stored in `clashtui.db`, with the following format:
+Profile metadata is stored in `clashtui.db`:
 
 ```yaml
 mihomo_cur_profile: my
@@ -121,7 +105,7 @@ mihomo_profiles:
   template:
     dtype: !Template
     no_pp: false
-  common_tpl.yaml.tpl:    # Template type profile names end with a `.tpl` suffix
+  common_tpl.yaml.tpl:    # Template profile names end with `.tpl`
     dtype: !Template
       template: common_tpl.yaml
         proxy_provider_group:
@@ -139,7 +123,7 @@ singbox_profiles:
   template:
     dtype: !Template
     no_pp: false
-  common_tpl.json.tpl:    # Template type profile names end with a `.tpl` suffix
+  common_tpl.json.tpl:    # Template profile names end with `.tpl`
     dtype: !Template
       template: common_tpl.json
         proxy_provider_group:
@@ -149,26 +133,10 @@ singbox_profiles:
     no_pp: false
 ```
 
-The corresponding yaml/json profile is retrieved by profile name from `profiles/<profile_name>.{yaml | json}`.
-
-Profiles cannot be renamed. If a user wants to rename, they must delete + import, so this management approach is feasible.
-
-Files under the profiles directory are the profile's raw files, unaffected by other factors (e.g. the `no_pp` option).
-
-File/Url Profile import:
-- If the user input is a file path, the profile type is `File`
-- If it is a URL, the type is `Url`
-
-File/Url Profile update:
-- If it's a URL Profile, update the profile content first
-- Ensure the profile file is stored in the profiles directory
-- Retrieve the profile's network resources (proxy-providers and rule-providers), then update them to the corresponding directories under Core Config Dir
-
-File/Url Profile selection:
-- Refer to the config merge design
-
-Why not use the API to update Profiles:
-- Because the API does not return values when updating Profiles (you don't know if the update succeeded), so you don't know what needs updating.
-- Therefore, implementing profile updates ourselves provides a better experience.
-
-*When Mihomo proxy-providers and rule-providers don't have a path, the path defaults to `proxies/<md5 of url>`. ClashTui needs to support this convention.*
+Key rules and operations:
+- **File mapping and raw storage**: Each profile maps by name to `profiles/<profile_name>.{yaml | json}`. Renaming is unsupported (delete and re-import instead). Files under `profiles/` stay untouched by options such as `no_pp`.
+- **Import (File / Url)**: Local paths become `File`; URLs become `Url`.
+- **Update (File / Url)**: `Url` profiles fetch fresh content first; ensure the file exists in `profiles/`, then download referenced network resources (`proxy-providers` and `rule-providers`) into the corresponding directories under Core Config Dir.
+- **Select (File / Url)**: Run the config merge flow above.
+- **Why not update via Clash API**: The API update endpoint returns no result, leaving success status and dependent updates unknown; handling updates directly gives predictable feedback.
+- **Default Mihomo provider path**: When a Mihomo `proxy-provider` or `rule-provider` omits `path`, Mihomo defaults to `proxies/<md5 of url>`; ClashTui must support this convention.

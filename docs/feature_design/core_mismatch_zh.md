@@ -1,41 +1,29 @@
-# api 数据与当前 core 不匹配时
+# API 数据与当前 Core 不匹配检测
 
-以 `clashtui.db` 中的 `core_type` 为准。若 api 返回的内核数据与配置不符，该数据无效，不得使用——否则用户会因面板展示的数据来源不明而困惑。
+当前内核以 `clashtui.db` 的 `core_type` 为准。当 ClashTui 外部启动了另一内核且监听同一 API 端口时，API 会返回错误内核的数据；此类数据必须丢弃，避免界面展示来源不明的状态。
 
-## 不匹配场景
+## 内核识别
 
-- 用户在 clashtui 外部启动了另一内核的 service
-- 两个内核恰好监听同一端口，API 请求返回的数据来自错误内核
+通过 `GET /version` 返回的 `version` 字段区分内核：
+- **sing-box**：含 `"sing-box"` 子串（如 `"sing-box 1.13.11"`）。
+- **mihomo**：不含该子串（如 `"v1.18.10"`）。
 
-## 检测方案
+> sing-box ≥ 1.13 在 Clash API 兼容层同样返回 `"meta": true`，不能用 `meta` 字段判断。
 
-**通过 `/version` 的 `version` 字段识别内核**：
+## 状态探测与拦截
 
-- sing-box 返回 `"version": "sing-box 1.13.11"` → 含 `"sing-box"` 子串
-- mihomo 返回 `"version": "v1.18.10"` → 不含
+`CoreMonitor` 在后台探测，并作为唯一写入者发布 `CoreStatus`：
 
-> 注意：sing-box ≥ 1.13 在 clash API 模拟中也返回 `"meta": true`，该字段不可靠。
+| 状态 | 含义 |
+|---|---|
+| `Unknown` | 尚未确认（启动初期，或刚执行完服务命令） |
+| `Stopped` | 配置内核的服务未运行，API 必然不可达 |
+| `Unreachable` | 服务在运行或状态未知，但 API 不可达 |
+| `Mismatch` | `/version` 属于另一内核 |
+| `Ready` | API 可用，且属于配置内核 |
 
-## 架构
-
-`CoreMonitor` 在后台探测，并发布一个 `CoreStatus`：
-
-| 值 | 含义 |
-|----|------|
-| `Unknown` | 还没有确认结果（启动时，或刚执行完服务命令） |
-| `Stopped` | 配置的核心的服务没有运行，API 必然不可达 |
-| `Unreachable` | 服务在运行或无法判断，但 API 不可达 |
-| `Mismatch` | `/version` 属于另一个核心 |
-| `Ready` | API 可用，且属于配置的核心 |
-
-探测先请求 `GET /version`。成功就不再查服务，也不启动进程。失败时才查服务，用来区分 `Stopped` 和 `Unreachable`。
-
-状态变化时，`CoreMonitor` 更新 `monitor::status()`，在 `Mismatch` 时设置 `CORE_MISMATCH`，并广播 `StatusChanged`。页面请求 API 前调用 `monitor::status().ready()`，不可用时清空旧数据。`request()` 在 `CORE_MISMATCH` 为真时仍拒绝非 `/version` 请求。唯一写入者是 `CoreMonitor`。
-
-页面在第一次 `Ready` 之前不请求 API。之后再次 `Ready` 时页面会重新加载。
-
-修改 `clashtui.db` 的 `core_type` 并重启 Clashtui，即可切换核心。CoreSrvCtl 执行该核心配置的脚本动作。
-
-## 恢复正常
-
-探测再次看到配置的核心时，`CoreMonitor` 清除 `CORE_MISMATCH` 并广播 `StatusChanged(Ready)`。当前显示的页面在此事件上立即重新加载，隐藏页面在切入（`Shown`）时重新加载。
+探测与消费规则：
+- **探测顺序**：先请求 `GET /version`，成功即结束，不查服务也不拉起子进程；仅在请求失败时查询服务状态，以区分 `Stopped` 与 `Unreachable`。
+- **状态同步与请求拦截**：状态变化时，`CoreMonitor` 更新 `monitor::status()`，`Mismatch` 时置位 `CORE_MISMATCH` 并广播 `StatusChanged`。`CORE_MISMATCH` 为真时，`request()` 拒绝除 `/version` 外的所有请求。
+- **页面加载与恢复**：页面在首次 `Ready` 前不请求 API；请求前先查 `monitor::status().ready()`，未就绪则清空旧数据。当探测恢复为配置内核时，`CoreMonitor` 清除 `CORE_MISMATCH` 并广播 `StatusChanged(Ready)`，当前可见页立即重载，隐藏页在切入（`Shown`）时重载。
+- **切换内核**：修改 `clashtui.db` 的 `core_type` 并重启 ClashTui；CoreSrvCtl 执行该内核配置的脚本动作。

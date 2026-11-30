@@ -1,51 +1,39 @@
-# Linux Platform Support for `openrc` Service Controller
+# Linux OpenRC Service Controller Design
 
-## Overview
+Linux defaults to `systemd`; `openrc` is supported for OpenRC-based distributions such as Gentoo and Alpine.
 
-ClashTui defaults to `systemd` as the service manager on Linux. Support for `openrc` is added for Linux distributions running OpenRC (e.g. Gentoo, Alpine).
+## Configuration and Responsibility Split
 
-## Configuration
+- Installer flags: `--service-controller openrc` selects the OpenRC template; `--is-user` selects user scope (defaults: `systemd` + `system`).
+- Responsibility split: the installer writes literal `scope` arguments into `scripts.json`, while `core_service` in `config.yaml` stores only the service name. Runtime commands come from `scripts.json`.
 
-The installer option `--service-controller openrc` selects the OpenRC template; `--is-user` selects user scope. Defaults use systemd/system on Linux. The installer writes literal scope arguments into `scripts.json`; `config.yaml` only stores the service name under `core_service`. Runtime service commands come from `scripts.json`.
+## Runtime Commands and Privileges
 
-## Runtime Behavior
+| Operation | `systemd` Command | `openrc` Command |
+|---|---|---|
+| Start | `systemctl start <name>` | `rc-service <name> start` |
+| Stop | `systemctl stop <name>` | `rc-service <name> stop` |
+| Restart | `systemctl restart <name>` | `rc-service <name> restart` |
+| Reload | `systemctl reload <name>` | `rc-service <name> restart` |
+| Status | `systemctl is-active <name>` | `rc-service <name> status` |
 
-| Operation    | systemd Command                    | OpenRC Command                    |
-|-------------|------------------------------------|----------------------------------|
-| Start        | `systemctl start <name>`           | `rc-service <name> start`        |
-| Stop         | `systemctl stop <name>`            | `rc-service <name> stop`         |
-| Restart      | `systemctl restart <name>`         | `rc-service <name> restart`      |
-| Reload       | `systemctl reload <name>`          | `rc-service <name> restart`      |
-| Status       | `systemctl is-active <name>`       | `rc-service <name> status`       |
+Privileges depend on the script's `scope` argument:
+- **`scope=system`**: mutating operations run `sudo rc-service <name> <op>` as needed; status queries do not elevate.
+- **`scope=user`**: runs `rc-service --user <name> <op>` without elevation. Supported since OpenRC v0.60; scripts live in `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` and require `XDG_RUNTIME_DIR`.
 
-The script scope argument controls runtime privileges:
-
-- `scope=system`: writes use `sudo rc-service <name> <op>` when needed; queries do not elevate
-- `scope=user`: `rc-service --user <name> <op>`, without elevation
-- OpenRC has supported user services since v0.60; scripts go in `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`; requires `XDG_RUNTIME_DIR` to be set
-
-## Install Script (`installs/install`)
-
-The `install` script accepts a `--service-controller` argument:
+## Install and Uninstall (`installs/install`)
 
 ```bash
-# Default: systemd
-./install --core all
-
-# OpenRC (system mode)
-./install --service-controller openrc --core all
-
-# OpenRC (user mode)
-./install --service-controller openrc --is-user --core all
+./install --core all                                      # Default: systemd
+./install --service-controller openrc --core all          # OpenRC (system)
+./install --service-controller openrc --is-user --core all # OpenRC (user)
 ```
 
-When `--service-controller openrc`:
-- System mode: generates OpenRC init scripts in `/etc/init.d/`, uses `command_user` for the service user
-- User mode: generates OpenRC init scripts in `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`, no `command_user` (runs as current user)
-- Installs the OpenRC script and writes its literal scope into `scripts.json`
-- Uses `supervise-daemon` to manage foreground processes
+Install behavior (both modes use `supervise-daemon` for foreground supervision and record literal `scope` in `scripts.json`):
+- **System mode**: generates init scripts in `/etc/init.d/` with `command_user`.
+- **User mode**: generates init scripts in `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without `command_user` (runs as current user).
 
-Generated OpenRC init script — system mode (mihomo):
+System mode init script example (`mihomo`):
 
 ```sh
 #!/sbin/openrc-run
@@ -63,7 +51,7 @@ depend() {
 }
 ```
 
-Generated OpenRC init script — user mode (mihomo):
+User mode init script example (`mihomo`):
 
 ```sh
 #!/sbin/openrc-run
@@ -79,8 +67,6 @@ depend() {
 }
 ```
 
-## Uninstall (`--uninstall`)
-
-`install --uninstall` correctly handles openrc mode:
-- System mode: runs `sudo rc-update del`, `sudo rc-service stop`, removes scripts from `/etc/init.d/`
-- User mode: runs `rc-update --user del`, `rc-service --user stop`, removes scripts from `/etc/user/init.d/`
+Uninstall (`install --uninstall`):
+- **System mode**: runs `sudo rc-update del` and `sudo rc-service stop`, then removes scripts from `/etc/init.d/`.
+- **User mode**: runs `rc-update --user del` and `rc-service --user stop`, then removes scripts from `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`.

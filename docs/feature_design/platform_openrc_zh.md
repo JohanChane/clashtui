@@ -1,51 +1,39 @@
-# Linux 平台支持 `openrc` service controller
+# Linux OpenRC 服务控制设计
 
-## 概述
+Linux 默认使用 `systemd` 管理服务；针对 Gentoo、Alpine 等发行版提供 `openrc` 支持。
 
-ClashTui 在 Linux 平台上默认使用 `systemd` 作为服务管理器。为了支持运行 OpenRC 的 Linux 发行版 (如 Gentoo, Alpine), 需要支持 `openrc` service controller。
+## 安装配置与职责边界
 
-## 配置
+- 安装参数：`--service-controller openrc` 选择 OpenRC 模板，`--is-user` 选择 user scope（默认 `systemd` + `system`）。
+- 职责拆分：安装器将字面 `scope` 参数写入 `scripts.json`；`config.yaml` 的 `core_service` 仅保存服务名，运行期命令由 `scripts.json` 决定。
 
-安装选项 `--service-controller openrc` 选择 OpenRC 模板，`--is-user` 选择 user scope。Linux 默认使用 systemd/system。安装器把字面 scope 参数写入 `scripts.json`；`config.yaml` 的 `core_service` 只保存服务名。运行期命令由 `scripts.json` 决定。
+## 运行时命令与权限
 
-## 运行时行为
+| 操作 | `systemd` 命令 | `openrc` 命令 |
+|---|---|---|
+| 启动 | `systemctl start <name>` | `rc-service <name> start` |
+| 停止 | `systemctl stop <name>` | `rc-service <name> stop` |
+| 重启 | `systemctl restart <name>` | `rc-service <name> restart` |
+| 重载 | `systemctl reload <name>` | `rc-service <name> restart` |
+| 状态 | `systemctl is-active <name>` | `rc-service <name> status` |
 
-| 操作         | systemd 命令                          | OpenRC 命令                        |
-|-------------|---------------------------------------|------------------------------------|
-| 启动服务      | `systemctl start <name>`              | `rc-service <name> start`          |
-| 停止服务      | `systemctl stop <name>`               | `rc-service <name> stop`           |
-| 重启服务      | `systemctl restart <name>`            | `rc-service <name> restart`        |
-| 重载         | `systemctl reload <name>`             | `rc-service <name> restart`        |
-| 查询状态      | `systemctl is-active <name>`          | `rc-service <name> status`         |
+权限由脚本的 `scope` 参数控制：
+- **`scope=system`**：写操作按需使用 `sudo rc-service <name> <op>`，状态查询不提权。
+- **`scope=user`**：调用 `rc-service --user <name> <op>`，不提权。OpenRC 自 v0.60 起支持用户服务，脚本位于 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`，需已设置 `XDG_RUNTIME_DIR`。
 
-运行时由脚本的 scope 参数决定权限:
-
-- `scope=system`: 写操作按需使用 `sudo rc-service <name> <op>`，查询不提权
-- `scope=user`: 使用 `rc-service --user <name> <op>`，不提权
-- OpenRC 从 v0.60 起支持 user service, 脚本放在 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`, 需要 `XDG_RUNTIME_DIR` 已设置
-
-## install 脚本 (installs/install)
-
-`install` 脚本新增 `--service-controller` 参数:
+## 安装与卸载（`installs/install`）
 
 ```bash
-# 默认 systemd
-./install --core all
-
-# 使用 OpenRC (system 模式)
-./install --service-controller openrc --core all
-
-# 使用 OpenRC (user 模式)
-./install --service-controller openrc --is-user --core all
+./install --core all                                      # 默认 systemd
+./install --service-controller openrc --core all          # OpenRC (system)
+./install --service-controller openrc --is-user --core all # OpenRC (user)
 ```
 
-当 `--service-controller openrc` 时:
-- System 模式: 在 `/etc/init.d/` 下生成 OpenRC init 脚本, 使用 `command_user` 指定运行用户
-- User 模式: 在 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` 下生成 OpenRC init 脚本, 不使用 `command_user` (以当前用户运行)
-- 安装 OpenRC 脚本，将对应字面 scope 写入 `scripts.json`
-- init 脚本使用 `supervise-daemon` 管理前台进程
+安装行为（均使用 `supervise-daemon` 托管前台进程，并将对应 `scope` 写入 `scripts.json`）：
+- **System 模式**：在 `/etc/init.d/` 生成 init 脚本，通过 `command_user` 指定运行用户。
+- **User 模式**：在 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` 生成 init 脚本，不设 `command_user`（以当前用户运行）。
 
-生成的 OpenRC init 脚本示例 — system 模式 (mihomo):
+System 模式 init 脚本示例（`mihomo`）：
 
 ```sh
 #!/sbin/openrc-run
@@ -63,7 +51,7 @@ depend() {
 }
 ```
 
-生成的 OpenRC init 脚本示例 — user 模式 (mihomo):
+User 模式 init 脚本示例（`mihomo`）：
 
 ```sh
 #!/sbin/openrc-run
@@ -79,8 +67,6 @@ depend() {
 }
 ```
 
-## 卸载 (--uninstall)
-
-`install --uninstall` 能正确识别 openrc 模式:
-- System 模式: 执行 `sudo rc-update del` 和 `sudo rc-service stop`, 删除 `/etc/init.d/` 下的脚本
-- User 模式: 执行 `rc-update --user del` 和 `rc-service --user stop`, 删除 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` 下的脚本
+卸载（`install --uninstall`）：
+- **System 模式**：执行 `sudo rc-update del` 与 `sudo rc-service stop`，删除 `/etc/init.d/` 下对应脚本。
+- **User 模式**：执行 `rc-update --user del` 与 `rc-service --user stop`，删除 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` 下对应脚本。

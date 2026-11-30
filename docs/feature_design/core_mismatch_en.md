@@ -1,41 +1,29 @@
-# When API Data Doesn't Match the Current Core
+# Detecting API and Active Core Mismatches
 
-The `core_type` in `clashtui.db` takes precedence. If the API returns core data that doesn't match the configuration, that data is invalid and must not be used — otherwise users would be confused by dashboard data from an unknown source.
+`core_type` in `clashtui.db` is the source of truth. If another core is started externally on the same API port, responses come from the wrong core and must be rejected so the UI never displays data from an unexpected source.
 
-## Mismatch Scenarios
+## Core Identification
 
-- The user started another core's service outside of Clashtui
-- Both cores happen to listen on the same port, and API requests return data from the wrong core
+Identify the running core from `version` in `GET /version`:
+- **sing-box**: contains `"sing-box"` (e.g. `"sing-box 1.13.11"`).
+- **mihomo**: does not contain `"sing-box"` (e.g. `"v1.18.10"`).
 
-## Detection Method
+> sing-box ≥ 1.13 also returns `"meta": true` in Clash API emulation, so `meta` is unreliable.
 
-**Identify the core via the `version` field from `/version`**:
+## Probing and Request Gating
 
-- sing-box returns `"version": "sing-box 1.13.11"` → contains the `"sing-box"` substring
-- mihomo returns `"version": "v1.18.10"` → does not contain it
-
-> Note: sing-box ≥ 1.13 also returns `"meta": true` in clash API emulation — this field is not reliable.
-
-## Architecture
-
-`CoreMonitor` probes in the background and publishes one `CoreStatus`:
+`CoreMonitor` probes in the background as the sole writer of `CoreStatus`:
 
 | Value | Meaning |
-|-------|---------|
-| `Unknown` | No confirmed result yet (startup, or just after a service command) |
-| `Stopped` | The configured core's service is not running. The API cannot be reached |
-| `Unreachable` | The service is running or its state is unknown, but the API is not reachable |
+|---|---|
+| `Unknown` | Unconfirmed (at startup, or right after a service command) |
+| `Stopped` | Configured core service is not running; API is unreachable |
+| `Unreachable` | Service is running or unknown, but API is unreachable |
 | `Mismatch` | `/version` belongs to a different core |
-| `Ready` | The API is up and belongs to the configured core |
+| `Ready` | API is reachable and matches the configured core |
 
-The probe calls `GET /version` first. Success does not start a service-manager process. Failure then checks the service, to tell `Stopped` from `Unreachable`.
-
-On each change, `CoreMonitor` updates `monitor::status()`, sets `CORE_MISMATCH` when the status is `Mismatch`, and broadcasts `StatusChanged`. Pages call `monitor::status().ready()` before using the API and clear stale data when it is not ready. `request()` still rejects non-`/version` calls while `CORE_MISMATCH` is set. `CoreMonitor` is the only writer.
-
-Pages do not call the API before the first `Ready`. A later `Ready` makes them load again.
-
-Set `core_type` in `clashtui.db` and restart Clashtui to change cores. CoreSrvCtl runs the configured script actions for that core.
-
-## Returning to Normal
-
-When the probe again sees the configured core, `CoreMonitor` clears `CORE_MISMATCH` and broadcasts `StatusChanged(Ready)`. The visible page reloads immediately, and hidden pages reload when shown.
+Probing and page lifecycle:
+- **Probe order**: Call `GET /version` first; if it succeeds, skip querying the service manager or spawning processes. Query the service only on failure to distinguish `Stopped` from `Unreachable`.
+- **State updates and gating**: On transitions, `CoreMonitor` updates `monitor::status()`, sets `CORE_MISMATCH` on `Mismatch`, and broadcasts `StatusChanged`. While `CORE_MISMATCH` is set, `request()` rejects all non-`/version` calls.
+- **Page loading and recovery**: Pages skip API calls until the first `Ready`, check `monitor::status().ready()` before requesting, and clear stale data when not ready. Once the configured core returns, `CoreMonitor` clears `CORE_MISMATCH` and broadcasts `StatusChanged(Ready)`: the visible page reloads immediately, and hidden pages reload when shown (`Shown`).
+- **Switching cores**: Update `core_type` in `clashtui.db` and restart Clashtui; CoreSrvCtl runs the script actions configured for that core.

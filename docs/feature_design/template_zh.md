@@ -1,113 +1,95 @@
 # Template 管理与展开设计
 
-## Template 的管理设计
+## 设计目的与核心概念
 
-概念定义:
--   raw profile: 接近 core config 的格式。比如: file/url profile 就是 raw_profile, 而 template profile 不是 raw profile, 通过它生成的文件才是 raw profile。
+- **`raw profile`**：接近内核最终配置的原始文件。`File`/`Url` Profile 本身即 `raw profile`；`Template` Profile 展开后的产物才是 `raw profile`。
+- **设计目的**：按订阅将各 `proxy-provider` 分组管理，避免不同订阅节点混在一起。模板文件不包含具体节点名称，只需提供 `proxy-provider` 组名（如 `pvd`）、名称（`pvd0, pvd1, ...`）与订阅 URL，即可确定最终配置结构。
 
-因为我比较喜欢将每个 proxy-providers 分组, 而不是混合在一起。所以设计了 Template 的功能。
+## Template Profile 结构与占位符
 
-Mihomo/sing-box template profile 的生成:
--   将 template 的内容和 template_proxy_providers (放在文件的前面) 直接合并。
--   然后将合并后的文件放到 profiles 目录。
+### 文件合成与记录
 
-    比如:
+生成 Template Profile 时，将 `template_proxy_providers` 置于文件头部（`clashtui.proxy_provider_groups`），与模板正文拼接后存入 `profiles/`：
 
-    ```yaml
-    clashtui:
-      proxy_provider_groups:
-        pvd: # proxy-provider group name
-          foo_pvd: https://example.com
-          bar_pvd: https://example.com
+```yaml
+clashtui:
+  proxy_provider_groups:
+    pvd: # proxy-provider group name
+      foo_pvd: https://example.com
+      bar_pvd: https://example.com
 
-    # template file content
-    ...
-    ```
+# template file content
+...
+```
 
--   clashtui.db 记录:
+`clashtui.db` 记录对应模板名：
 
-    ```yaml
-      common_tpl.yaml.tpl:
-        dtype: !Template
-          template: common_tpl.yaml
-    ```
+```yaml
+  common_tpl.yaml.tpl:
+    dtype: !Template
+      template: common_tpl.yaml
+```
 
-Template 文件主要有下面几个信息:
--   生成 proxy-provider groups。比如: pvd {pvd0, pvd1, ...}
--   为每个 proxy-provider 生成一个 proxy-group:
+### 占位符域与展开规则
 
-    比如:
+`template_proxy_providers.yaml` 示例：
 
-    ```yaml
-    - name: "At"
-      expand_group_with: ["${pvd}"] # 也可以写多个 proxy-provider name, e.g. ["${PPG.pvd.pvd0}", "${PPG.pvd.pvd2}"]
-      type: url-test
-      <<: *pa_dt
-    ```
+```yaml
+pvd:  # proxy-provider group name
+  pvd0: https://example.com
+  pvd1: https://example.com
+```
 
-    会展开为 `At-pvd0, At-pvd1, ...`
+占位符分两个域：
+- **`PPG`（proxy-provider group）**：展开为节点列表。`"${PPG.pvd}"` 展开 `pvd` 组全部节点；`"${PPG.pvd.pvd0}"` 仅展开 `pvd0` 的节点。
+- **`PGG`（proxy-group group）**：展开为策略组名列表。`"${PGG.auto}"` 展开为 `auto-pvd0, auto-pvd1, ...`；`"${PGG.auto.pvd0}"` 指代单个 `auto-pvd0`。
 
--   在 proxy-groups 中使用 proxy-provider groups:
-    -   比如: 用 `${pvd}`, 表示使用 proxy-provider group。它会被展开为 `pvd0, pvd1, ...`
+模板支持三类构造：
+1. 生成 `proxy-provider` 组（如 `pvd {pvd0, pvd1, ...}`）。
+2. 为每个 `proxy-provider` 各自生成一个策略组（展开为 `At-pvd0, At-pvd1, ...`）：
 
-Template 的一个关键点是, Template 文件内容不会包含 proxy-provider 的 proxy name, 
-所以只需要写上 proxy-provider group name (pvd) 和 proxy-provider name (pvd0, pvd1, ...) 即可知道 Template 要生成什么样的文件了。
+```yaml
+- name: "At"
+  expand_group_with: ["${PPG.pvd}"] # 也可指定多个 provider，如 ["${PPG.pvd.pvd0}", "${PPG.pvd.pvd2}"]
+  type: url-test
+  <<: *pa_dt
+```
 
-综上, 只要提供 proxy-provider name + proxy-provider urls, 则可以生成一个 Profile 文件。
+3. 在策略组中引用整组（如 Mihomo `use: [${PPG.pvd}]` 展开为 `pvd0, pvd1, ...`）。
 
-同理, sing-box 也是如此。比如:
-
-为 proxy-provider 扩展 outbounds:
+sing-box 同理支持按组批量生成与节点展开：
 
 ```json
   "outbounds": [
     {
       "type": "urltest",
       "tag": "auto-proxy",
-      "expand_outbound_with": ["${PPG.pvd}"], // 也可以写多个 proxy-provider name, e.g. ["${PPG.pvd.pvd0}", "${PPG.pvd.pvd2}"]
+      "expand_group_with": ["${PPG.pvd}"], // 也可指定多个 provider，如 ["${PPG.pvd.pvd0}", "${PPG.pvd.pvd2}"]
       "url": "https://www.gstatic.com/generate_204",
       "interval": "5m",
       "tolerance": 50
     },
-  ]
-```
-
-proxy-provider 的展开:
-
-```json
-  "outbounds": [
     {
       "type": "selector",
       "tag": "select-proxy",
       "outbounds": ["auto-proxy", "${PPG.pvd.pvd0}"],
       "default": "auto-proxy"
-    },
+    }
   ]
 ```
 
-因为 sing-box 不支持 proxy-providers, 但是可以用 Template 的功能来替代它:
--   生成 Tempate type profile 时, 将 urls 存放到 profile 中
--   proxy-providers 还有 url 的文件的路径信息, 比如: 放在 `~/.config/clashtui/sing-box/proxy-providers/<url 的 md5 的值>.json`。 
--   有了上面的信息就可以替代 proxy-providers 的功能了。
+### sing-box 替代 `proxy-providers`
 
-Template type profile 的生成:
--   前提 proxy-providers 的内容已经更新了, 如果没有内容则更新, 否则不更新。
--   上面的 "template 的生成" 可以知道 Profile 的内容是如何生成的, 将它存放到 profiles 目录 (同理 sing-box 亦如此)
--   生成 clashtui.db 的 profile 信息
+sing-box 原生不支持 `proxy-providers`，由 Template 替代：生成 Template Profile 时记录订阅 URL，并将对应节点文件缓存于 `~/.config/clashtui/sing-box/proxy-providers/<url 的 md5 的值>.json`，展开时直接内联。
 
-Template type profile 的更新:
--   下载 yaml profiles 的 proxy_provider_urls 到 proxy-providers 目录 (选择 profile 就是用这里的文件了)
--   更新 proxy_provider_urls 到相应的路径 (sing-box 是更新到 proxy-providers 目录)
--   不重新生成 template profile。只有 enter template 时, 才重新生成。但是如果用户的当前 profile 是这个 profile, 则要进行选择操作。
+## 生成、更新、选择与校验
 
-Mihomo/sing-box template type pofile 的选择:
--   如果 proxy_provider_urls 有一个没有相应的文件的, 则不用 template profile 生成 raw profile (防止生成格式不正常的 raw profile)
--   根据模板的生成规则使用 template profile 生成的一个 raw profile (这个文件相当于 Url/File 的 profile)。
--   和 File/Url profile 的选择是一样的, 只不过操作的对象是通过 template profile 生成的 raw profile。
+- **生成**：若本地尚无 `proxy-providers` 内容则先拉取，已有则跳过；合成 Template Profile 存入 `profiles/` 并写入 `clashtui.db`。
+- **更新**：拉取 `proxy_provider_urls` 更新至对应的 `proxy-providers` 目录（选择 Profile 时直接读取该目录）。更新不重新生成 Template Profile（仅在重新执行 enter template 时重新生成）；若该 Profile 正处于激活状态，则自动重新执行一次选择。
+- **选择**：若任一 `proxy_provider_url` 缺少本地文件，则中止生成以防产生格式损坏的 `raw profile`；齐全时按模板规则展开出 `raw profile`，后续合并与重载流程同 `File`/`Url` Profile。
+- **写入前校验**：Profile（Template 类型检验展开后的 `raw profile`）与 `proxy-provider` 落盘前均先调用内核测试，校验通过才写入文件。
 
-*防止写入坏的文件格式, profile 和 proxy-provider 写到文件之前, 需要用 core 测试一下, 成功才写入。(template profile 是测试是使用 template profile 生成的 raw profile)*
-
-## sing-box 的模板例子
+## sing-box 模板示例
 
 ```json
 {
@@ -184,7 +166,7 @@ Mihomo/sing-box template type pofile 的选择:
       "tag": "entry",
       "outbounds": ["${PGG.auto}", "${PGG.select}", "${PPG.pvd}"] // OR `"outbounds": ["${PGG.auto}", "${PGG.select}", "${PPG.pvd.pvd0}", "${PPG.pvd.pvd2}"],`
     },
-    // `"${PG.auto}"` 会扩展为 `auto-pvd0, auto-pvd1, ...`
+    // `"${PGG.auto}"` 会展开为 `auto-pvd0, auto-pvd1, ...`
     {
       "type": "urltest",
       "tag": "auto",
@@ -193,7 +175,6 @@ Mihomo/sing-box template type pofile 的选择:
       "interval": "5m",
       "tolerance": 50
     },
-    // 与上面一组类似
     {
       "type": "urltest",
       "tag": "select",
@@ -213,10 +194,8 @@ Mihomo/sing-box template type pofile 的选择:
     {
       "type": "dns",
       "tag": "dns-out"
-    },
-    // ===
-    // 这里放 proxy-providers 的 type 不为 selector, urltest 之类的 proxies
-    // ===
+    }
+    // 展开后此处追加各 proxy-provider 中非 selector/urltest 类型的实际节点
   ],
   "route": {
     "rule_set": [
@@ -301,36 +280,13 @@ Mihomo/sing-box template type pofile 的选择:
 }
 ```
 
-template_proxy_providers.yaml:
-```yaml
-pvd:  # proxy-provider group name
-  pvd0: https://example.com
-  pvd1: https://example.com
-```
+## Mihomo 模板示例
 
-域:
--   PPG: proxy-provider group
--   PGG: proxy-group group
+前置知识：[Mihomo 配置文档](https://wiki.metacubex.one/config/) 与 YAML 锚点语法。
 
-展开规则:
--   PPG: 展开为 proxies
--   PGG: 展开为 proxy-group(s)
+### 1. 声明 `proxy-providers` 模板
 
-For example: 展开规则
--   "${PPG.pvd}": 展开是 proxies
--   "${PPG.pvd.pvd0}": 展开是 `pvd0` proxy-provider 的 proxies
--   "${PGG.auto}": 展开是 proxy-group groups。比如: `auto-pvd0, auto-pvd1, ...`
--   "${PGG.auto.pvd0}": 代表是一个 proxy-group。e.g. `auto-pvd0`
-
-## Mihomo 的模板例子
-
-Prerequisite: Familiarity with [mihomo configuration](https://wiki.metacubex.one/config/) and YAML syntax.
-
-### Proxy-Providers Template
-
-Purpose: Generates a proxy-provider for each subscription in `template_proxy_providers`.
-
-For example:
+为 `template_proxy_providers` 中的每个订阅生成一个 `proxy-provider`：
 
 ```yaml
 proxy-anchor:
@@ -340,13 +296,11 @@ proxy-anchor:
 proxy-providers:
   pvd:
     tpl_param:
-    type: http    # The type field must be placed here, not in pa_pp. The reason is that ClashTUI uses this field to detect if it is a network resource.
+    type: http    # type 必须直接写在此处而非 pa_pp 锚点内，供 ClashTui 识别网络资源
     <<: *pa_pp
 ```
 
-### Proxy-Groups Template
-
-Purpose: Generates a Proxy-Group for each proxy-provider created by the Proxy-Providers template.
+### 2. 按每个 `proxy-provider` 生成策略组
 
 ```yaml
 proxy-groups:
@@ -360,11 +314,9 @@ proxy-groups:
     <<: *pa_dt
 ```
 
-### Using Proxy-Groups Template
+### 3. 引用批量生成的策略组
 
-Use `${auto}` to enclose the name of the Proxy-Group template to utilize each proxy-group generated by the Proxy-Group template.
-
-For example:
+用 `${PGG.auto}` 引用上一步生成的全部策略组：
 
 ```yaml
 proxy-groups:
@@ -375,19 +327,8 @@ proxy-groups:
       - ${PGG.select}
 ```
 
----
+## 同名节点消歧
 
-template_proxy_providers.yaml:
-```yaml
-pvd:  # proxy-provider group name
-  pvd0: https://example.com
-  pvd1: https://example.com
-```
-
-## 解决 Mihomo/sing-box proxy-providers 的 proxy name 同名的方法
-
-步骤:
--   放各个 proxy-provider 放到集合 (Set) 中
--   创建一个临时的集合, 然后将各个 proxy-provider 的 proxies 依次加入
--   如果同名, 则将其改名为 `<origin_name>-<proxy_provider_name>`
--   同时记录一条改名信息: `Set name: [{origin_name, new_name}, ...]`
+多个 `proxy-provider` 存在同名节点时的重命名步骤：
+1. 将各 `proxy-provider` 放入集合（Set），按顺序把每个 provider 的节点加入临时集合。
+2. 若节点重名，改名为 `<origin_name>-<proxy_provider_name>`，并记录重命名映射 `Set name: [{origin_name, new_name}, ...]`。

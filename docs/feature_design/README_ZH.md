@@ -21,5 +21,5 @@
 ### 平台适配
 
 - **[platform_macos_zh.md](platform_macos_zh.md)** — macOS 目录布局、launchd 服务编排与权限设计
-- **[platform_windows_zh.md](platform_windows_zh.md)** — Windows 权限与任务计划、命令行转义、`\\?\` 路径及 BOM 处理
+- **[platform_windows_zh.md](platform_windows_zh.md)** — Windows 服务与权限、命令行转义、`\\?\` 路径及 BOM 处理
 - **[platform_openrc_zh.md](platform_openrc_zh.md)** — Linux OpenRC 服务脚本设计
