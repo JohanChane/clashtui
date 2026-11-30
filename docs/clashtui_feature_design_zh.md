@@ -52,7 +52,7 @@ ClashTui Core 的文件结构设计 (e.g. `/opt/clashtui`):
 
 ## 服务脚本
 
-安装器选择平台后端并生成 `scripts.json`：Linux 使用 systemd 或 OpenRC，macOS 使用 launchd，Windows 使用 PowerShell/NSSM。Rust 通过通用进程执行层运行动作。后端和 scope 由安装器选择，不再由编译期服务控制器决定。见[脚本协议](service_scripts_zh.md)。
+安装器选择平台后端并生成 `scripts.json`：Linux 使用 systemd 或 OpenRC，macOS 使用 launchd，Windows 使用 PowerShell/NSSM。Rust 通过通用进程执行层运行动作。后端和 scope 由安装器选择，不再由编译期服务控制器决定。见[脚本指南](script/overview_zh.md)。
 
 ## ClashTui 的 clashtui.db 格式设计
 

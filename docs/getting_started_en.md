@@ -124,7 +124,7 @@ The default global `<C-g>` shortcuts work on every page. Press Ctrl+g to show th
 | `f` | Start/restart the active core service |
 | `t` | Close all connections on the active core |
 
-File editing and directory actions use `scripts.json` actions `edit_file` and `open_dir`, defaulting to the system associated application. See [Custom File Editor and Directory Opener (`scripts.json`)](#custom-file-editor-and-directory-opener-scriptsjson) for terminal tools like `nvim` and `yazi`, or [file actions](service_scripts_en.md#file-actions) for the full specification. Global and page chords can share a first key: for example, `gp` in `app` and `gg` on a page both remain available. The Which panel combines their candidates, and the second key selects the action. An effective binding map is compiled for each page and file pane. Dispatch, Which, and help all use that map. Tab labels always show their positions (1, 2, 3, ...), even when tab shortcuts are rebound or unbound. Conflicting configurations are rejected at startup instead of silently shadowing a binding. A pending second key cannot start another chord. Esc or an unmatched key cancels both scopes and consumes that input. Input and confirmation popups retain priority.
+File editing and directory actions use `scripts.json` actions `edit_file` and `open_dir`, defaulting to the system associated application. See [Custom File Editor and Directory Opener (`scripts.json`)](#custom-file-editor-and-directory-opener-scriptsjson) for terminal tools like `nvim` and `yazi`, or [file actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录) for the full guide. Global and page chords can share a first key: for example, `gp` in `app` and `gg` on a page both remain available. The Which panel combines their candidates, and the second key selects the action. An effective binding map is compiled for each page and file pane. Dispatch, Which, and help all use that map. Tab labels always show their positions (1, 2, 3, ...), even when tab shortcuts are rebound or unbound. Conflicting configurations are rejected at startup instead of silently shadowing a binding. A pending second key cannot start another chord. Esc or an unmatched key cancels both scopes and consumes that input. Input and confirmation popups retain priority.
 
 Global chords also work from the help panel, using only global candidates in that context. When help exceeds the screen height, scroll with Up/Down or `j`/`k`, use PageUp/PageDown to move a page, or Home/End to reach the beginning or end. Esc or another non-scrolling key closes help. Narrow terminals use a single column.
 
@@ -151,7 +151,7 @@ Only the list format above is supported. Legacy structured Key mappings, `common
 
 See [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml) for a complete reference. Missing files, empty files, and `{}` use the defaults.
 
-In File, use `y s` (`CopySubscription`) to copy the selected Profile's subscription URL, or `y p` (`CopyPath`) to copy the selected Profile/Template path. See [clipboard](clipboard_en.md) for the script contract.
+In File, use `y s` (`CopySubscription`) to copy the selected Profile's subscription URL, or `y p` (`CopyPath`) to copy the selected Profile/Template path. See [clipboard (中文)](script/files_clipboard_zh.md#复制到剪贴板) for details.
 
 ## CLI Mode
 
@@ -352,7 +352,7 @@ To use terminal tools such as `nvim` and `yazi` instead (also works over SSH wit
 - Make sure `nvim` and `yazi` are in `PATH`, or specify absolute paths in `"program"`.
 - Restart Clashtui after editing `scripts.json` (it is loaded once at startup).
 
-For GUI tools, path quoting, and full action options, see [file actions](service_scripts_en.md#file-actions).
+For GUI tools, path quoting, and full action options, see [file actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录) and [script reference (中文)](script/reference_zh.md).
 
 ### Config Directory Full Structure
 
@@ -383,7 +383,7 @@ For GUI tools, path quoting, and full action options, see [file actions](service
 
 ### Core service actions
 
-CoreSrvCtl (press `7`) lists actions for the configured core from `CONFIG_ROOT/scripts.json` (start, stop, restart, autostart, and custom actions), plus `Switch Core` to stop the current core and switch `core_type` in `clashtui.db`. See [service scripts](service_scripts_en.md). After switching cores, restart Clashtui to use the new core.
+CoreSrvCtl (press `7`) lists actions for the configured core from `CONFIG_ROOT/scripts.json` (start, stop, restart, autostart, and custom actions), plus `Switch Core` to stop the current core and switch `core_type` in `clashtui.db`. See [service scripts (中文)](script/service_zh.md). After switching cores, restart Clashtui to use the new core.
 
 Clashtui automatically detects whether the currently running core type matches the configured one. If there's a mismatch, a popup will warn you and prevent displaying incorrect data.
 

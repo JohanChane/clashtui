@@ -26,7 +26,7 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 - **Config Override** — Override final config via `core_override_config` without modifying original subscription files
 - **Template System** — Auto-generate config files using templates + proxy node groups, with variable expansion (recommended for sing-box to avoid configuration version issues)
 - **Custom Key Bindings** — Customize shortcuts for each tab via `keymap.yaml`
-- **Clipboard** — Copy subscription URLs with `y s` and file paths with `y p` in File; supports custom scripts and OSC 52 over SSH. See [clipboard](docs/clipboard_en.md) ([中文](docs/clipboard_zh.md)).
+- **Clipboard** — Copy subscription URLs with `y s` and file paths with `y p` in File; supports custom scripts and OSC 52 over SSH. See [script guide (中文)](docs/script/files_clipboard_zh.md).
 - **Custom themes** - user-definable via theme.yaml
 - **which panel** - convenient for user operations
 - **Supports fzf** - users can use fzf for selection
@@ -154,7 +154,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 3. Start clashtui, then use CoreSrvCtl to install and start core services:
 
-Service and clipboard commands are configured in `CONFIG_ROOT/scripts.json`. See [service scripts](docs/service_scripts_en.md) ([中文](docs/service_scripts_zh.md)) for custom commands, per-core scopes and autostart.
+Service and clipboard commands are configured in `CONFIG_ROOT/scripts.json`. See [scripts guide (中文)](docs/script/overview_zh.md) for custom commands, per-core scopes and autostart.
 
 The install script does NOT register Windows Services. Launch clashtui and use the built-in CoreSrvCtl to manage services. Enable only one core service at boot (do not enable both simultaneously).
 
@@ -200,7 +200,7 @@ launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
 | [Getting Started](docs/getting_started_en.md) | Detailed usage guide: UI operations, CLI, subscription management, config reference, FAQ |
 | [Manual Installation](docs/install_manually_en.md) | Step-by-step manual installation for system/user mode |
 | [Feature Design](docs/clashtui_feature_design_en.md) | Feature design: config structure, subscription management, Template expansion, sing-box merge algorithm |
-| [Architecture](docs/architecture_en.md) | Code architecture: module structure, startup flow, TUI event loop, Tab system |
+| [Framework (中文)](docs/framework/filetree_zh.md) | Filetree responsibilities and Excalidraw framework diagrams (overview, event, script) |
 | [Development Conventions](docs/development_conventions.md) | Branch naming, commit format, CHANGELOG conventions |
 
 ## Contributing
@@ -209,4 +209,4 @@ Issues and pull requests are welcome. Please read the [Development Conventions](
 
 To get up to speed quickly:
 1. [Feature Design](docs/clashtui_feature_design_en.md) — understand the feature design
-2. [Architecture](docs/architecture_en.md) — understand the code structure
+2. [Framework (中文)](docs/framework/filetree_zh.md) — understand the module structure and framework diagrams

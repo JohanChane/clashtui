@@ -52,7 +52,7 @@ ClashTui Core file structure design:
 
 ## Service scripts
 
-The installer selects the platform backend and writes `scripts.json`: systemd or OpenRC on Linux, launchd on macOS, and PowerShell/NSSM on Windows. Rust executes configured actions through the shared process engine. Backend and scope are installer choices, not compile-time service controllers. See [script protocol](service_scripts_en.md).
+The installer selects the platform backend and writes `scripts.json`: systemd or OpenRC on Linux, launchd on macOS, and PowerShell/NSSM on Windows. Rust executes configured actions through the shared process engine. Backend and scope are installer choices, not compile-time service controllers. See [script guide (中文)](script/overview_zh.md).
 
 ## ClashTui clashtui.db Format Design
 
@@ -1115,7 +1115,7 @@ Rationale: Windows' permission model is based on user/group ACLs — concepts li
 
 ### CoreSrvCtl execution
 
-The menu uses labeled actions from `scripts.json`, filtered by core. Windows service operations and proxy settings run through bundled PowerShell scripts. Rust owns a neutral process engine and a single TUI task slot; App consumes completion events. Internal status queries use the same scheduler and write errors and stderr diagnostics to `CONFIG_ROOT/clashtui.log`, including stderr from successful queries. See [script protocol](service_scripts_en.md) and [architecture](architecture_en.md).
+The menu uses labeled actions from `scripts.json`, filtered by core. Windows service operations and proxy settings run through bundled PowerShell scripts. Rust owns a neutral process engine and a single TUI task slot; App consumes completion events. Internal status queries use the same scheduler and write errors and stderr diagnostics to `CONFIG_ROOT/clashtui.log`, including stderr from successful queries. See [script guide (中文)](script/overview_zh.md) and [framework (中文)](framework/filetree_zh.md).
 
 ### Install Script
 

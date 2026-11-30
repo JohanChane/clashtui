@@ -1,0 +1,127 @@
+# 配置字段与自定义脚本参考
+
+相关阅读：[快速上手](overview_zh.md) · [核心服务与自定义菜单](service_zh.md) · [编辑文件与剪贴板](files_clipboard_zh.md)
+
+本篇列出 `CONFIG_ROOT/scripts.json` 的全部配置字段、路径写法、自动替换变量，以及自己编写脚本时需要遵守的输入输出规则。
+
+## `scripts.json` 完整结构
+
+```json
+{
+  "root": "scripts",
+  "actions": [
+    {
+      "id": "start_core",
+      "label": "启动核心",
+      "cores": ["mihomo", "singbox"],
+      "cmd": {
+        "program": "/bin/sh",
+        "args": ["${root}/coresrvctrl/systemd/service.sh", "start", "system", "${service_name}"],
+        "interactive": true,
+        "output": "popup",
+        "keep_children_on_success": false,
+        "timeout_secs": null
+      }
+    }
+  ]
+}
+```
+
+`scripts.json` 不允许出现未定义的陌生字段，否则启动校验会直接报错。
+
+### 顶层与动作（`actions`）字段
+
+| 字段 | 是否必填 | 说明 |
+| --- | --- | --- |
+| `root` | 必填 | 脚本根目录（不能为空）。写相对路径（如 `"scripts"`）时基于 `CONFIG_ROOT`，也支持绝对路径。所有命令运行时的工作目录都固定为 `root`。 |
+| `actions` | 必填 | 动作配置列表。 |
+| `actions[].id` | 必填 | 动作唯一标识，必须以小写英文字母开头，只能包含 `a-z`、`0-9`、`_`、`-`。 |
+| `actions[].label` | 可选 | 在 `CoreSrvCtl` 菜单里显示的名称（填写时不能是纯空白）。省略或设为 `null` 则隐藏；`status_core` 禁止填写 `label`，`copy` / `edit_file` / `open_dir` 即使填了也不会显示在菜单中。 |
+| `actions[].cores` | 可选 | 适用的核心列表，可选值为 `"mihomo"`、`"singbox"`。省略表示两核通用；填写时不能为空数组、不能重复、也不能填 `null`。同 `id` 多条配置的核心范围不能重叠。 |
+| `actions[].cmd` | 必填 | 要执行的具体程序与运行方式（见下表）。 |
+
+### 命令（`cmd`）字段与默认值
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `program` | （必填） | 要运行的程序名或路径，不能为空。 |
+| `args` | （必填） | 传给程序的参数数组；没有参数时请写 `[]`。 |
+| `interactive` | `true` | `true` 时暂时切出 Clashtui 界面，把终端屏幕和键盘交给命令；`false` 时留在界面内后台执行并收集输出。 |
+| `output` | `"popup"` | 仅在 `interactive: false` 时生效（交互模式下忽略）：<br>• `"popup"`：把命令输出作为文字弹窗显示<br>• `"silent"`：隐藏输出，仅在命令失败时提示退出状态<br>• `"terminal"`：命令成功时把标准输出原样发给终端（如发送 OSC 52 控制序列），标准错误单独弹窗提示；失败时不向终端发送任何输出 |
+| `keep_children_on_success` | `false` | 默认命令一结束就清理它启动的全部子进程。设为 `true` 时，仅当命令**成功退出**才允许它拉起的后台进程继续运行（用于桌面编辑器窗口，或 Linux 下驻留后台提供剪贴板数据的 `wl-copy` / `xclip`）。命令失败、超时或取消时仍会清理所有受管子进程。 |
+| `timeout_secs` | `null` | 最长运行秒数（正整数，不能填 `0`，与 `config.yaml` 的网络超时无关）。省略或 `null` 表示不限时；无论交互还是非交互模式都生效（含写入输入数据的时间）。默认 `copy` 和 `status_core` 设为 `5`，文件打开动作不设超时。 |
+
+> [!NOTE]
+> 当 `keep_children_on_success: true` 命令成功后，Clashtui 收完主命令的输出就会关闭输出通道，不会傻等后台子进程退出；留存的后台进程应当与原输入输出通道断开并自行管理后续生命周期（退出 Clashtui 也不会再关闭它）。另外，该选项不会豁免 `timeout_secs` 超时，也不会保留尚未结束的主命令。子进程自动清理仅覆盖受管理的 Unix 进程组或 Windows Job（已自行脱离的进程不在清理范围内，Windows 下触发 UAC 提权的子进程依赖自带脚本配合加入受管 Job）。
+
+---
+
+## 路径写法与特殊字符规则
+
+Clashtui **直接启动目标程序，不会通过系统命令行（shell）二次解析命令文本**：
+- **不展开命令行语法**：波浪号 `~`、系统环境变量（如 `$HOME`、`%USERPROFILE%`）、通配符 `*`、引号或 `$(...)` 都不会被展开，而是原封不动作为普通文字传给程序。
+- **运行脚本要写明解释器**：运行 `.sh` 或 `.ps1` 脚本时，请在 `program` 里写 `/bin/sh` 或 `powershell.exe`（或者在 Linux / macOS 下给脚本第一行写好 `#!/bin/sh` 并加上可执行权限 `chmod +x`）。
+- **`program` 查找方式**：
+  - 只写程序名（如 `"sudo"`、`"nvim"`）：按系统 `PATH` 查找。
+  - 带路径斜杠的相对路径（如 `"./my.sh"`、`"systemd/service.sh"`）：基于 `root` 目录查找。
+  - 绝对路径：直接使用。
+  - 注意：`args` 里的普通相对路径**不会**自动拼上 `root`，传脚本或配置文件路径时请显式加上 `"${root}/..."` 或 `"${config_root}/..."`。
+- **Windows 路径格式**：正斜杠 `/` 和反斜杠 `\` 都可以用，但拒绝不完整的路径（如 `C:foo` 或 `\foo`，必须写带盘符的完整路径如 `C:/foo` 或 `C:\foo`）。
+
+---
+
+## 9 个自动替换变量（`${...}`）
+
+在 `cmd.program` 和 `cmd.args` 的每个字符串里，可以使用以下 9 个内置变量：
+
+| 变量 | 自动替换成的值 |
+| --- | --- |
+| `${root}` | 脚本根目录（`root`）的完整绝对路径 |
+| `${config_root}` | Clashtui 配置目录（`CONFIG_ROOT`）的完整绝对路径 |
+| `${core_type}` | 当前目标核心标识：`mihomo` 或 `singbox` |
+| `${service_name}` | `config.yaml` 中配置的目标核心服务名称 |
+| `${core_bin}` | 目标核心可执行文件的完整绝对路径（`config.yaml` 填程序名时从 `PATH` 解析绝对路径，填相对路径时基于 `CONFIG_ROOT`） |
+| `${core_config_dir}` | 目标核心配置目录的完整绝对路径 |
+| `${core_config_path}` | 目标核心主配置文件的完整绝对路径 |
+| `${proxy_port}` | 运行中目标核心的本地代理端口：优先取核心 `/configs` 接口的 `mixed-port`，其次 `port`；`sing-box` 若接口返回 `0`，会回退读取其核心配置文件里首个有效 `mixed` 或 `http` 入站的 `listen_port` |
+| `${path}` | 要打开的文件或文件夹绝对路径（**仅在触发 `edit_file` 或 `open_dir` 时可用**，其他动作中使用会报错） |
+
+替换规则：
+- **只替换一次**：替换出来的值里即使含有空格、中文、引号或 `${...}` 字样，也不会被二次解析。
+- **原样输出 `${...}`**：把开头写成两个美元符号（如 `$${name}`），就会把字面文字 `${name}` 传给程序。
+- **校验时机**：写了上面 9 个以外的未知变量名会在加载时直接报错；而变量值为空（例如未配置某路径，或查询 `${proxy_port}` 时核心未运行）只会在真正执行用到它的那条命令时报错，不影响其他不用该变量的动作（例如关闭 Windows 系统代理不引用 `${proxy_port}`，核心没启动也能关闭）。核心 API 密钥仅由 Clashtui 内部查询端口时使用，不会传给脚本。
+- 在 Shell 脚本里接收 `${path}` 等参数时，请始终用带双引号的 `"$1"`，不要把路径拼进 `sh -c "..."` 字符串里。
+
+---
+
+## 自写脚本的输入、输出与返回值约定
+
+### 1. 普通动作
+- **退出码**：返回 `0` 代表成功（Shell 脚本写 `exit 0`），返回非 `0` 代表失败。
+- **输出长度上限**：非交互模式下，标准输出（`stdout`）和标准错误（`stderr`）各自最多保留 `64 KiB`，超出部分会标记截断；当设为 `"output": "terminal"` 时，标准输出上限放宽到 `2 MiB`（用于容纳编码后的剪贴板序列），一旦超过 `2 MiB` 会直接判为失败且不向终端输出半截数据。
+
+### 2. 剪贴板脚本（`copy`）
+- **输入方式**：要复制的文本（最大 `1 MiB`，UTF-8 编码，保留原始换行）始终通过**标准输入（`stdin`）**完整传给脚本，不会拼在命令行参数里；脚本继承 Clashtui 当前环境变量，不会额外注入复制来源或格式信息。即使将 `copy` 设为 `"interactive": true`，`stdin` 依然只传待复制文本（若脚本还需要读取键盘输入，须自行读取控制终端）。
+- **输出约定**：调用本地剪贴板工具时保持标准输出为空；走终端控制序列（如 OSC 52）时将完整控制序列写到标准输出，配合 `"output": "terminal"` 由 Clashtui 原样转发给终端，报错信息写到标准错误。
+- **Shell 编写提示**：自定义脚本请直接用管道把标准输入传给剪贴板工具（如 `exec pbcopy`），避免写 `text=$(cat)`——命令替换会自动吞掉文本末尾的换行符。
+
+### 3. 服务状态查询脚本（`status_core`）
+- **配置要求**：`status_core` 在 `scripts.json` 中必须设置 `"interactive": false`，不能写 `label`，`"keep_children_on_success"` 必须为 `false`，并建议设置 `"timeout_secs": 5` 和 `"output": "silent"`。
+- **禁止交互弹窗**：状态脚本在后台定时运行，绝不能弹出密码输入或 UAC 窗口（若确实需要 `sudo`，必须加 `-n` 参数即 `sudo -n`，无免密权限时直接失败返回），也不要自行脱离 Clashtui 的进程管理（由系统服务管理器真正启动的核心服务本身不受脚本清理影响）。
+- **严格输出格式**：查询成功时退出码必须为 `0`，且标准输出**只能有一行纯文本**（UTF-8 无 BOM，允许末尾带一个 `\n` 或 `\r\n`）：
+  - `active`：服务正在运行（不代表是否开启了开机自启）
+  - `inactive`：服务已安装，但当前未运行或处于启动失败状态
+  - `missing`：确认服务尚未安装
+- 任何其他文字、多余空行、无权限、缺少工具、非 `0` 退出码、超时或输出超限，都会被归为 `unknown` 状态；标准错误里的诊断文字会写入 `CONFIG_ROOT/clashtui.log` 供排查。
+
+---
+
+## 如何调试脚本
+
+默认情况下脚本不会打印每一步执行的内部命令。需要排查脚本问题时：
+- 可以直接在系统终端里手动测试，例如：
+  ```sh
+  /bin/sh -x ~/.config/clashtui/scripts/coresrvctrl/systemd/service.sh restart system mihomo
+  ```
+- 也可以在脚本内部需要观察的段落前后加上 `set -x` 和 `set +x`。
+- 如果想在 Clashtui 里实时观察跟踪日志，可在 `scripts.json` 对应动作的 `"args"` 数组里，把 `"-x"` 放在脚本路径**前面**（例如 `["-x", "${root}/coresrvctrl/systemd/service.sh", ...]`）。Shell 的跟踪信息会写到标准错误（`stderr`），不会破坏 `status_core` 标准输出的单行格式。

@@ -124,7 +124,7 @@ logs:
 | `f` | 启动/重启当前核心服务 |
 | `t` | 关闭当前核心的所有连接 |
 
-编辑文件和打开目录分别使用 `scripts.json` 的 `edit_file`、`open_dir`，默认调用系统关联程序；配置 `nvim`、`yazi` 等终端工具见[自定义文件编辑器与目录浏览器（`scripts.json`）](#自定义文件编辑器与目录浏览器scriptsjson)，完整规范见[文件动作](service_scripts_zh.md#文件动作)。全局与页面双键可以共享首键：例如 `app` 的 `gp` 与页面的 `gg` 同时有效，Which 面板合并显示双方候选，第二键决定执行哪个动作。应用会为每个页面和文件面板预先合成有效绑定表；执行、Which 和帮助都使用这份表。标签栏始终显示位置序号（1、2、3……），修改或取消切页快捷键不会改变序号。冲突配置在启动时拒绝，不会静默覆盖。等待第二键期间，不会再启动新的双键；Esc 或无匹配键取消双方候选，并消费该次输入。输入框和确认弹窗仍优先处理输入。
+编辑文件和打开目录分别使用 `scripts.json` 的 `edit_file`、`open_dir`，默认调用系统关联程序；配置 `nvim`、`yazi` 等终端工具见[自定义文件编辑器与目录浏览器（`scripts.json`）](#自定义文件编辑器与目录浏览器scriptsjson)，完整说明见[编辑文件与打开目录](script/files_clipboard_zh.md#编辑文件与打开目录)。全局与页面双键可以共享首键：例如 `app` 的 `gp` 与页面的 `gg` 同时有效，Which 面板合并显示双方候选，第二键决定执行哪个动作。应用会为每个页面和文件面板预先合成有效绑定表；执行、Which 和帮助都使用这份表。标签栏始终显示位置序号（1、2、3……），修改或取消切页快捷键不会改变序号。冲突配置在启动时拒绝，不会静默覆盖。等待第二键期间，不会再启动新的双键；Esc 或无匹配键取消双方候选，并消费该次输入。输入框和确认弹窗仍优先处理输入。
 
 帮助面板中可启动全局双键，此时只使用全局候选。帮助内容超出屏幕时，使用 ↑/↓ 或 `j`/`k` 滚动，PageUp/PageDown 翻页，Home/End 跳到首尾；Esc 或其他非滚动按键关闭面板。窄终端使用单列显示。
 
@@ -151,7 +151,7 @@ app:
 
 完整参考见 [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml)。文件不存在、为空或内容为 `{}` 时，使用默认按键。
 
-File 页面用 `y s`（`CopySubscription`）复制选中 Profile 的订阅 URL，用 `y p`（`CopyPath`）复制选中 Profile/Template 的路径。脚本参数见[复制到剪贴板](clipboard_zh.md)。
+File 页面用 `y s`（`CopySubscription`）复制选中 Profile 的订阅 URL，用 `y p`（`CopyPath`）复制选中 Profile/Template 的路径。脚本配置见[复制到剪贴板](script/files_clipboard_zh.md#复制到剪贴板)。
 
 ## 命令行模式
 
@@ -352,7 +352,7 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 - 确保 `nvim` 和 `yazi` 在 `PATH` 中，或在 `"program"` 中填写绝对路径。
 - `scripts.json` 仅在启动时读取一次，修改后需重启 Clashtui 生效。
 
-关于 GUI 程序配置、路径传递规则与完整字段说明，见[文件动作](service_scripts_zh.md#文件动作)。
+关于桌面软件配置、路径传递规则与完整字段说明，见[编辑文件与打开目录](script/files_clipboard_zh.md#编辑文件与打开目录)和[配置字段参考](script/reference_zh.md)。
 
 ### 配置目录完整结构
 
@@ -383,7 +383,7 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 
 ### 核心服务动作
 
-CoreSrvCtl（按 `7`）从 `CONFIG_ROOT/scripts.json` 列出当前核心的启停、重启、自启及自定义动作，并提供 `Switch Core` 用于停止当前核心并切换 `clashtui.db` 中的 `core_type`，见[服务脚本](service_scripts_zh.md)。切换核心后重启 Clashtui 即可使用新核心。
+CoreSrvCtl（按 `7`）从 `CONFIG_ROOT/scripts.json` 列出当前核心的启停、重启、自启及自定义动作，并提供 `Switch Core` 用于停止当前核心并切换 `clashtui.db` 中的 `core_type`，见[核心服务与自定义菜单](script/service_zh.md)。切换核心后重启 Clashtui 即可使用新核心。
 
 Clashtui 会自动检测当前运行的核心类型是否与设置匹配。如果不匹配，会弹窗提示并阻止显示错误数据。
 
