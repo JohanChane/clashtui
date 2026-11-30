@@ -1,0 +1,33 @@
+# 外部脚本（`scripts.json`）架构设计
+
+## 设计动机与取舍
+
+在 Rust 代码中直接维护跨平台外部交互（`systemd`/`openrc`/`launchd`/`nssm` 服务管理、Windows 注册表系统代理、`xdg-open`/`open`/Windows 文件打开与命令行转义、`wl-copy`/`xclip`/`pbcopy`/`osc52`/PowerShell 剪贴板）存在两个痛点：
+1. **平台分支维护重**：各系统命令、权限模型、桌面环境与输出解析差异大，硬编码在 Rust 条件编译或编译期 feature 中难以维护和演进。
+2. **用户环境难定制**：在无桌面 SSH 服务器、终端工具流（如 `nvim`、`yazi`）或自定义守护进程方案下，固定实现无法满足需求。
+
+**设计决策**：将平台强相关逻辑统一下放到配置目录的 `scripts.json` 与外部脚本（Shell / PowerShell）。安装器在部署阶段按当前平台与 `scope` 写入默认脚本配置（`config.yaml` 的 `core_service` 仅保留 `service_name`）；Rust 侧退化为**平台中立的进程调度与动作协议层**，既减轻核心代码维护负担，又允许用户按自身平台自由改写脚本或扩展菜单。用户侧用法见[脚本指南](../script/overview_zh.md)，线程与通道模型见[框架文档](../framework/README_ZH.md)。
+
+## 核心机制
+
+- **固定协议 ID 与自定义动作共存**：内置协议 ID（`stop_core`、`restart_core`、`reload_core`、`status_core`、`copy`、`edit_file`、`open_dir`）供内部流程按契约调用（如 `status_core` 解析标准输出状态字）；凡声明 `label` 的动作（含用户自定义项）按当前 `core` 过滤后直接渲染进 `CoreSrvCtl` 菜单。
+- **`program` + 参数数组（不拼命令行字符串）**：动作定义为独立可执行文件与 `args` 数组，由 Rust 替换 `${root}`、`${service_name}`、`${target_path}` 等变量后逐项传参，从根源上规避 `%s` shell 字符串拼接引发的空格断裂与引号二次转义问题。
+- **双执行模式与单槽抢占**：
+  - `Capture`：后台运行并捕获输出（`stdin` 接 `null`），用于状态查询、剪贴板与非交互启停，不阻塞界面。
+  - `Interactive`：挂起 TUI 让出终端控制权（用于交互式 `sudo`、`vim`、`yazi` 等），子进程退出后恢复 TUI。
+  - TUI 仅设单个任务槽：用户触发动作时自动取消在途的后台状态轮询，优先响应用户操作。
+- **安全与容错**：拒绝经符号链接路径加载 `scripts.json`；`scripts.json` 缺失或语法错误时仅停用脚本动作，其余页面与配置语法检查仍正常工作；运行时只读不写，绝不覆盖用户修改。
+
+## 各平台默认脚本分工
+
+| 平台 / 后端 | 服务控制脚本 | 系统代理 / 文件打开 / 剪贴板 |
+|---|---|---|
+| Linux（`systemd` / `openrc`） | `coresrvctrl/{systemd,openrc}/service.sh`（接收字面 `system`/`user` scope；写操作按需 `sudo`，状态查询不提权） | `files/open.sh`、`clipboard/copy.sh` |
+| macOS（`launchd`） | `coresrvctrl/launchd/service.sh`（操作 `LaunchDaemons` / `LaunchAgents`，调用 `launchctl load/unload/print`） | `files/open.sh`、`clipboard/copy.sh` |
+| Windows（PowerShell + `nssm`） | `coresrvctrl/windows/service.ps1`（封装管理员提权与 `nssm` 启停/状态/安装卸载） | `coresrvctrl/windows/sysproxy.ps1`、`files/open.ps1`（`Invoke-Item -LiteralPath`）、`clipboard/copy.ps1` |
+
+## 保留在 Rust 内的两处例外
+
+以下两项因生命周期或启动时序限制，未下放给 `scripts.json`：
+1. **Unix 启动期组权限检测与修复**（见 [layout_and_config_zh.md](layout_and_config_zh.md)）：在进入 TUI 及读取运行配置前完成 Core 目录组权限自检与 CLI 交互修复。
+2. **macOS `singbox-darwin-run` 服务包装器**（见 [platform_macos_zh.md](platform_macos_zh.md)）：需由 `launchd` 直接拉起并随守护进程生命周期持有 `SystemConfiguration` 临时 DNS 会话句柄，一次性外部脚本无法替代。

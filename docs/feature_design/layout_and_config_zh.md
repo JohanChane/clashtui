@@ -11,9 +11,11 @@ ClashTui 配置目录（如 `~/.config/clashtui`）：
 
 ```
 .
-├── clashtui.db                     # 持久化数据
+├── clashtui.db                     # 持久化状态数据
 ├── clashtui.log                    # 运行日志
-├── config.yaml                     # ClashTui 配置
+├── config.yaml                     # ClashTui 主配置
+├── scripts.json                    # 外部脚本动作配置（见 script_zh.md）
+├── scripts                         # 平台服务、剪贴板与文件打开脚本目录
 ├── mihomo
 │   ├── core_override_config.yaml   # 生成目标配置时，顶层 key 覆盖 Profile 同名顶层 key
 │   ├── profiles                    # Profile 原始 YAML 文件
@@ -27,7 +29,7 @@ ClashTui 配置目录（如 `~/.config/clashtui`）：
     └── templates
 ```
 
-Core 安装目录（如 `/opt/clashtui`）：
+外部脚本机制详见 [script_zh.md](script_zh.md)。Core 安装目录（如 `/opt/clashtui`）：
 
 ```
 .
@@ -45,27 +47,23 @@ Core 安装目录（如 `/opt/clashtui`）：
     └── sing-box -> /usr/bin/sing-box
 ```
 
-## 服务脚本
+## `clashtui.db` 与 `config.yaml` 双内核隔离
 
-安装器按平台与 scope 生成 `scripts.json`：Linux 用 systemd 或 OpenRC，macOS 用 launchd，Windows 用 PowerShell/NSSM。后端与 scope 均在安装阶段确定，不再使用编译期服务控制器；Rust 通过通用进程执行层运行动作。详见[脚本指南](../script/overview_zh.md)。
+设计原则：Mihomo 与 sing-box 互不共用配置与状态，在 `clashtui.db` 和 `config.yaml` 中各自独立成段（Profile 条目明细见 [profile_and_merge_zh.md](profile_and_merge_zh.md)）。
 
-## `clashtui.db` 与 `config.yaml` 设计
-
-设计原则：Mihomo 与 sing-box 互不共用配置与状态，在 `clashtui.db` 和 `config.yaml` 中各自独立成段。
-
-`clashtui.db` 格式：
+`clashtui.db` 顶层结构：
 
 ```yaml
 core_type: mihomo
 mihomo:
   cur_profile:
   profiles:
-sing-box:
+singbox:
   cur_profile:
   profiles:
 ```
 
-`config.yaml` 格式：
+`config.yaml` 结构：
 
 ```yaml
 mihomo:
@@ -85,10 +83,10 @@ singbox:
 timeout: null
 ```
 
-## Core 文件权限管理
+## Core 文件权限管理（Linux / macOS）
 
-ClashTui 通过 Linux 组权限管理 Core 文件，将用户加入对应 Core 目录所属组即可读写。
+ClashTui 在 Linux 与 macOS 上统一采用 Unix 组权限管理 Core 配置目录（`src/perms.rs`），普通用户只需属于对应 Core 目录所属用户组即可读写文件。
 
-启动时的权限检测与修复：
-1. 读取 Core 目录（如 `/opt/clashtui/mihomo`）的所属组，递归检查目录下所有文件的所属组是否一致，并确认目录已设置 Group sticky bit。
-2. 若全部满足则跳过；否则切到 CLI 模式提示用户输入密码（让用户清楚所做修改），统一修复权限后重启 ClashTui。
+启动期检测与修复流程：
+1. 读取各 Core 配置目录（如 `/opt/clashtui/mihomo/config`）的所属组，递归检查目录下所有文件的组归属、组写权限，并确认目录已设置 SGID（Group sticky bit，`g+s`）。
+2. 若当前用户已具备写权限且归属一致则直接跳过；否则在进入 TUI 前于 CLI 模式提示确认并调用 `sudo` 修复（`chmod g+s` / `chown :<group>` / `chmod g+w`），让用户清楚具体的提权修改。

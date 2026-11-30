@@ -13,7 +13,9 @@ ClashTui config directory (e.g. `~/.config/clashtui`):
 .
 ├── clashtui.db                     # Persistent state
 ├── clashtui.log                    # Application log
-├── config.yaml                     # ClashTui configuration
+├── config.yaml                     # Main ClashTui config
+├── scripts.json                    # External script actions (see script_en.md)
+├── scripts                         # Bundled service, clipboard, and file scripts
 ├── mihomo
 │   ├── core_override_config.yaml   # Top-level keys override Profile top-level keys when generating config_path
 │   ├── profiles                    # Raw YAML profile files
@@ -27,7 +29,7 @@ ClashTui config directory (e.g. `~/.config/clashtui`):
     └── templates
 ```
 
-Core installation directory (e.g. `/opt/clashtui`):
+See [script_en.md](script_en.md) for the script architecture. Core installation directory (e.g. `/opt/clashtui`):
 
 ```
 .
@@ -45,27 +47,23 @@ Core installation directory (e.g. `/opt/clashtui`):
     └── sing-box -> /usr/bin/sing-box
 ```
 
-## Service Scripts
+## Dual-Core Isolation in `clashtui.db` and `config.yaml`
 
-The installer selects the platform backend and scope and writes `scripts.json`: systemd or OpenRC on Linux, launchd on macOS, and PowerShell/NSSM on Windows. Backend and scope are installer choices rather than compile-time service controllers, and Rust runs actions through the shared process engine. See [script guide (中文)](../script/overview_zh.md).
+Design principle: Mihomo and sing-box share neither state nor config, so each has its own section in both `clashtui.db` and `config.yaml` (see [profile_and_merge_en.md](profile_and_merge_en.md) for profile entry schemas).
 
-## `clashtui.db` and `config.yaml` Design
-
-Design principle: Mihomo and sing-box do not share state or config, so each has its own section in both `clashtui.db` and `config.yaml`.
-
-`clashtui.db`:
+Top-level `clashtui.db` layout:
 
 ```yaml
 core_type: mihomo
 mihomo:
   cur_profile:
   profiles:
-sing-box:
+singbox:
   cur_profile:
   profiles:
 ```
 
-`config.yaml`:
+`config.yaml` layout:
 
 ```yaml
 mihomo:
@@ -85,10 +83,10 @@ singbox:
 timeout: null
 ```
 
-## Core File Permission Management
+## Core File Permission Management (Linux / macOS)
 
-ClashTui manages Core files via Unix group permissions on Linux and macOS (`src/perms.rs`): users only need membership in the group owning each Core directory.
+ClashTui uses Unix group permissions (`src/perms.rs`) across Linux and macOS: users gain read/write access by belonging to the group that owns each Core config directory.
 
 Startup check and repair:
-1. Read the group of the Core directory (e.g. `/opt/clashtui/mihomo`), recursively check that all files underneath share that group, and verify the group sticky bit on the directory.
-2. Do nothing if consistent. Otherwise, switch to CLI mode, prompt for a password so the user sees what changes, repair permissions uniformly, and restart ClashTui.
+1. Read the group of each Core config directory (e.g. `/opt/clashtui/mihomo/config`), recursively check group consistency and group write bits underneath, and verify the directory SGID bit (`g+s`).
+2. Skip if writable and consistent. Otherwise, prompt in CLI mode before starting the TUI and run `sudo` repairs (`chmod g+s` / `chown :<group>` / `chmod g+w`) so the user sees what is modified.

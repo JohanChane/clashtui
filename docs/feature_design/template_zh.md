@@ -9,7 +9,7 @@
 
 ### 文件合成与记录
 
-生成 Template Profile 时，将 `template_proxy_providers` 置于文件头部（`clashtui.proxy_provider_groups`），与模板正文拼接后存入 `profiles/`：
+生成 Template Profile 时，将 `template_proxy_providers` 置于文件头部（`clashtui.proxy_provider_groups`），与模板正文拼接后存入 `profiles/`（`clashtui.db` 中以 `!Template` 记录关联模板名，见 [profile_and_merge_zh.md](profile_and_merge_zh.md)）：
 
 ```yaml
 clashtui:
@@ -20,14 +20,6 @@ clashtui:
 
 # template file content
 ...
-```
-
-`clashtui.db` 记录对应模板名：
-
-```yaml
-  common_tpl.yaml.tpl:
-    dtype: !Template
-      template: common_tpl.yaml
 ```
 
 ### 占位符域与展开规则

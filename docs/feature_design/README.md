@@ -12,14 +12,15 @@ Reading and writing notes:
 
 ### Core Design
 
-- **[layout_and_config_en.md](layout_and_config_en.md)** — Feature classification, directory layout, `clashtui.db`, config layering, and group permissions
+- **[layout_and_config_en.md](layout_and_config_en.md)** — Feature classification, directory layout, `clashtui.db` / `config.yaml` dual-core isolation, and Unix group permissions
+- **[script_en.md](script_en.md)** — Rationale, action protocol, and boundaries for delegating platform operations to `scripts.json` and external scripts
 - **[profile_and_merge_en.md](profile_and_merge_en.md)** — Mihomo / sing-box config merge rules and profile subscription management
-- **[template_en.md](template_en.md)** — Template placeholder expansion, template examples, and proxy name conflict handling
-- **[keymap_en.md](keymap_en.md)** — Key conflict detection rules
-- **[core_mismatch_en.md](core_mismatch_en.md)** — Detecting and reporting mismatches between Clash API data and the active core config
+- **[template_en.md](template_en.md)** — Template placeholder expansion, template examples, and duplicate proxy name handling
+- **[keymap_en.md](keymap_en.md)** — KeyEvent normalization, Windows character fallback, unsupported edge cases, and key conflict detection
+- **[core_mismatch_en.md](core_mismatch_en.md)** — Detecting and gating mismatches between Clash API data and the active core config
 
 ### Platform Support
 
-- **[platform_macos_en.md](platform_macos_en.md)** — macOS directory layout, launchd service orchestration, and permissions
-- **[platform_windows_en.md](platform_windows_en.md)** — Windows privilege handling, command-line escaping, `\\?\` paths, and BOM issues
-- **[platform_openrc_en.md](platform_openrc_en.md)** — Linux OpenRC service script design
+- **[platform_macos_en.md](platform_macos_en.md)** — macOS `launchd` specifics and the `singbox-darwin-run` TUN DNS wrapper
+- **[platform_windows_en.md](platform_windows_en.md)** — Windows `nssm` service wrapper, registry system proxy, and path/quote/BOM pitfalls
+- **[platform_openrc_en.md](platform_openrc_en.md)** — Linux OpenRC service scripts and `scope` privileges

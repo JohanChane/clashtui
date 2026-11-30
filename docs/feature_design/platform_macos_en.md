@@ -1,8 +1,8 @@
 # macOS Platform Design
 
-## Core Directory and Plist Layout
+## Directory and `launchd` Layout
 
-System mode default directory (e.g. `/usr/local/opt/clashtui`; user mode defaults to `~/.local/clashtui`, same as Linux):
+System mode defaults to `/usr/local/opt/clashtui`; User mode defaults to `~/.local/clashtui` (matching Linux):
 
 ```
 .
@@ -17,125 +17,39 @@ System mode default directory (e.g. `/usr/local/opt/clashtui`; user mode default
     │   └── config.json               # Core Config Path
     └── sing-box -> /usr/local/bin/sing-box
 
-launchd plist (stored separately):
-  User Mode:   ~/Library/LaunchAgents/clashtui_mihomo.plist
-               ~/Library/LaunchAgents/clashtui_singbox.plist
-  System Mode: /Library/LaunchDaemons/clashtui_mihomo.plist
-               /Library/LaunchDaemons/clashtui_singbox.plist
+launchd plists (stored separately):
+  User Mode:   ~/Library/LaunchAgents/clashtui_{mihomo,singbox}.plist
+  System Mode: /Library/LaunchDaemons/clashtui_{mihomo,singbox}.plist
 ```
 
-## `systemd` vs `launchd` Comparison
+## `launchd` Service and Permission Notes
 
-| Operation | Linux (`systemd`) | macOS (`launchd`) |
-|---|---|---|
-| **User Mode** | | |
-| unit location | `~/.config/systemd/user/<name>.service` | `~/Library/LaunchAgents/<name>.plist` |
-| start service | `systemctl --user start <name>` | `launchctl load <plist>` (`RunAtLoad=true` starts immediately) |
-| stop service | `systemctl --user stop <name>` | `launchctl unload <plist>` |
-| check status | `systemctl --user is-active <name>` | `launchctl print gui/$UID/<name>` |
-| auto-start | `systemctl --user enable <name>` | `launchctl load -w <plist>` (persists across reboots) |
-| survive logout | `loginctl enable-linger` | Not supported (stops on logout) |
-| crash restart | `Restart=always` | `KeepAlive=true` |
-| **System Mode** | | |
-| unit location | `/usr/lib/systemd/system/<name>.service` | `/Library/LaunchDaemons/<name>.plist` |
-| start service | `sudo systemctl start <name>` | `sudo launchctl load <plist>` (`RunAtLoad=true` starts immediately) |
-| stop service | `sudo systemctl stop <name>` | `sudo launchctl unload <plist>` |
-| check status | `systemctl is-active <name>` | `sudo launchctl print system/<name>` (or `sudo launchctl list \| grep clashtui`) |
-| auto-start | `sudo systemctl enable <name>` | `sudo launchctl load -w <plist>` (persists across reboots) |
-| run as | Dedicated user (`mihomo` / `sing-box`) | `root` (system daemon) |
-| TUN access | Linux capabilities (`setcap`) | `sudo` / `root` (no `setcap` on macOS) |
+Service operations run via `scripts/coresrvctrl/launchd/service.sh` (see [script_en.md](script_en.md)); macOS-specific constraints are:
+- **Coupled load and start**: Plists set `RunAtLoad=true` and `KeepAlive=true`. `launchctl load <plist>` starts the service immediately, `load -w` also persists boot auto-start, `unload` stops and unloads it, and `unload -w` marks it disabled across boots. Status queries use `launchctl print gui/$UID/<name>` (User) or `launchctl print system/<name>` (System) without elevation.
+- **Logout behavior and TUN privileges**: `LaunchAgents` stop on user logout; `LaunchDaemons` start at boot and run as `root`. Because macOS has no `setcap` equivalent, TUN (`utun`) requires System mode running as `root`.
+- **Unix group difference from Linux**: macOS shares the SGID group permission check and repair flow with Linux (see [layout_and_config_en.md](layout_and_config_en.md)). Unlike Linux's dedicated service groups (`mihomo` / `sing-box`), macOS System mode Core directories are owned by `root:admin`, and desktop users belong to `admin` by default, so no manual group membership step is needed.
 
-Key differences:
-- **Coupled start and enable**: `systemd` separates `enable` from `start`; with `RunAtLoad=true` in the plist, `launchctl load` starts immediately, `load -w` also persists auto-start by clearing the disabled override, `unload` stops and unloads, and `unload -w` marks it disabled across boots.
-- **Logout behavior**: `LaunchAgents` always stop on logout; `LaunchDaemons` start at boot and survive login/logout cycles.
-- **TUN permissions**: macOS lacks `setcap`, so system mode runs as `root` to open `utun` devices.
+## `sing-box` TUN DNS Wrapper (`singbox-darwin-run`)
 
-## File Permissions
+### Problem: Upstream `sing-box` CLI Skips System DNS on macOS
 
-macOS shares the Unix group permission model with Linux:
+- Upstream `sing-box` CLI configures system DNS automatically on Linux (`resolvectl` + `ip rule dport 53`) and Windows (Wintun interface DNS + WFP port-53 rules), and `mihomo` (`metacubex/sing-tun v0.4.29+`) handles macOS natively via `SCDynamicStoreAddTemporaryValue`. On macOS, however, upstream `sing-box` CLI intentionally omits system DNS setup (reserving it for the `NetworkExtension`-based SFM GUI client).
+- macOS lacks port-based policy routing: when the default DNS server is a LAN router (e.g. `192.168.x.1:53`), DNS queries take the more specific LAN route, bypass `utun`, and receive poisoned IPs. Because `sing-box` 1.11+ removed `sniff_override_destination`, TLS SNI no longer overrides poisoned destination IPs, breaking connections whenever system proxy is disabled.
 
-| Item | Linux | macOS |
-|---|---|---|
-| Core dir owner | `mihomo:mihomo` / `sing-box:sing-box` | `root:admin` |
-| Add user to group | `gpasswd -a $USER mihomo` | Not needed (macOS users belong to `admin` by default) |
-| Dir SGID + group rwx | `chmod g+rwxs` | `chmod g+rwxs` |
-| Config file perms | `chown mihomo:mihomo` + `chmod g+r` | `chmod g+rw` |
-| Startup check/repair | Supported | Supported (implemented in `macos.rs`) |
+### Trade-off: `launchd` Process Wrapper vs. `service.sh` + `networksetup`
 
-In system mode, Core runs as `root` while regular users read/write files through the `admin` group. At startup, ClashTui verifies the Core directory's SGID bit, group consistency, and group writability, repairing mismatches via `sudo chmod g+s`, `sudo chown :<group>`, and `sudo chmod g+w`.
+- Boot auto-start launches the plist directly via `launchd`, bypassing `service.sh`.
+- `networksetup` mutates persistent system preferences: crashes or unclean shutdowns leave broken DNS behind, overwrite custom user DNS, and fail across Wi-Fi/Ethernet switches.
 
-## Launchd Plist Files
+### Wrapper Behavior
 
-### 1. User Mode — `clashtui_mihomo.plist`
+In System mode, `clashtui_singbox.plist` launches `sing-box` under the hidden subcommand `clashtui singbox-darwin-run` (`src/darwin_dns.rs`):
+- **Conditional activation**: Activates only when `config.json` enables TUN `auto_route` (`dns_mode` is not `disabled` and `dns.servers` contains at least one non-`local` upstream) and the TUN interface address is up. It registers a session-scoped supplemental resolver via `SystemConfiguration` (`SCDynamicStoreAddTemporaryValue` with `SupplementalMatchDomains = [""]` and `SupplementalMatchOrders = [1]`), doing nothing when TUN is off.
+- **Signal forwarding and automatic cleanup**: Forwards `SIGHUP` and `SIGTERM` to `sing-box` and reconciles DNS state on `SIGHUP`. When the wrapper exits, is killed, or the host shuts down, `configd` removes the temporary store key automatically without touching persistent network settings.
 
-Path: `~/Library/LaunchAgents/clashtui_mihomo.plist`
+## Launchd Plist Examples
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>clashtui_mihomo</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>~/.local/clashtui/mihomo/mihomo</string>
-        <string>-d</string>
-        <string>~/.local/clashtui/mihomo/config</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>~/Library/Logs/clashtui_mihomo.log</string>
-    <key>StandardErrorPath</key>
-    <string>~/Library/Logs/clashtui_mihomo.log</string>
-    <key>WorkingDirectory</key>
-    <string>~/.local/clashtui/mihomo/config</string>
-</dict>
-</plist>
-```
-
-### 2. User Mode — `clashtui_singbox.plist`
-
-Path: `~/Library/LaunchAgents/clashtui_singbox.plist`
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>clashtui_singbox</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>~/.local/clashtui/sing-box/sing-box</string>
-        <string>-D</string>
-        <string>~/.local/clashtui/sing-box/config</string>
-        <string>-c</string>
-        <string>~/.local/clashtui/sing-box/config/config.json</string>
-        <string>run</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>~/Library/Logs/clashtui_singbox.log</string>
-    <key>StandardErrorPath</key>
-    <string>~/Library/Logs/clashtui_singbox.log</string>
-    <key>WorkingDirectory</key>
-    <string>~/.local/clashtui/sing-box/config</string>
-</dict>
-</plist>
-```
-
-### 3. System Mode — `clashtui_mihomo.plist`
-
-Path: `/Library/LaunchDaemons/clashtui_mihomo.plist`
+Standard service plist (System mode `/Library/LaunchDaemons/clashtui_mihomo.plist`; User mode substitutes `~/Library/LaunchAgents/`, `~/.local/clashtui`, and `~/Library/Logs/`):
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -165,23 +79,9 @@ Path: `/Library/LaunchDaemons/clashtui_mihomo.plist`
 </plist>
 ```
 
-### 4. System Mode — `clashtui_singbox.plist`
-
-Path: `/Library/LaunchDaemons/clashtui_singbox.plist`
-
-Why `clashtui singbox-darwin-run` wraps `sing-box`:
-- **System DNS gap specific to macOS + `sing-box` CLI**: Upstream `sing-box` CLI configures system DNS on Linux (`resolvectl` + `ip rule dport 53`) and Windows (Wintun interface DNS + WFP port-53 blocking), and `mihomo` (`metacubex/sing-tun v0.4.29+`) handles macOS natively via `SCDynamicStoreAddTemporaryValue`. Upstream `sing-box` CLI intentionally skips macOS system DNS setup (leaving it to the `NetworkExtension`-based SFM app). Because macOS has no port-based policy routing, DNS queries to a LAN router (e.g. `192.168.x.1:53`) bypass `utun` over the more specific LAN route and can return poisoned IPs; since `sing-box` 1.11+ removed `sniff_override_destination`, TLS SNI no longer overrides poisoned IPs, breaking connections when system proxy is off.
-- **Why a `launchd` wrapper instead of `service.sh` + `networksetup`**: Boot auto-start launches the plist directly without `service.sh`. `networksetup` mutates persistent preferences, which can strand broken DNS on crashes/unclean shutdowns, clobber custom user DNS, and break across interface switches.
-- **Runtime behavior**: Activates only when `config.json` enables TUN `auto_route` (`dns_mode` is not `disabled` and `dns.servers` includes a non-`local` upstream) and the TUN interface address is up. Registers a session-scoped supplemental resolver via `SystemConfiguration` (`SCDynamicStoreAddTemporaryValue` with `SupplementalMatchDomains = [""]` and `SupplementalMatchOrders = [1]`), forwards `SIGHUP`/`SIGTERM` to `sing-box`, and reconciles DNS state on `SIGHUP`. Does nothing when TUN is off; `configd` automatically removes the entry on exit, kill, or shutdown without modifying persistent network settings.
+System mode `/Library/LaunchDaemons/clashtui_singbox.plist` wraps `sing-box` with `singbox-darwin-run` (User mode has no TUN privileges and runs `sing-box` directly):
 
 ```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>clashtui_singbox</string>
     <key>ProgramArguments</key>
     <array>
         <string>/usr/local/opt/clashtui/bin/clashtui</string>
@@ -196,18 +96,4 @@ Why `clashtui singbox-darwin-run` wraps `sing-box`:
         <string>/usr/local/opt/clashtui/sing-box/config/config.json</string>
         <string>run</string>
     </array>
-    <key>Disabled</key>
-    <true/>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>/usr/local/var/log/clashtui_singbox.log</string>
-    <key>StandardErrorPath</key>
-    <string>/usr/local/var/log/clashtui_singbox.log</string>
-    <key>WorkingDirectory</key>
-    <string>/usr/local/opt/clashtui/sing-box/config</string>
-</dict>
-</plist>
 ```

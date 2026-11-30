@@ -9,7 +9,7 @@
 
 ### File Synthesis and Metadata
 
-Generating a Template Profile prepends `template_proxy_providers` (`clashtui.proxy_provider_groups`) to the template body and writes the combined file into `profiles/`:
+Generating a Template Profile prepends `template_proxy_providers` (`clashtui.proxy_provider_groups`) to the template body and writes the combined file into `profiles/` (`clashtui.db` records the `!Template` entry; see [profile_and_merge_en.md](profile_and_merge_en.md)):
 
 ```yaml
 clashtui:
@@ -20,14 +20,6 @@ clashtui:
 
 # template file content
 ...
-```
-
-`clashtui.db` records the template reference:
-
-```yaml
-  common_tpl.yaml.tpl:
-    dtype: !Template
-      template: common_tpl.yaml
 ```
 
 ### Placeholder Domains and Expansion Rules

@@ -90,47 +90,22 @@ profile.json:                           core_override_config.json:
 
 ## Profile 管理设计
 
-Profile 元数据保存在 `clashtui.db`：
+`clashtui.db` 中每个内核段下的 `profiles` 记录三类 Profile 元数据（`singbox` 段结构相同）：
 
 ```yaml
-mihomo_cur_profile: my
-singbox_cur_profile: johan
-mihomo_profiles:
-  my:
-    dtype: !Url https://example.com
-    no_pp: false
-  file:
-    dtype: !File
-    no_pp: false
-  template:
-    dtype: !Template
-    no_pp: false
-  common_tpl.yaml.tpl:    # Template Profile 名称以 `.tpl` 结尾
-    dtype: !Template
-      template: common_tpl.yaml
-        proxy_provider_group:
-          pvd:
-            foo_pvd: https://example.com
-            bar_pvd: https://example.com
-    no_pp: false
-singbox_profiles:
-  my:
-    dtype: !Url https://example.com
-    no_pp: false
-  file:
-    dtype: !File
-    no_pp: false
-  template:
-    dtype: !Template
-    no_pp: false
-  common_tpl.json.tpl:    # Template Profile 名称以 `.tpl` 结尾
-    dtype: !Template
-      template: common_tpl.json
-        proxy_provider_group:
-          pvd:
-            foo_pvd: https://example.com
-            bar_pvd: https://example.com
-    no_pp: false
+mihomo:
+  cur_profile: my
+  profiles:
+    my:
+      dtype: !Url https://example.com
+      no_pp: false
+    local_cfg:
+      dtype: !File
+      no_pp: false
+    common_tpl.yaml.tpl:    # Template Profile 名称以 `.tpl` 结尾
+      dtype: !Template
+        template: common_tpl.yaml
+      no_pp: false
 ```
 
 关键约定与操作：

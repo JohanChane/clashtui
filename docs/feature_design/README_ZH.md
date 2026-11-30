@@ -12,14 +12,15 @@
 
 ### 核心机制
 
-- **[layout_and_config_zh.md](layout_and_config_zh.md)** — 功能划分、配置目录结构、`clashtui.db`、配置分层与组权限设计
+- **[layout_and_config_zh.md](layout_and_config_zh.md)** — 功能划分、目录结构、`clashtui.db` / `config.yaml` 双内核隔离与 Unix 组权限设计
+- **[script_zh.md](script_zh.md)** — 平台相关操作下放到 `scripts.json` 与外部脚本的设计动机、调度协议与例外边界
 - **[profile_and_merge_zh.md](profile_and_merge_zh.md)** — Mihomo / sing-box 配置合并规则与 Profile 订阅管理
-- **[template_zh.md](template_zh.md)** — Template 占位展开机制、双内核模板示例与 proxy 重名处理
-- **[keymap_zh.md](keymap_zh.md)** — 按键冲突检测规则
-- **[core_mismatch_zh.md](core_mismatch_zh.md)** — API 数据与当前 core 不匹配时的检测与提示
+- **[template_zh.md](template_zh.md)** — Template 占位展开机制、双内核模板示例与同名节点消歧
+- **[keymap_zh.md](keymap_zh.md)** — KeyEvent 跨平台归一化、Windows 字符回退、不支持的边缘情况与按键冲突检测
+- **[core_mismatch_zh.md](core_mismatch_zh.md)** — API 数据与当前 core 不匹配时的检测与拦截
 
 ### 平台适配
 
-- **[platform_macos_zh.md](platform_macos_zh.md)** — macOS 目录布局、launchd 服务编排与权限设计
-- **[platform_windows_zh.md](platform_windows_zh.md)** — Windows 服务与权限、命令行转义、`\\?\` 路径及 BOM 处理
-- **[platform_openrc_zh.md](platform_openrc_zh.md)** — Linux OpenRC 服务脚本设计
+- **[platform_macos_zh.md](platform_macos_zh.md)** — macOS `launchd` 服务特性与 `singbox-darwin-run` TUN DNS 包装器设计
+- **[platform_windows_zh.md](platform_windows_zh.md)** — Windows `nssm` 服务包装、注册表系统代理与路径/引号/BOM 踩坑备忘
+- **[platform_openrc_zh.md](platform_openrc_zh.md)** — Linux OpenRC 服务脚本与 `scope` 权限设计
