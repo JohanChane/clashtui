@@ -199,7 +199,7 @@ launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
 |----------|-------------|
 | [Getting Started](docs/getting_started_en.md) | Detailed usage guide: UI operations, CLI, subscription management, config reference, FAQ |
 | [Manual Installation](docs/install_manually_en.md) | Step-by-step manual installation for system/user mode |
-| [Feature Design](docs/clashtui_feature_design_en.md) | Feature design: config structure, subscription management, Template expansion, sing-box merge algorithm |
+| [Feature Design](docs/feature_design/README.md) | Feature design: config structure, subscription management, Template expansion, sing-box merge algorithm |
 | [Framework (中文)](docs/framework/README_ZH.md) | Filetree responsibilities and Excalidraw framework diagrams |
 | [Development Conventions](docs/development_conventions.md) | Branch naming, commit format, CHANGELOG conventions |
 
@@ -208,5 +208,5 @@ launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
 Issues and pull requests are welcome. Please read the [Development Conventions](docs/development_conventions.md) before contributing.
 
 To get up to speed quickly:
-1. [Feature Design](docs/clashtui_feature_design_en.md) — understand the feature design
+1. [Feature Design](docs/feature_design/README.md) — understand the feature design
 2. [Framework (中文)](docs/framework/README_ZH.md) — understand the module structure and framework diagrams

@@ -194,7 +194,7 @@ launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
 | [使用指南](docs/getting_started_zh.md) | 详细使用教程：界面操作、命令行、订阅管理、配置说明、常见问题 |
 | [脚本与自定义操作](docs/script/overview_zh.md) | `scripts.json` 用法：服务控制、自定义菜单、编辑器/目录打开与剪贴板 |
 | [手动安装](docs/install_manually_zh.md) | system/user 模式手动安装步骤 |
-| [功能设计](docs/clashtui_feature_design_zh.md) | 功能设计文档：配置结构、订阅管理、Template 展开、sing-box 合并算法 |
+| [功能设计](docs/feature_design/README_ZH.md) | 功能设计文档：配置结构、订阅管理、Template 展开、sing-box 合并算法 |
 | [框架](docs/framework/README_ZH.md) | 文件树职责与 Excalidraw 框架图集 |
 | [开发约定](docs/development_conventions.md) | 分支命名、提交规范、CHANGELOG 约定 |
 
@@ -203,5 +203,5 @@ launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
 欢迎提交 Issue 和 Pull Request。参与开发前请先阅读[开发约定](docs/development_conventions.md)。
 
 快速了解项目, 加入开发:
-1. [功能设计](docs/clashtui_feature_design_zh.md) — 了解功能设计
+1. [功能设计](docs/feature_design/README_ZH.md) — 了解功能设计
 2. [框架](docs/framework/README_ZH.md) — 了解文件树职责与框架图
