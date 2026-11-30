@@ -134,7 +134,13 @@ impl ScriptConfig {
             .iter()
             .map(|arg| context.expand(arg).map(Into::into))
             .collect::<Result<_>>()?;
-        let interactive = action.cmd.interactive && !status;
+        if status {
+            ensure!(
+                !action.cmd.interactive,
+                "status_core must set interactive: false"
+            );
+        }
+        let interactive = action.cmd.interactive;
         let stdin = match request {
             ActionRequest::Copy(text) => Input::Bytes(text.into_bytes()),
             _ if interactive => Input::Inherit,
@@ -144,13 +150,13 @@ impl ScriptConfig {
             ProcessOutputMode::Inherit
         } else {
             ProcessOutputMode::Capture {
-                stdout_limit: if !status && action.cmd.output == OutputMode::Terminal {
+                stdout_limit: if action.cmd.output == OutputMode::Terminal {
                     2 * 1024 * 1024
                 } else {
                     64 * 1024
                 },
                 stderr_limit: 64 * 1024,
-                fail_on_stdout_overflow: status || action.cmd.output == OutputMode::Terminal,
+                fail_on_stdout_overflow: action.cmd.output == OutputMode::Terminal,
             }
         };
         if cancel.load(Ordering::Acquire) {
@@ -162,12 +168,8 @@ impl ScriptConfig {
             cwd: Some(self.root.clone()),
             stdin,
             output,
-            timeout: if status {
-                Some(Duration::from_secs(5))
-            } else {
-                action.cmd.timeout_secs.map(Duration::from_secs)
-            },
-            keep_children_on_success: !status && action.cmd.keep_children_on_success,
+            timeout: action.cmd.timeout_secs.map(Duration::from_secs),
+            keep_children_on_success: action.cmd.keep_children_on_success,
         });
         if status {
             let output = process?;
@@ -280,8 +282,27 @@ mod tests {
         }
     }
     #[test]
-    fn internal_status_overrides_io_and_keeps_successful_stderr() {
-        let config = super::super::config::parse(&std::env::temp_dir(), r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[],"interactive":true,"output":"terminal","keep_children_on_success":true,"timeout_secs":50}}]}"#).unwrap();
+    fn internal_status_uses_configured_cmd_requires_noninteractive_and_keeps_stderr() {
+        let interactive_config = super::super::config::parse(
+            &std::env::temp_dir(),
+            r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[]}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            interactive_config
+                .execute(
+                    CoreType::Mihomo,
+                    ActionRequest::Status,
+                    &AtomicBool::new(false),
+                    |_| panic!()
+                )
+                .is_err()
+        );
+        let config = super::super::config::parse(
+            &std::env::temp_dir(),
+            r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[],"interactive":false,"output":"silent","keep_children_on_success":true,"timeout_secs":10}}]}"#,
+        )
+        .unwrap();
         let result = config
             .execute(
                 CoreType::Mihomo,
@@ -294,11 +315,11 @@ mod tests {
                         ProcessOutputMode::Capture {
                             stdout_limit: 65536,
                             stderr_limit: 65536,
-                            fail_on_stdout_overflow: true
+                            fail_on_stdout_overflow: false
                         }
                     ));
-                    assert!(!spec.keep_children_on_success);
-                    assert_eq!(spec.timeout, Some(Duration::from_secs(5)));
+                    assert!(spec.keep_children_on_success);
+                    assert_eq!(spec.timeout, Some(Duration::from_secs(10)));
                     let mut output = output(b"active\r\n");
                     output.captured.stderr = b"warning".to_vec();
                     output.captured.stderr_truncated = true;

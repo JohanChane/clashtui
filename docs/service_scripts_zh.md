@@ -69,7 +69,7 @@ CONFIG_ROOT/
 
 交互执行时忽略 `output`。popup 将 stdout/stderr 作为文字弹窗；silent 隐藏两路输出，失败仍报告退出状态；terminal 将成功命令的 stdout 原样交主线程写入终端，stderr 单独显示。控制序列由脚本构造，clashtui 不识别 OSC52。所有模式的捕获结果仍可供内部调用方读取。
 
-执行器等待主命令完成。可选 `timeout_secs` 限制整个命令，包含 stdin 写入，交互和非交互模式均适用；不接受 0。默认 copy、status 动作设为 5，文件动作省略，允许 GUI 程序持续运行。自动状态查询另有固定 5 秒限制。此字段与 `config.yaml` 的网络 `timeout` 无关。两路捕获各限 64 KiB，超限标注截断；terminal 的 stdout 上限为 2 MiB，超限失败且不发送部分序列。失败、超时、取消始终清理受管理子进程。成功后收集主命令的剩余输出并关闭捕获管道，不等待后台子进程关闭管道；保留的后台进程应脱离标准流并自行管理生命周期。Unix 和 Windows 使用相同规则。
+执行器等待主命令完成。可选 `timeout_secs` 限制整个命令，包含 stdin 写入，交互和非交互模式均适用；不接受 0。默认 copy、status 动作设为 5，文件动作省略，允许 GUI 程序持续运行。此字段与 `config.yaml` 的网络 `timeout` 无关。两路捕获各限 64 KiB，超限标注截断；terminal 的 stdout 上限为 2 MiB，超限失败且不发送部分序列。失败、超时、取消始终清理受管理子进程。成功后收集主命令的剩余输出并关闭捕获管道，不等待后台子进程关闭管道；保留的后台进程应脱离标准流并自行管理生命周期。Unix 和 Windows 使用相同规则。
 
 保留的 `copy`、`edit_file`、`open_dir` 即使有 label 也不出现在 CoreSrvCtl。见[剪贴板复制](clipboard_zh.md)的 stdin 协议及[文件动作](#文件动作)的路径协议。手动安装还需将 `contrib/scripts/clipboard/copy.sh` 或 `copy.ps1` 复制到 `CONFIG_ROOT/scripts/clipboard/`，将 `contrib/scripts/files/open.sh` 或 `open.ps1` 复制到 `CONFIG_ROOT/scripts/files/`。
 
@@ -153,7 +153,7 @@ Unix 默认动作：
 
 权限错误、工具缺失、非零退出、信号、格式错误、超时和 stdout 超限均为 unknown。未配置状态动作显示 unsupported。状态表示当前运行状态，不表示是否自启。
 
-内部状态查询始终捕获并消费结果，不弹窗、不转发终端输出，不受手动调用设置影响。查询错误和 stderr 诊断写入 `CONFIG_ROOT/clashtui.log`，CoreSrvCtl 不显示诊断区；查询失败时，底栏状态显示 `unknown`。后台查询关闭 stdin，超时 5 秒，stdout/stderr 各限 64 KiB。stdout 超限失败；stderr 允许截断并标注，成功查询也保留诊断。两个状态页面共用单任务调度；用户请求先取消并回收当前查询，再执行。状态脚本必须非交互；若需要 sudo，配置 `sudo -n`，不得弹密码或 UAC。脚本不得自行脱离受管理进程组/Job；真正由服务管理器启动的 core 不属于脚本清理对象。
+`status_core` 在 `scripts.json` 中必须设置 `"interactive": false`（内部状态查询拒绝交互模式，不会交接终端）。执行器直接遵循 `status_core` 配置的 `cmd` 字段，不再在运行期强行覆写 `timeout_secs` 或 `keep_children_on_success`：请按协议保持 `"keep_children_on_success": false`（默认）、配置有限的 `"timeout_secs"`（默认模板为 `5`），并建议使用 `"output": "silent"`。内部状态查询直接消费捕获结果，不弹窗、不转发终端输出；查询错误和 stderr 诊断写入 `CONFIG_ROOT/clashtui.log`，CoreSrvCtl 不显示诊断区；查询失败时，底栏状态显示 `unknown`。非交互查询关闭 stdin，并沿用常规捕获上限（默认每路 64 KiB）；stderr 允许截断并标注，成功查询也保留诊断。两个状态页面共用单任务调度；用户请求先取消并回收当前查询，再执行。状态脚本必须非交互；若需要 sudo，配置 `sudo -n`，不得弹密码或 UAC。脚本不得自行脱离受管理进程组/Job；真正由服务管理器启动的 core 不属于脚本清理对象。
 
 交互动作独占终端。输入线程确认停读后交接，命令继承标准流；Copy 的 stdin 始终接收复制文本。结束后回车一次返回；Ctrl-C 中断命令。CLI 不增加回车等待。
 
