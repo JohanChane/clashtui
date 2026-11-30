@@ -4,9 +4,10 @@ use super::dev::*;
 
 newtype_tab!(@no_action StatusTab(Status));
 
+use std::path::Path;
 use std::time::Duration;
 
-use crate::config::CONFIG;
+use crate::config::{CONFIG, CoreType, singbox::SingboxInbound};
 use crate::functions::restful::{self, config_struct::*};
 
 macro_rules! tri {
@@ -34,6 +35,7 @@ macro_rules! tri {
 #[derive(Default)]
 struct Status {
     config: Option<ClashConfig>,
+    singbox_inbounds: Option<Vec<SingboxInbound>>,
     version: Option<String>,
     error: Option<String>,
 }
@@ -76,7 +78,7 @@ impl Page for Status {
             lines.push(format!("version: {ver}"));
         }
         if let Some(cfg) = self.config.as_ref() {
-            lines.extend(cfg.build());
+            lines.extend(cfg.build(CONFIG.core_type(), self.singbox_inbounds.as_deref()));
         }
         if lines.is_empty() {
             lines.push(
@@ -96,19 +98,34 @@ impl Status {
     fn show(&mut self, status: CoreStatus) {
         self.version = None;
         self.config = None;
+        self.singbox_inbounds = None;
         self.error = status.ready().err();
     }
 
     fn fetch_config(&mut self, cx: &mut Cx<Self>) {
-        async {
-            let config = tri!(
-                tokio::task::spawn_blocking(restful::config::fetch)
-                    .await
-                    .unwrap(),
+        let core = CONFIG.core_type();
+        let singbox_config_path = (core == CoreType::Singbox)
+            .then(|| CONFIG.cfg_file.singbox.core.config_path.clone())
+            .filter(|path| !path.is_empty());
+        async move {
+            let (config, inbounds) = tri!(
+                tokio::task::spawn_blocking(move || {
+                    let config = restful::config::fetch()?;
+                    let inbounds = singbox_config_path.as_deref().and_then(|path| {
+                        crate::config::singbox::load_inbounds(Path::new(path)).ok()
+                    });
+                    Ok::<_, minreq::Error>((config, inbounds))
+                })
+                .await
+                .unwrap(),
                 or_set
             );
             wrapper(move |content: &mut Self| {
+                if CONFIG.core_type() != core {
+                    return;
+                }
                 content.config = Some(config);
+                content.singbox_inbounds = inbounds;
                 content.error = None;
             })
         }

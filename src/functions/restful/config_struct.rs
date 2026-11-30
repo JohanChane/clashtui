@@ -1,3 +1,4 @@
+use crate::config::{CoreType, singbox::SingboxInbound};
 use serde::{Deserialize, Serialize};
 /// config loaded from clash core (mihomo or sing-box)
 ///
@@ -24,17 +25,54 @@ pub struct ClashConfig {
     pub geo_auto_update: Option<bool>,
     pub geo_update_interval: Option<u16>,
     pub find_process_mode: Option<String>,
-    // sing-box-specific
+    // Ports (mihomo reports active values; sing-box Clash API stubs all to 0)
     pub port: Option<u16>,
     pub socks_port: Option<u16>,
     pub redir_port: Option<u16>,
     pub tproxy_port: Option<u16>,
     pub mixed_port: Option<u16>,
+    // sing-box-specific
     pub mode_list: Option<Vec<String>>,
 }
 impl ClashConfig {
-    pub fn build(&self) -> Vec<String> {
+    pub fn build(
+        &self,
+        core: CoreType,
+        singbox_inbounds: Option<&[SingboxInbound]>,
+    ) -> Vec<String> {
         let mut lines = vec![format!("mode:{}", self.mode)];
+
+        if core == CoreType::Singbox {
+            if let Some(ref v) = self.log_level {
+                lines.push(format!("log_level:{v}"));
+            }
+            if let Some(inbounds) = singbox_inbounds {
+                let mut has_tun = false;
+                for inbound in inbounds {
+                    if matches!(inbound, SingboxInbound::Tun { .. }) {
+                        has_tun = true;
+                        lines.push(inbound.to_string());
+                    }
+                }
+                if !has_tun {
+                    lines.push("tun:off".to_owned());
+                }
+                for inbound in inbounds {
+                    if matches!(inbound, SingboxInbound::Listener { .. }) {
+                        lines.push(inbound.to_string());
+                    }
+                }
+            } else {
+                if let Some(ref v) = self.tun {
+                    lines.push(format!("tun:{v}"));
+                }
+                self.push_nonzero_ports(&mut lines);
+            }
+            if let Some(ref v) = self.mode_list {
+                lines.push(format!("mode_list:{}", v.join(", ")));
+            }
+            return lines;
+        }
 
         if let Some(ref v) = self.tun {
             lines.push(format!("tun:{v}"));
@@ -78,26 +116,26 @@ impl ClashConfig {
         if let Some(ref v) = self.find_process_mode {
             lines.push(format!("find_process_mode:{v}"));
         }
-        if let Some(v) = self.port {
-            lines.push(format!("port:{v}"));
-        }
-        if let Some(v) = self.socks_port {
-            lines.push(format!("socks_port:{v}"));
-        }
-        if let Some(v) = self.redir_port {
-            lines.push(format!("redir_port:{v}"));
-        }
-        if let Some(v) = self.tproxy_port {
-            lines.push(format!("tproxy_port:{v}"));
-        }
-        if let Some(v) = self.mixed_port {
-            lines.push(format!("mixed_port:{v}"));
-        }
+        self.push_nonzero_ports(&mut lines);
         if let Some(ref v) = self.mode_list {
             lines.push(format!("mode_list:{}", v.join(", ")));
         }
 
         lines
+    }
+
+    fn push_nonzero_ports(&self, lines: &mut Vec<String>) {
+        for (name, port) in [
+            ("port", self.port),
+            ("socks_port", self.socks_port),
+            ("redir_port", self.redir_port),
+            ("tproxy_port", self.tproxy_port),
+            ("mixed_port", self.mixed_port),
+        ] {
+            if let Some(v) = port.filter(|&v| v != 0) {
+                lines.push(format!("{name}:{v}"));
+            }
+        }
     }
 }
 
@@ -234,12 +272,76 @@ mod tests {
         assert!(cfg.global_ua.is_none());
     }
 
+    fn load_mihomo_config() -> ClashConfig {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/apidata/mihomo/configs.json"
+        );
+        let data = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str(&data).unwrap()
+    }
+
     #[test]
-    fn singbox_config_build_output() {
+    fn singbox_config_build_output_with_inbounds() {
         let cfg = load_singbox_config();
-        let lines = cfg.build();
-        assert!(lines.contains(&"mode:Rule".to_string()));
-        assert!(lines.contains(&"mode_list:Rule, Proxy, Direct".to_string()));
-        assert!(lines.contains(&"log_level:error".to_string()));
+        let inbounds = vec![
+            SingboxInbound::Listener {
+                inbound_type: "mixed".into(),
+                listen: Some("127.0.0.1".into()),
+                listen_port: 2080,
+            },
+            SingboxInbound::Tun {
+                stack: None,
+                address: Some("172.18.0.1/30".into()),
+            },
+        ];
+        let lines = cfg.build(CoreType::Singbox, Some(&inbounds));
+        assert_eq!(
+            lines,
+            vec![
+                "mode:Rule",
+                "log_level:error",
+                "tun:on (172.18.0.1/30)",
+                "mixed:127.0.0.1:2080",
+                "mode_list:Rule, Proxy, Direct",
+            ]
+        );
+    }
+
+    #[test]
+    fn singbox_config_build_output_without_tun_and_without_file() {
+        let cfg = load_singbox_config();
+        let inbounds = vec![SingboxInbound::Listener {
+            inbound_type: "mixed".into(),
+            listen: Some("127.0.0.1".into()),
+            listen_port: 2080,
+        }];
+        assert_eq!(
+            cfg.build(CoreType::Singbox, Some(&inbounds)),
+            vec![
+                "mode:Rule",
+                "log_level:error",
+                "tun:off",
+                "mixed:127.0.0.1:2080",
+                "mode_list:Rule, Proxy, Direct",
+            ]
+        );
+        assert_eq!(
+            cfg.build(CoreType::Singbox, None),
+            vec![
+                "mode:Rule",
+                "log_level:error",
+                "mode_list:Rule, Proxy, Direct",
+            ]
+        );
+    }
+
+    #[test]
+    fn mihomo_config_build_hides_zero_ports() {
+        let cfg = load_mihomo_config();
+        let lines = cfg.build(CoreType::Mihomo, None);
+        assert!(lines.contains(&"tun:Mixed".to_string()));
+        assert!(lines.contains(&"mixed_port:7890".to_string()));
+        assert!(!lines.iter().any(|l| l.ends_with(":0")));
     }
 }

@@ -90,6 +90,14 @@ impl Msg for FzfFinder {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) {
+        let prev_len = self.input.buffer.len();
+        self.input.handle_paste(text);
+        if self.input.buffer.len() != prev_len {
+            self.search();
+        }
+    }
+
     fn send(self, tx: Sender<Self::Result>) {
         let _ = tx.send(self.selected());
     }
@@ -223,5 +231,20 @@ mod tests {
         press(&mut finder, KeyCode::Down);
         assert!(matches!(press(&mut finder, KeyCode::Enter), Route::Keep));
         assert!(matches!(press(&mut finder, KeyCode::Esc), Route::Drop));
+    }
+
+    #[test]
+    fn pasting_query_filters_matches_and_strips_control_chars() {
+        let mut finder = finder(&["Paris", "Singapore", "Tokyo"]);
+        press(&mut finder, KeyCode::Up);
+        assert_eq!(finder.selected(), Some(1));
+
+        // Control-only paste must not alter the query or reset selection.
+        finder.handle_paste("\r\n\t");
+        assert_eq!(finder.selected(), Some(1));
+
+        finder.handle_paste("Tokyo\r\n");
+        assert_eq!(finder.input.buffer, "Tokyo");
+        assert_eq!(confirm(finder), Some(2));
     }
 }

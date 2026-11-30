@@ -1,4 +1,6 @@
 mod handler;
+#[cfg(target_os = "macos")]
+mod singbox_dns;
 mod utils;
 mod widgets;
 
@@ -57,6 +59,12 @@ impl Cmds {
             return None;
         }
 
+        #[cfg(target_os = "macos")]
+        if let Some(ArgCommand::SingboxDarwinRun { config, args }) = self.command {
+            let code = singbox_dns::run(&config, &args);
+            std::process::exit(code);
+        }
+
         #[cfg(feature = "customized-theme")]
         if self.load_theme_realtime {
             crate::tui::Theme::enable_realtime();
@@ -94,6 +102,14 @@ pub(crate) enum ArgCommand {
         /// target to check
         #[command(subcommand)]
         target: Target,
+    },
+    #[cfg(target_os = "macos")]
+    #[command(name = "singbox-darwin-run", hide = true)]
+    SingboxDarwinRun {
+        #[arg(long)]
+        config: std::path::PathBuf,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 }
 
@@ -201,6 +217,57 @@ pub(crate) enum ServiceCommand {
     },
     /// stop service
     Stop,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn singbox_darwin_run_parses_plist_argv() {
+        let cmd = Cmds::try_parse_from([
+            "clashtui",
+            "singbox-darwin-run",
+            "--config",
+            "/usr/local/opt/clashtui/sing-box/config/config.json",
+            "--",
+            "/usr/local/opt/clashtui/sing-box/sing-box",
+            "-D",
+            "/usr/local/opt/clashtui/sing-box/config",
+            "-c",
+            "/usr/local/opt/clashtui/sing-box/config/config.json",
+            "run",
+        ])
+        .unwrap();
+
+        match cmd.command {
+            Some(ArgCommand::SingboxDarwinRun { config, args }) => {
+                assert_eq!(
+                    config,
+                    std::path::PathBuf::from("/usr/local/opt/clashtui/sing-box/config/config.json")
+                );
+                assert_eq!(
+                    args,
+                    vec![
+                        "/usr/local/opt/clashtui/sing-box/sing-box",
+                        "-D",
+                        "/usr/local/opt/clashtui/sing-box/config",
+                        "-c",
+                        "/usr/local/opt/clashtui/sing-box/config/config.json",
+                        "run",
+                    ]
+                );
+            }
+            _ => panic!("expected SingboxDarwinRun subcommand"),
+        }
+    }
+
+    #[test]
+    fn singbox_darwin_run_is_hidden_from_help() {
+        let help = Cmds::command().render_help().to_string();
+        assert!(!help.contains("singbox-darwin-run"));
+    }
 }
 
 // use crate::backend::Mode;

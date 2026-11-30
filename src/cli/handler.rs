@@ -14,6 +14,8 @@ pub fn handle_cli(cmd: Cmds) -> Result<()> {
         ArgCommand::Service { command } => handle_service(command),
         ArgCommand::Mode { mode } => handle_mode(mode),
         ArgCommand::Update { ci, target } => handle_update(ci, target),
+        #[cfg(target_os = "macos")]
+        ArgCommand::SingboxDarwinRun { .. } => unreachable!(),
     }
 }
 
@@ -79,6 +81,9 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                             result.name,
                             result.net_updates.len()
                         );
+                        if let Some(Err(sel_err)) = result.selection {
+                            eprintln!("  Apply error: {sel_err:#}");
+                        }
                     }
                     Err(e) => {
                         eprintln!("  Error: {e}");
@@ -95,8 +100,18 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                     std::process::exit(1);
                 };
                 let rt = tokio::runtime::Runtime::new()?;
-                rt.block_on(crate::functions::file::profile::select(pf))?;
-                println!("Profile selected: {name}");
+                let outcome = rt.block_on(crate::functions::file::profile::select_with_check(
+                    pf,
+                    || true,
+                ))?;
+                match outcome {
+                    crate::functions::file::profile::SelectionOutcome::Reloaded => {
+                        println!("Profile selected: {name}");
+                    }
+                    crate::functions::file::profile::SelectionOutcome::Saved => {
+                        println!("Profile selected: {name} (saved; service is not running)");
+                    }
+                }
             } else {
                 let current = crate::functions::file::profile::db::get_current();
                 println!("Current Profile: {}", current.name);
