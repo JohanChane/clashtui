@@ -119,8 +119,8 @@ The default global `<C-g>` shortcuts work on every page. Press Ctrl+g to show th
 
 | Second key | Action |
 |---|---|
-| `c` | Open the active core's data directory |
-| `m` | Open the active core's installation directory (the parent of its `config_dir`) |
+| `c` | Open ClashTui core dir (`~/.config/clashtui/{mihomo,sing-box}`) |
+| `m` | Open core config dir (`config_dir` from `config.yaml`) |
 | `f` | Start/restart the active core service |
 | `t` | Close all connections on the active core |
 
@@ -141,11 +141,9 @@ app:
     action: Help
 ```
 
-Available actions: `OpenCoreDataDir`, `OpenCoreInstallDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Help`, `TabNext`, `TabPrev`, and `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, and `TabCoreSrvCtl`. Use plain names; shell commands and action parameters are not supported. Help and which panels show the configured bindings and descriptions.
+Available actions: `OpenClashtuiCoreDir`, `OpenCoreDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Help`, `TabNext`, `TabPrev`, and `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, and `TabCoreSrvCtl`. Use plain names; shell commands and action parameters are not supported. Help and which panels show the configured bindings and descriptions.
 
 `TabNext` switches to the next page (default `<Tab>`); `TabPrev` switches to the previous page (default `<S-Tab>`). Both wrap around at the ends. You can rebind or unbind them in `app`.
-
-The tab bar reads navigation bindings from the current page's effective map, including chords configured in `app`. Multiple bindings are separated by `/`. If all direct navigation bindings for a page are removed, its tab shows only the page name.
 
 As in dev, place the same page sections under top-level `mihomo:` or `sing-box:` for core-specific configuration. An active core's page section replaces the corresponding common section before merging with built-in defaults.
 

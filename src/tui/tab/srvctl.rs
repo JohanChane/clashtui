@@ -2,7 +2,6 @@ use super::dev::*;
 use crate::{
     config::CoreType,
     scripts::{self, ActionRequest, ServiceState, config::ActionDefinition},
-    tui::commands::CommandEvent,
 };
 use ratatui::widgets::ListItem;
 
@@ -23,7 +22,6 @@ key_map!(
 #[derive_aliases::derive(..Action, Debug)]
 pub(in crate::tui) enum Action {
     Execute,
-    Esc,
     MoveUp,
     MoveDown,
 }
@@ -33,7 +31,6 @@ impl Document for Action {
         use crate::tui::key::consts::*;
         match self {
             Self::Execute => "Execute",
-            Self::Esc => "Cancel",
             Self::MoveUp => MOVE_UP,
             Self::MoveDown => MOVE_DOWN,
         }
@@ -44,30 +41,12 @@ impl Document for Action {
 struct SrvCtlContent {
     entries: Vec<&'static ActionDefinition>,
     core: CoreType,
-    statuses: [Option<Result<ServiceState, ()>>; 2],
     error: Option<String>,
 }
 impl Page for SrvCtlContent {
     type Action = Action;
     type State = ListState;
     const TITLE: &str = "CoreSrvCtl";
-    fn command_done(&mut self, event: &CommandEvent, _: &mut Cx<Self>) {
-        match event {
-            CommandEvent::Status { core, result, .. } => {
-                self.statuses[core.index()] =
-                    Some(result.as_ref().map(|report| report.state).map_err(|_| ()))
-            }
-            CommandEvent::Script { target, .. } if target.changes_service => {
-                self.statuses[target.core.index()] = None
-            }
-            CommandEvent::SingboxProfileApplied {
-                result: Ok(crate::functions::service::SingboxReloadOutcome::Reloaded(_)),
-                ..
-            } => self.statuses[CoreType::Singbox.index()] = None,
-            CommandEvent::CoreSwitched { src, .. } => self.statuses[src.index()] = None,
-            _ => (),
-        }
-    }
     fn on_event(&mut self, event: &Event, _: &mut Cx<Self>) {
         if *event != Event::Init {
             return;
@@ -79,12 +58,14 @@ impl Page for SrvCtlContent {
         }
     }
     fn on_action(&mut self, action: Action, cx: &mut Cx<Self>, state: &mut ListState) {
+        if self.error.is_some() {
+            return;
+        }
         let commands = cx.commands();
         if state.selected().is_none() {
             state.select(Some(0));
         }
         match action {
-            Action::Esc => {}
             Action::MoveUp => {
                 state.select(Some(state.selected().unwrap_or(0).saturating_sub(1)));
             }
@@ -124,10 +105,12 @@ impl Page for SrvCtlContent {
             if !status.is_empty() {
                 status.push(Span::raw("   "));
             }
-            let report = self.statuses[core.index()].as_ref();
-            let label = report.map_or("...", |report| {
-                report.as_ref().map_or("unknown", |state| state.as_str())
-            });
+            let report = monitor::service_status(core);
+            let label = match report {
+                None => "...",
+                Some(Err(())) => "unknown",
+                Some(Ok(state)) => state.as_str(),
+            };
             let text = Span::raw(format!(
                 "{}{}: {label}",
                 if core == self.core { "► " } else { "" },

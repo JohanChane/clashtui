@@ -5,7 +5,9 @@ on:
     branches: [main, dev]
     paths:
       - "src/**"
-      - "contrib/scripts/coresrvctrl/**"
+      - "contrib/**"
+      - "tests/**"
+      - "installs/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "build.rs"
@@ -15,7 +17,9 @@ on:
     branches: [main, dev]
     paths:
       - "src/**"
-      - "contrib/scripts/coresrvctrl/**"
+      - "contrib/**"
+      - "tests/**"
+      - "installs/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "build.rs"

@@ -119,8 +119,8 @@ logs:
 
 | 第二键 | 动作 |
 |---|---|
-| `c` | 打开当前核心的数据目录 |
-| `m` | 打开当前核心的安装目录（核心 `config_dir` 的父目录） |
+| `c` | 打开 ClashTui 核心目录（`~/.config/clashtui/{mihomo,sing-box}`） |
+| `m` | 打开核心配置目录（`config.yaml` 中的 `config_dir`） |
 | `f` | 启动/重启当前核心服务 |
 | `t` | 关闭当前核心的所有连接 |
 
@@ -141,11 +141,9 @@ app:
     action: Help
 ```
 
-可用动作：`OpenCoreDataDir`、`OpenCoreInstallDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Help`、`TabNext`、`TabPrev`，以及按页面命名的 `TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。全部使用平铺名称；不支持 shell 命令和动作参数。帮助面板和 which panel 会显示修改后的绑定及说明。
+可用动作：`OpenClashtuiCoreDir`、`OpenCoreDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Help`、`TabNext`、`TabPrev`，以及按页面命名的 `TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。全部使用平铺名称；不支持 shell 命令和动作参数。帮助面板和 which panel 会显示修改后的绑定及说明。
 
 `TabNext` 切换到下一个页面（默认 `<Tab>`）；`TabPrev` 切换到上一个页面（默认 `<S-Tab>`）。两者均在首尾循环，可在 `app` 中修改或解绑。
-
-顶部标签从当前页面的有效绑定表读取 `app` 切页键，包括双键；多个绑定用 `/` 分隔。解绑某个页面的全部切页键后，只显示页面名称。
 
 与 dev 一样，可以在顶层 `mihomo:` 或 `sing-box:` 下放置同样的页面配置。当前核心的页面配置会替换对应的公共页面配置，然后与内置默认值合并。
 

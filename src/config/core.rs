@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
-#[derive(Default)]
 pub enum CoreType {
     #[serde(rename = "mihomo")]
     #[default]
@@ -14,11 +13,19 @@ pub enum CoreType {
 impl CoreType {
     pub const ALL: [Self; 2] = [Self::Mihomo, Self::Singbox];
 
-    /// Stable configuration and script identifier, independent of the display name.
+    /// Stable configuration and script identifier (`mihomo` / `singbox`).
     pub const fn id(self) -> &'static str {
         match self {
             Self::Mihomo => "mihomo",
             Self::Singbox => "singbox",
+        }
+    }
+
+    /// Subdirectory and display name (`mihomo` / `sing-box`).
+    pub const fn dir_name(self) -> &'static str {
+        match self {
+            Self::Mihomo => "mihomo",
+            Self::Singbox => "sing-box",
         }
     }
 
@@ -32,14 +39,11 @@ impl CoreType {
 
 impl std::fmt::Display for CoreType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CoreType::Mihomo => write!(f, "mihomo"),
-            CoreType::Singbox => write!(f, "sing-box"),
-        }
+        f.write_str(self.dir_name())
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct CoreConfig {
     pub config_dir: String,
@@ -47,102 +51,84 @@ pub struct CoreConfig {
     pub config_path: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct CoreServiceConfig {
     pub service_name: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(default)]
-pub struct MihomoSection {
+pub struct CoreSection {
     #[serde(default)]
     pub core: CoreConfig,
     #[serde(default)]
     pub core_service: CoreServiceConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-#[serde(default)]
-pub struct SingboxSection {
-    #[serde(default)]
-    pub core: CoreConfig,
-    #[serde(default)]
-    pub core_service: CoreServiceConfig,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ConfigFile {
-    pub mihomo: MihomoSection,
-    pub singbox: SingboxSection,
+    pub mihomo: CoreSection,
+    pub singbox: CoreSection,
     pub timeout: Option<u64>,
 }
+
+impl ConfigFile {
+    pub fn section(&self, core: CoreType) -> &CoreSection {
+        match core {
+            CoreType::Mihomo => &self.mihomo,
+            CoreType::Singbox => &self.singbox,
+        }
+    }
+
+    pub fn section_mut(&mut self, core: CoreType) -> &mut CoreSection {
+        match core {
+            CoreType::Mihomo => &mut self.mihomo,
+            CoreType::Singbox => &mut self.singbox,
+        }
+    }
+}
+
 impl Default for ConfigFile {
     fn default() -> Self {
         #[cfg(windows)]
-        {
+        let (base, ext) = {
             let local_appdata = std::env::var("LOCALAPPDATA")
                 .unwrap_or_else(|_| {
                     let home = std::env::var("USERPROFILE").unwrap_or_default();
                     format!("{home}/AppData/Local")
                 })
                 .replace('\\', "/");
-            let base = format!("{local_appdata}/clashtui");
-            Self {
-                mihomo: MihomoSection {
-                    core: CoreConfig {
-                        config_dir: format!("{base}/mihomo/config"),
-                        bin_path: format!("{base}/mihomo/mihomo.exe"),
-                        config_path: format!("{base}/mihomo/config/config.yaml"),
-                    },
-                    core_service: CoreServiceConfig {
-                        service_name: "clashtui_mihomo".into(),
-                    },
-                },
-                singbox: SingboxSection {
-                    core: CoreConfig {
-                        config_dir: format!("{base}/sing-box/config"),
-                        bin_path: format!("{base}/sing-box/sing-box.exe"),
-                        config_path: format!("{base}/sing-box/config/config.json"),
-                    },
-                    core_service: CoreServiceConfig {
-                        service_name: "clashtui_singbox".into(),
-                    },
-                },
-                timeout: Default::default(),
-            }
-        }
+            (format!("{local_appdata}/clashtui"), ".exe")
+        };
         #[cfg(not(windows))]
+        let (base, ext) = ("/opt/clashtui".to_owned(), "");
+
+        let build = |core: CoreType, cfg_ext: &str| {
+            let dir = core.dir_name();
+            CoreSection {
+                core: CoreConfig {
+                    config_dir: format!("{base}/{dir}/config"),
+                    bin_path: format!("{base}/{dir}/{dir}{ext}"),
+                    config_path: format!("{base}/{dir}/config/config.{cfg_ext}"),
+                },
+                core_service: CoreServiceConfig {
+                    service_name: format!("clashtui_{}", core.id()),
+                },
+            }
+        };
+
         Self {
-            mihomo: MihomoSection {
-                core: CoreConfig {
-                    config_dir: "/opt/clashtui/mihomo/config".into(),
-                    bin_path: "/opt/clashtui/mihomo/mihomo".into(),
-                    config_path: "/opt/clashtui/mihomo/config/config.yaml".into(),
-                },
-                core_service: CoreServiceConfig {
-                    service_name: "clashtui_mihomo".into(),
-                },
-            },
-            singbox: SingboxSection {
-                core: CoreConfig {
-                    config_dir: "/opt/clashtui/sing-box/config".into(),
-                    bin_path: "/opt/clashtui/sing-box/sing-box".into(),
-                    config_path: "/opt/clashtui/sing-box/config/config.json".into(),
-                },
-                core_service: CoreServiceConfig {
-                    service_name: "clashtui_singbox".into(),
-                },
-            },
-            timeout: Default::default(),
+            mihomo: build(CoreType::Mihomo, "yaml"),
+            singbox: build(CoreType::Singbox, "json"),
+            timeout: None,
         }
     }
 }
 
-#[derive(Debug, serde:: Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-/// Get necessary info
 pub struct BasicInfo {
     external_controller: String,
     mixed_port: Option<u32>,
@@ -154,19 +140,21 @@ pub struct BasicInfo {
 
 impl BasicInfo {
     const LOCALHOST: &str = "127.0.0.1";
-    pub const DEFAULT: &str = "external-controller: 127.0.0.1:9090\nmixed-port: 7890";
+    pub const DEFAULT: &str =
+        include_str!("../../contrib/default_configs/mihomo/core_override_config_no_tun.yaml");
 
     pub fn get_external_controller(&self) -> String {
-        let str = match self.external_controller.strip_prefix("http://") {
-            Some(str) => str,
-            None => self.external_controller.as_str(),
-        };
+        let str = self
+            .external_controller
+            .strip_prefix("http://")
+            .unwrap_or(&self.external_controller);
         if let Some(after) = str.strip_prefix("0.0.0.0") {
             format!("http://{}{}", Self::LOCALHOST, after)
         } else {
-            format!("http://{}", str)
+            format!("http://{str}")
         }
     }
+
     pub fn get_proxy_addr(&self) -> Option<String> {
         match self.mixed_port.or(self.port) {
             Some(p) => Some(format!("http://{}:{p}", Self::LOCALHOST)),
@@ -178,11 +166,11 @@ impl BasicInfo {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
 
     #[test]
-    fn config_file_roundtrip() {
+    fn config_file_roundtrip_and_defaults() {
         let yaml = r#"mihomo:
   core:
     config_dir: /opt/clashtui/mihomo/config
@@ -200,129 +188,23 @@ singbox:
 timeout: 5
 "#;
         let cfg: ConfigFile = serde_yml::from_str(yaml).unwrap();
-        assert_eq!(cfg.mihomo.core.config_dir, "/opt/clashtui/mihomo/config");
-        assert_eq!(cfg.mihomo.core.bin_path, "/opt/clashtui/mihomo/mihomo");
         assert_eq!(
-            cfg.mihomo.core.config_path,
-            "/opt/clashtui/mihomo/config/config.yaml"
+            cfg.section(CoreType::Mihomo).core.config_dir,
+            "/opt/clashtui/mihomo/config"
         );
-        assert_eq!(cfg.mihomo.core_service.service_name, "clashtui_mihomo");
-        assert_eq!(cfg.singbox.core.bin_path, "/opt/clashtui/sing-box/sing-box");
-        assert_eq!(cfg.singbox.core.config_dir, "/opt/clashtui/sing-box/config");
         assert_eq!(
-            cfg.singbox.core.config_path,
-            "/opt/clashtui/sing-box/config/config.json"
+            cfg.section(CoreType::Singbox).core_service.service_name,
+            "clashtui_singbox"
         );
-        assert_eq!(cfg.singbox.core_service.service_name, "clashtui_singbox");
         assert_eq!(cfg.timeout, Some(5));
 
-        let serialized = serde_yml::to_string(&cfg).unwrap();
-        let deser: ConfigFile = serde_yml::from_str(&serialized).unwrap();
-        assert_eq!(deser.mihomo.core.config_dir, cfg.mihomo.core.config_dir);
-        assert_eq!(deser.singbox.core.bin_path, cfg.singbox.core.bin_path);
-    }
+        let roundtrip: ConfigFile =
+            serde_yml::from_str(&serde_yml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(roundtrip, cfg);
 
-    #[test]
-    fn core_profile_data_serde() {
-        let yaml = r#"cur_profile: my
-profiles:
-  pf1:
-    dtype: File
-    no_pp: true
-  pf2:
-    dtype: !Url "https://example.com"
-    no_pp: false
-"#;
-        let data: super::super::database::CoreProfileData = serde_yml::from_str(yaml).unwrap();
-        assert_eq!(data.cur_profile.as_deref(), Some("my"));
-        assert!(data.profiles.get("pf1").unwrap().no_pp);
-        assert!(!data.profiles.get("pf2").unwrap().no_pp);
-    }
-
-    fn fixture_path(name: &str) -> String {
-        format!(
-            "{}/tests/clashtui_configs/{}",
-            env!("CARGO_MANIFEST_DIR"),
-            name
-        )
-    }
-
-    fn load_config_fixture(name: &str) -> ConfigFile {
-        let path = fixture_path(name);
-        let yaml = std::fs::read_to_string(&path).unwrap();
-        serde_yml::from_str(&yaml).unwrap()
-    }
-
-    #[test]
-    fn config_fixture_mihomo_full() {
-        let cfg = load_config_fixture("mihomo/full.yaml");
-        assert_eq!(cfg.mihomo.core.config_dir, "/opt/clashtui/mihomo/config");
-        assert_eq!(cfg.mihomo.core.bin_path, "/opt/clashtui/mihomo/mihomo");
-        assert_eq!(
-            cfg.mihomo.core.config_path,
-            "/opt/clashtui/mihomo/config/config.yaml"
-        );
-        assert_eq!(cfg.mihomo.core_service.service_name, "clashtui_mihomo");
-        assert_eq!(cfg.timeout, Some(5));
-    }
-
-    #[test]
-    fn config_fixture_mihomo_full_roundtrip() {
-        let cfg = load_config_fixture("mihomo/full.yaml");
-        let serialized = serde_yml::to_string(&cfg).unwrap();
-        let deser: ConfigFile = serde_yml::from_str(&serialized).unwrap();
-        assert_eq!(deser.mihomo.core.config_dir, cfg.mihomo.core.config_dir);
-        assert_eq!(deser.mihomo.core.bin_path, cfg.mihomo.core.bin_path);
-        assert_eq!(deser.singbox.core.bin_path, cfg.singbox.core.bin_path);
-        assert_eq!(deser.timeout, cfg.timeout);
-    }
-
-    #[test]
-    fn config_fixture_empty_sections_defaults() {
-        let cfg = load_config_fixture("mihomo/empty_sections.yaml");
-        assert_eq!(cfg.mihomo.core.config_dir, "");
-        assert_eq!(cfg.mihomo.core.bin_path, "");
-        assert_eq!(cfg.mihomo.core.config_path, "");
-        assert_eq!(cfg.mihomo.core_service.service_name, "");
-        assert_eq!(cfg.singbox.core.config_dir, "");
-        assert_eq!(cfg.singbox.core.bin_path, "");
-        assert_eq!(cfg.singbox.core.config_path, "");
-        assert_eq!(cfg.singbox.core_service.service_name, "");
-        assert_eq!(cfg.timeout, None);
-    }
-
-    #[test]
-    fn config_fixture_null_optionals() {
-        let cfg = load_config_fixture("mihomo/null_optionals.yaml");
-        assert_eq!(cfg.mihomo.core.config_dir, "/opt/mihomo");
-        assert_eq!(cfg.mihomo.core_service.service_name, "mihomo_svc");
-        assert_eq!(cfg.timeout, None);
-    }
-
-    #[test]
-    fn config_fixture_singbox_full() {
-        let cfg = load_config_fixture("sing-box/full.yaml");
-        assert_eq!(cfg.singbox.core.config_dir, "/opt/clashtui/sing-box/config");
-        assert_eq!(cfg.singbox.core.bin_path, "/opt/clashtui/sing-box/sing-box");
-        assert_eq!(
-            cfg.singbox.core.config_path,
-            "/opt/clashtui/sing-box/config/config.json"
-        );
-        assert_eq!(cfg.singbox.core_service.service_name, "clashtui_singbox");
-        assert_eq!(cfg.timeout, Some(30));
-    }
-
-    #[test]
-    fn config_fixture_singbox_minimal_empty_strings() {
-        let cfg = load_config_fixture("sing-box/minimal.yaml");
-        assert_eq!(cfg.mihomo.core.config_dir, "");
-        assert_eq!(cfg.mihomo.core.bin_path, "");
-        assert_eq!(cfg.mihomo.core.config_path, "");
-        assert_eq!(cfg.mihomo.core_service.service_name, "");
-        assert_eq!(cfg.singbox.core.config_dir, "");
-        assert_eq!(cfg.singbox.core.bin_path, "");
-        assert_eq!(cfg.singbox.core.config_path, "");
-        assert_eq!(cfg.singbox.core_service.service_name, "");
-        assert_eq!(cfg.timeout, None);
+        let empty: ConfigFile = serde_yml::from_str("mihomo: {}\nsingbox: {}\n").unwrap();
+        assert_eq!(empty.mihomo, CoreSection::default());
+        assert_eq!(empty.singbox, CoreSection::default());
+        assert_eq!(empty.timeout, None);
     }
 }

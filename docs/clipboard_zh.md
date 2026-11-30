@@ -32,7 +32,7 @@ file:
   "id": "copy",
   "cmd": {
     "program": "/bin/sh",
-    "args": ["${config_root}/scripts/clipboard/copy.sh", "auto"],
+    "args": ["${root}/clipboard/copy.sh", "auto"],
     "interactive": false,
     "output": "terminal",
     "keep_children_on_success": true,
@@ -46,7 +46,7 @@ Windows 使用以下 `cmd`：
 ```json
 {
   "program": "powershell.exe",
-  "args": ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", "${config_root}/scripts/clipboard/copy.ps1", "auto"],
+  "args": ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", "${root}/clipboard/copy.ps1", "auto"],
   "interactive": false,
   "output": "terminal",
   "keep_children_on_success": true,

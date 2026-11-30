@@ -194,7 +194,7 @@ impl App {
         }
 
         if self.popup.check() {
-            self.popup.render(f, Default::default());
+            self.popup.render(f);
         }
         if let Some(core) = self.switched_core {
             render_core_switched(core, f);
@@ -245,26 +245,32 @@ impl App {
         SPINNER_FRAME.fetch_add(1, Ordering::Relaxed);
         while let Some(event) = self.commands.poll() {
             use commands::CommandEvent;
-            self.hub.command_done(&event);
             match &event {
                 CommandEvent::CoreSwitched {
                     src, dst, result, ..
                 } => self.core_switch_done(*src, *dst, result),
-                CommandEvent::SingboxProfileApplied { saved, result, .. } => {
+                CommandEvent::ProfileApplied {
+                    core,
+                    saved,
+                    result,
+                    ..
+                } => {
                     if *saved {
                         event::emit(event::FileEvent::ProfilesChanged);
                     }
                     match result {
-                        Ok(crate::functions::service::SingboxReloadOutcome::Saved) => (),
-                        Ok(crate::functions::service::SingboxReloadOutcome::Reloaded(
+                        Ok(crate::functions::service::CoreReloadOutcome::Saved) => (),
+                        Ok(crate::functions::service::CoreReloadOutcome::ReloadedApi) => {
+                            event::emit(event::CoreEvent::ConfigChanged);
+                        }
+                        Ok(crate::functions::service::CoreReloadOutcome::ReloadedScript(
                             action_result,
                         )) => {
-                            let core = crate::config::CoreType::Singbox;
                             self.status_due[core.index()] = std::time::Instant::now();
-                            monitor::set_service_status(core, None);
+                            monitor::set_service_status(*core, None);
                             event::emit(event::CoreEvent::ServiceCommandDone);
                             let target = commands::ScriptTarget {
-                                core,
+                                core: *core,
                                 id: "reload_core".into(),
                                 path: None,
                                 copy: false,
@@ -273,7 +279,8 @@ impl App {
                             match commands::present_action(&target, action_result) {
                                 Ok(_) => event::emit(event::CoreEvent::ConfigChanged),
                                 Err(error) => popmsg::prelude::Confirm::err(format!(
-                                    "Config saved, but singbox reload_core failed: {error:#}"
+                                    "Config saved, but {} reload_core failed: {error:#}",
+                                    core.id()
                                 )),
                             }
                         }
@@ -305,18 +312,12 @@ impl App {
                     }
                     Err(error) => popmsg::prelude::Confirm::err(commands::error_text(error)),
                 },
-                CommandEvent::Checked {
-                    target,
-                    purpose,
-                    result,
-                    ..
-                } => match result {
-                    Ok(()) if *purpose == commands::CheckPurpose::Inspect => {
+                CommandEvent::Checked { target, result, .. } => match result {
+                    Ok(()) => {
                         popmsg::prelude::Confirm::title("Check Passed".into())
                             .with_prompt(target.name.clone())
                             .build_and_send();
                     }
-                    Ok(()) => (),
                     Err(error) => popmsg::prelude::Confirm::err(commands::error_text(error)),
                 },
                 CommandEvent::Failed { error, .. } => popmsg::prelude::Confirm::err(error.clone()),
@@ -333,7 +334,7 @@ impl App {
                     }
                     monitor::set_service_status(
                         *core,
-                        result.as_ref().ok().map(|report| report.state),
+                        Some(result.as_ref().map(|report| report.state).map_err(|_| ())),
                     );
                 }
             }
@@ -343,18 +344,24 @@ impl App {
             return;
         }
         if !self.commands.is_busy() {
-            let now = std::time::Instant::now();
-            if let Some(core) = (0..2)
-                .map(|offset| crate::config::CoreType::ALL[(self.next_status + offset) % 2])
-                .find(|core| self.status_due[core.index()] <= now)
-            {
-                self.next_status = (core.index() + 1) % 2;
-                self.status_due[core.index()] = now + std::time::Duration::from_secs(5);
-                if let Err(error) = self
-                    .commands
-                    .submit(core, crate::scripts::ActionRequest::Status)
+            if let Some(profile) = ops::profile::take_pending_apply() {
+                if let Err(error) = self.commands.apply_profile(profile, false) {
+                    popmsg::prelude::Confirm::err(format!("Apply failed: {error:#}"));
+                }
+            } else {
+                let now = std::time::Instant::now();
+                if let Some(core) = (0..2)
+                    .map(|offset| crate::config::CoreType::ALL[(self.next_status + offset) % 2])
+                    .find(|core| self.status_due[core.index()] <= now)
                 {
-                    log::warn!("{error:#}");
+                    self.next_status = (core.index() + 1) % 2;
+                    self.status_due[core.index()] = now + std::time::Duration::from_secs(5);
+                    if let Err(error) = self
+                        .commands
+                        .submit(core, crate::scripts::ActionRequest::Status)
+                    {
+                        log::warn!("{error:#}");
+                    }
                 }
             }
         }
@@ -362,7 +369,7 @@ impl App {
         if self.popup.check() {
             self.input.cancel();
         }
-        self.hub.sync(&mut self.commands);
+        self.hub.sync();
     }
 
     fn core_switch_done(

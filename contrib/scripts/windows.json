@@ -1,5 +1,5 @@
 {
-  "root": "scripts/coresrvctrl",
+  "root": "scripts",
   "actions": [
     {
       "id": "start_core",
@@ -11,7 +11,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "start",
           "-ServiceName",
@@ -29,7 +29,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "stop",
           "-ServiceName",
@@ -46,7 +46,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "restart",
           "-ServiceName",
@@ -56,7 +56,9 @@
     },
     {
       "id": "reload_core",
-      "cores": ["singbox"],
+      "cores": [
+        "singbox"
+      ],
       "cmd": {
         "program": "powershell.exe",
         "args": [
@@ -64,7 +66,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "reload",
           "-ServiceName",
@@ -81,14 +83,13 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "status",
           "-ServiceName",
           "${service_name}"
         ],
         "interactive": false,
-        "output": "silent",
         "timeout_secs": 5
       }
     },
@@ -102,7 +103,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "enable-autostart",
           "-ServiceName",
@@ -120,7 +121,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "disable-autostart",
           "-ServiceName",
@@ -138,7 +139,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "install",
           "-ServiceName",
@@ -164,7 +165,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/service.ps1",
+          "${root}/coresrvctrl/windows/service.ps1",
           "-Operation",
           "uninstall",
           "-ServiceName",
@@ -182,7 +183,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/sysproxy.ps1",
+          "${root}/coresrvctrl/windows/sysproxy.ps1",
           "-Operation",
           "enable",
           "-Port",
@@ -200,7 +201,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${root}/windows/sysproxy.ps1",
+          "${root}/coresrvctrl/windows/sysproxy.ps1",
           "-Operation",
           "disable"
         ]
@@ -217,7 +218,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${config_root}/scripts/clipboard/copy.ps1",
+          "${root}/clipboard/copy.ps1",
           "auto"
         ],
         "interactive": false,
@@ -236,7 +237,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${config_root}/scripts/files/open.ps1",
+          "${root}/files/open.ps1",
           "-Path",
           "${path}"
         ],
@@ -255,7 +256,7 @@
           "-ExecutionPolicy",
           "Bypass",
           "-File",
-          "${config_root}/scripts/files/open.ps1",
+          "${root}/files/open.ps1",
           "-Path",
           "${path}"
         ],

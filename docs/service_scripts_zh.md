@@ -20,33 +20,32 @@ CONFIG_ROOT/
     open.ps1                # Windows
 ```
 
-安装器根据平台和选项选择后端（Linux：systemd/OpenRC；macOS：launchd；Windows：NSSM），只安装对应脚本并生成 `scripts.json`。Unix 的 `--is-user` 选择 `user`，否则为 `system`。Unix 重装为每个被覆盖的文件创建 `.bak.N` 备份；Windows 备份整个配置目录。随后替换所选默认脚本和配置；其他自定义文件保留。
+安装器根据平台和选项选择后端（Linux：systemd/OpenRC；macOS：launchd；Windows：NSSM），只安装对应脚本并生成 `scripts.json`。Unix 的 `--is-user` 选择 `user`，否则为 `system`。重装会为被替换的配置文件创建备份（Unix 为 `.bak.N`，Windows 为 `_N`），再写入默认脚本和配置；其他自定义文件保留。
 
-每个 Unix 后端只有一个 `default.json`。安装器将独立的 `"${scope}"` 参数替换为 `"system"` 或 `"user"`，保留其余变量。`${scope}`、`${is_user}` 均不是运行期变量。Windows 直接使用 `windows/system.json`。不设模板索引，不做运行期迁移。`config.yaml` 只提供服务名和 core 路径，不再保存后端或 scope。
+Unix 共用一个 `contrib/scripts/unix.json` 模板。安装器将 `${backend}` 替换为 `systemd`、`openrc` 或 `launchd`，并将独立的 `"${scope}"` 参数替换为 `"system"` 或 `"user"`，保留其余运行期变量。`${backend}`、`${scope}`、`${is_user}` 均不是运行期变量。Windows 直接使用 `contrib/scripts/windows.json`。不设模板索引，不做运行期迁移。`config.yaml` 只提供服务名和 core 路径，不再保存后端或 scope。
 
-手动安装时，将 `contrib/scripts/coresrvctrl/` 中所选后端的脚本复制到上图对应目录，再将其 JSON 模板复制为 `CONFIG_ROOT/scripts.json`；Unix 需把 `"${scope}"` 改为所需字面值。应用只读取文件；配置缺失或无效时禁用服务动作并显示路径，其他 tab 仍可用。
+手动安装时，将 `contrib/scripts/coresrvctrl/` 中所选后端的脚本复制到上图对应目录，再将 `contrib/scripts/unix.json`（替换 `${backend}` 和 `"${scope}"` 为所需字面值）或 `contrib/scripts/windows.json` 复制为 `CONFIG_ROOT/scripts.json`。应用只读取文件；配置缺失或无效时禁用服务动作并显示路径，其他 tab 仍可用。
 
 ## 配置
 
 ```json
 {
-  "root": "scripts/coresrvctrl",
+  "root": "scripts",
   "actions": [
     {
       "id": "start_core",
       "label": "启动核心",
       "cmd": {
         "program": "/bin/sh",
-        "args": ["${root}/systemd/service.sh", "start", "system", "${service_name}"]
+        "args": ["${root}/coresrvctrl/systemd/service.sh", "start", "system", "${service_name}"]
       }
     },
     {
       "id": "status_core",
       "cmd": {
         "program": "/bin/sh",
-        "args": ["${root}/systemd/service.sh", "status", "system", "${service_name}"],
+        "args": ["${root}/coresrvctrl/systemd/service.sh", "status", "system", "${service_name}"],
         "interactive": false,
-        "output": "silent",
         "timeout_secs": 5
       }
     }
@@ -100,7 +99,7 @@ Unix 默认动作：
   "id": "edit_file",
   "cmd": {
     "program": "/bin/sh",
-    "args": ["${config_root}/scripts/files/open.sh", "${path}"],
+    "args": ["${root}/files/open.sh", "${path}"],
     "interactive": false,
     "output": "silent",
     "keep_children_on_success": true
@@ -108,7 +107,7 @@ Unix 默认动作：
 }
 ```
 
-再添加一项 `id: "open_dir"`，命令相同。Windows 默认通过 PowerShell 执行 `scripts/files/open.ps1`，完整命令见 [Windows 模板](../contrib/scripts/coresrvctrl/windows/system.json)。脚本使用 [`Invoke-Item -LiteralPath`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/invoke-item?view=powershell-5.1) 打开关联程序。Unix 在 macOS 调用 `open`，其他桌面调用 `xdg-open`。Linux 没有桌面会话时报告错误，不自动回退到终端工具；需要诊断输出时将 `output` 改为 `popup`。
+再添加一项 `id: "open_dir"`，命令相同。Windows 默认通过 PowerShell 执行 `scripts/files/open.ps1`，完整命令见 [Windows 模板](../contrib/scripts/windows.json)。脚本使用 [`Invoke-Item -LiteralPath`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/invoke-item?view=powershell-5.1) 打开关联程序。Unix 在 macOS 调用 `open`，其他桌面调用 `xdg-open`。Linux 没有桌面会话时报告错误，不自动回退到终端工具；需要诊断输出时将 `output` 改为 `popup`。
 
 在当前终端运行编辑器，可将 cmd 改为：
 

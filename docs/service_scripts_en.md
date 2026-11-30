@@ -20,33 +20,32 @@ CONFIG_ROOT/
     open.ps1                # Windows
 ```
 
-The installer selects the backend (Linux: systemd/OpenRC, macOS: launchd, Windows: NSSM), installs only its scripts, and writes `scripts.json`. Unix `--is-user` selects `user`; otherwise the scope is `system`. On Unix, reinstallation backs up each replaced file as `.bak.N`; Windows backs up the configuration directory with a numbered suffix. The installer then replaces the selected default scripts and configuration. Other custom files remain in place.
+The installer selects the backend (Linux: systemd/OpenRC, macOS: launchd, Windows: NSSM), installs only its scripts, and writes `scripts.json`. Unix `--is-user` selects `user`; otherwise the scope is `system`. Reinstallation backs up replaced configuration files (`.bak.N` on Unix, `_N` on Windows) before writing defaults. Other custom files remain in place.
 
-Each Unix backend has one `default.json`. The installer replaces standalone `"${scope}"` arguments with `"system"` or `"user"`; other variables stay intact. Neither `${scope}` nor `${is_user}` is a runtime variable. Windows uses `windows/system.json` directly. There is no template index or runtime migration. `config.yaml` supplies service names and core paths; it contains no backend or scope selector.
+Unix shares one `contrib/scripts/unix.json` template. The installer replaces `${backend}` with `systemd`, `openrc`, or `launchd`, and standalone `"${scope}"` arguments with `"system"` or `"user"`; runtime variables stay intact. Neither `${backend}`, `${scope}`, nor `${is_user}` is a runtime variable. Windows uses `contrib/scripts/windows.json` directly. There is no template index or runtime migration. `config.yaml` supplies service names and core paths; it contains no backend or scope selector.
 
-For manual installation, also copy the platform's `contrib/scripts/clipboard/copy.sh` or `copy.ps1` to `CONFIG_ROOT/scripts/clipboard/`, and `contrib/scripts/files/open.sh` or `open.ps1` to `CONFIG_ROOT/scripts/files/`. Copy the chosen service backend's script(s) from `contrib/scripts/coresrvctrl/` into the matching directory above. Copy its JSON template to `CONFIG_ROOT/scripts.json`, replacing `"${scope}"` with the desired literal on Unix. The application only reads these files; missing or invalid configuration disables service actions and reports the path. Other tabs remain available.
+For manual installation, also copy the platform's `contrib/scripts/clipboard/copy.sh` or `copy.ps1` to `CONFIG_ROOT/scripts/clipboard/`, and `contrib/scripts/files/open.sh` or `open.ps1` to `CONFIG_ROOT/scripts/files/`. Copy the chosen service backend's script(s) from `contrib/scripts/coresrvctrl/` into the matching directory above. Copy `contrib/scripts/unix.json` (replacing `${backend}` and `"${scope}"` with the desired literals) or `contrib/scripts/windows.json` to `CONFIG_ROOT/scripts.json`. The application only reads these files; missing or invalid configuration disables service actions and reports the path. Other tabs remain available.
 
 ## Configuration
 
 ```json
 {
-  "root": "scripts/coresrvctrl",
+  "root": "scripts",
   "actions": [
     {
       "id": "start_core",
       "label": "Start core",
       "cmd": {
         "program": "/bin/sh",
-        "args": ["${root}/systemd/service.sh", "start", "system", "${service_name}"]
+        "args": ["${root}/coresrvctrl/systemd/service.sh", "start", "system", "${service_name}"]
       }
     },
     {
       "id": "status_core",
       "cmd": {
         "program": "/bin/sh",
-        "args": ["${root}/systemd/service.sh", "status", "system", "${service_name}"],
+        "args": ["${root}/coresrvctrl/systemd/service.sh", "status", "system", "${service_name}"],
         "interactive": false,
-        "output": "silent",
         "timeout_secs": 5
       }
     }
@@ -100,7 +99,7 @@ The Unix default entries are:
   "id": "edit_file",
   "cmd": {
     "program": "/bin/sh",
-    "args": ["${config_root}/scripts/files/open.sh", "${path}"],
+    "args": ["${root}/files/open.sh", "${path}"],
     "interactive": false,
     "output": "silent",
     "keep_children_on_success": true
@@ -108,7 +107,7 @@ The Unix default entries are:
 }
 ```
 
-Add a second entry with `id: "open_dir"` and the same command. Windows defaults invoke `scripts/files/open.ps1` through PowerShell; see the [Windows template](../contrib/scripts/coresrvctrl/windows/system.json). The script uses [`Invoke-Item -LiteralPath`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/invoke-item?view=powershell-5.1) to open the associated application. Unix uses `open` on macOS and `xdg-open` on other desktops. Without a Linux desktop session, it fails with a message rather than choosing a terminal tool. For diagnostics, change `output` to `popup`.
+Add a second entry with `id: "open_dir"` and the same command. Windows defaults invoke `scripts/files/open.ps1` through PowerShell; see the [Windows template](../contrib/scripts/windows.json). The script uses [`Invoke-Item -LiteralPath`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/invoke-item?view=powershell-5.1) to open the associated application. Unix uses `open` on macOS and `xdg-open` on other desktops. Without a Linux desktop session, it fails with a message rather than choosing a terminal tool. For diagnostics, change `output` to `popup`.
 
 For an editor in the current terminal, replace the command with:
 

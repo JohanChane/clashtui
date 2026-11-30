@@ -11,6 +11,7 @@ mod dev {
 
     pub(in crate::tui) use crate::tui::event::{CoreEvent, CoreStatus, Event, FileEvent, emit};
     pub(in crate::tui) use crate::tui::page::{Cx, FutureSetExt, Page, do_nothing, wrapper};
+    pub(in crate::tui) use crate::tui::utils::human_bytes;
     pub(in crate::tui) use crate::tui::{monitor, ops};
 }
 
@@ -66,9 +67,8 @@ macro_rules! newtype_tab {
             fn deliver(&mut self, event: &crate::tui::event::Event) {
                 self.0.deliver(event);
             }
-            fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) { self.0.command_done(event); }
-            fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands) {
-                self.0.sync(now, commands);
+            fn sync(&mut self, now: std::time::Instant) {
+                self.0.sync(now);
             }
         }
     };
@@ -88,9 +88,8 @@ macro_rules! newtype_tab {
             fn deliver(&mut self, event: &crate::tui::event::Event) {
                 self.0.deliver(event);
             }
-            fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) { self.0.command_done(event); }
-            fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands) {
-                self.0.sync(now, commands);
+            fn sync(&mut self, now: std::time::Instant) {
+                self.0.sync(now);
             }
         }
     };
@@ -106,8 +105,7 @@ pub(in crate::tui) trait TuiTab {
     );
     fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect);
     fn deliver(&mut self, event: &crate::tui::event::Event);
-    fn command_done(&mut self, event: &crate::tui::commands::CommandEvent);
-    fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands);
+    fn sync(&mut self, now: std::time::Instant);
 }
 
 pub(super) mod connections;
@@ -160,12 +158,9 @@ macro_rules! enum_dispatch {
                 $(Self::$item(inner) => inner.deliver(event),)+
             }
         }
-        fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) {
-            match self { $(Self::$item(inner) => inner.command_done(event),)+ }
-        }
-        fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands) {
+        fn sync(&mut self, now: std::time::Instant) {
             match self {
-                $(Self::$item(inner) => inner.sync(now, commands),)+
+                $(Self::$item(inner) => inner.sync(now),)+
             }
         }
     }

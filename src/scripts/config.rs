@@ -15,6 +15,7 @@ pub struct ScriptConfig {
     pub(super) root: PathBuf,
     pub(super) actions: Vec<ActionDefinition>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionDefinition {
@@ -86,8 +87,6 @@ fn reject_symlinks(path: &Path) -> Result<()> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());
-        // A Windows prefix such as \\?\C: is not a complete filesystem path.
-        // Inspect it after the root or next component has been appended.
         if matches!(component, Component::Prefix(_)) {
             continue;
         }
@@ -182,6 +181,16 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
             action.cmd.timeout_secs != Some(0),
             "{field}.cmd.timeout_secs: must be positive; omit for no timeout"
         );
+        if action.id == "status_core" {
+            ensure!(
+                !action.cmd.interactive,
+                "{field}.cmd.interactive: status_core must set interactive: false"
+            );
+            ensure!(
+                !action.cmd.keep_children_on_success,
+                "{field}.cmd.keep_children_on_success: status_core must not retain children"
+            );
+        }
         validate_template(&action.cmd.program).with_context(|| format!("{field}.cmd.program"))?;
         for (i, arg) in action.cmd.args.iter().enumerate() {
             validate_template(arg).with_context(|| format!("{field}.cmd.args[{i}]"))?;
@@ -207,12 +216,14 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     fn manifest(actions: serde_json::Value) -> Result<ScriptConfig> {
         parse(
             &std::env::temp_dir(),
             &serde_json::json!({"root":"scripts", "actions": actions}).to_string(),
         )
     }
+
     #[test]
     fn scopes_reject_overlap_and_preserve_menu_order() {
         let action = |label: &str, cores: serde_json::Value| serde_json::json!({"id":"start_core","label":label,"cores":cores,"cmd":{"program":"tool","args":[]}});
@@ -240,6 +251,7 @@ mod tests {
         assert!(config.config_root.is_absolute());
         assert_eq!(config.root, std::env::temp_dir().join("scripts"));
     }
+
     #[test]
     fn malformed_fields_and_templates_fail_before_execution() {
         let valid = serde_json::json!({"id":"test","cmd":{"program":"tool","args":[]}});
@@ -268,7 +280,16 @@ mod tests {
         ] {
             assert!(manifest(serde_json::json!([{"id":"test","cmd":cmd}])).is_err());
         }
+        for invalid_status in [
+            serde_json::json!({"program":"tool","args":[]}),
+            serde_json::json!({"program":"tool","args":[],"interactive":false,"keep_children_on_success":true}),
+        ] {
+            assert!(
+                manifest(serde_json::json!([{"id":"status_core","cmd":invalid_status}])).is_err()
+            );
+        }
     }
+
     #[test]
     fn loaded_definition_does_not_change_when_file_changes() {
         let dir = std::env::temp_dir().join(format!("clashtui-config-{}", fastrand::u64(..)));
@@ -286,27 +307,39 @@ mod tests {
         assert!(load(&dir).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
+
     #[test]
-    fn shipped_templates_define_hidden_singbox_reload_core() {
+    fn shipped_templates_parse_and_define_hidden_singbox_reload_core() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for rel in [
-            "contrib/scripts/coresrvctrl/systemd/default.json",
-            "contrib/scripts/coresrvctrl/openrc/default.json",
-            "contrib/scripts/coresrvctrl/launchd/default.json",
-            "contrib/scripts/coresrvctrl/windows/system.json",
-        ] {
-            let text = std::fs::read_to_string(manifest_dir.join(rel))
-                .unwrap()
-                .replace("\"${scope}\"", "\"system\"");
-            let config = parse(&std::env::temp_dir(), &text).unwrap();
+        let unix_raw =
+            std::fs::read_to_string(manifest_dir.join("contrib/scripts/unix.json")).unwrap();
+        let win_raw =
+            std::fs::read_to_string(manifest_dir.join("contrib/scripts/windows.json")).unwrap();
+
+        let mut candidates = vec![("windows.json".to_owned(), win_raw)];
+        for backend in ["systemd", "openrc", "launchd"] {
+            for scope in ["system", "user"] {
+                let rendered = unix_raw
+                    .replace("${backend}", backend)
+                    .replace("\"${scope}\"", &format!("\"{scope}\""));
+                candidates.push((format!("unix.json ({backend}/{scope})"), rendered));
+            }
+        }
+
+        for (label, text) in candidates {
+            let config = parse(&std::env::temp_dir(), &text)
+                .unwrap_or_else(|e| panic!("{label} failed to parse: {e:#}"));
             let reload = config
                 .actions
                 .iter()
                 .find(|action| action.id == "reload_core")
-                .unwrap_or_else(|| panic!("{rel} missing reload_core"));
-            assert!(reload.applies_to(CoreType::Singbox), "{rel}");
-            assert!(!reload.applies_to(CoreType::Mihomo), "{rel}");
-            assert!(reload.label.is_none(), "{rel} reload_core should be hidden");
+                .unwrap_or_else(|| panic!("{label} missing reload_core"));
+            assert!(reload.applies_to(CoreType::Singbox), "{label}");
+            assert!(!reload.applies_to(CoreType::Mihomo), "{label}");
+            assert!(
+                reload.label.is_none(),
+                "{label} reload_core should be hidden"
+            );
         }
     }
 }

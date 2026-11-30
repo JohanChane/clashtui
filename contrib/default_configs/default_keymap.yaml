@@ -21,8 +21,8 @@ app:
   - {on: "<S-Tab>", action: TabPrev}
   - {on: "q", action: Quit}
   - {on: "?", action: Help}
-  - {on: ["<C-g>", "c"], action: OpenCoreDataDir}
-  - {on: ["<C-g>", "m"], action: OpenCoreInstallDir}
+  - {on: ["<C-g>", "c"], action: OpenClashtuiCoreDir}
+  - {on: ["<C-g>", "m"], action: OpenCoreDir}
   - {on: ["<C-g>", "f"], action: RestartCoreService}
   - {on: ["<C-g>", "t"], action: CloseAllConnections}
 

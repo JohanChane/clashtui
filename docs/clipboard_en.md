@@ -32,7 +32,7 @@ Add this object to the existing `actions` array; keep the other actions and `roo
   "id": "copy",
   "cmd": {
     "program": "/bin/sh",
-    "args": ["${config_root}/scripts/clipboard/copy.sh", "auto"],
+    "args": ["${root}/clipboard/copy.sh", "auto"],
     "interactive": false,
     "output": "terminal",
     "keep_children_on_success": true,
@@ -46,7 +46,7 @@ Windows uses this `cmd` instead:
 ```json
 {
   "program": "powershell.exe",
-  "args": ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", "${config_root}/scripts/clipboard/copy.ps1", "auto"],
+  "args": ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", "${root}/clipboard/copy.ps1", "auto"],
   "interactive": false,
   "output": "terminal",
   "keep_children_on_success": true,

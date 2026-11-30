@@ -3,7 +3,23 @@ mod profile;
 
 use super::PROFILE_JSONS_PATH;
 use super::PROFILE_YAMLS_PATH;
-use crate::config::database::{Profile, ProfileType};
+use crate::config::{
+    CoreType,
+    database::{Profile, ProfileType},
+};
+use crate::functions::file::net_resource::NetResourceUpdate;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(crate) fn profile_core(profile: &Profile) -> CoreType {
+    if matches!(profile.dtype, ProfileType::Singbox)
+        || crate::config::CONFIG.core_type() == CoreType::Singbox
+    {
+        CoreType::Singbox
+    } else {
+        CoreType::Mihomo
+    }
+}
 
 pub mod db {
     use super::*;
@@ -22,7 +38,7 @@ pub mod db {
             if let Err(e) = std::fs::remove_file(&path)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                log::warn!("Failed to Remove profile file {}: {e}", path.display());
+                log::warn!("Failed to remove profile file {}: {e}", path.display());
             }
         }
         let mut pm = pm!();
@@ -69,16 +85,14 @@ pub mod db {
 }
 
 pub fn import_profile_from_file(source_path: &str, profile_name: &str) -> anyhow::Result<Profile> {
-    let source = std::path::Path::new(source_path);
+    let source = Path::new(source_path);
     anyhow::ensure!(source.exists(), "Source file not found: {source_path}");
     anyhow::ensure!(source.is_file(), "Source path is not a file: {source_path}");
 
-    let is_json = source
+    if source
         .extension()
-        .map(|e| e.eq_ignore_ascii_case("json"))
-        .unwrap_or(false);
-
-    if is_json {
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    {
         return import_singbox_profile(source, profile_name);
     }
 
@@ -97,7 +111,7 @@ pub fn import_profile_from_file(source_path: &str, profile_name: &str) -> anyhow
 
     let dest = PROFILE_YAMLS_PATH.join(format!("{profile_name}.yaml"));
     if dest.exists() {
-        anyhow::bail!("Profile '{profile_name}' already exists in profile_yamls/");
+        anyhow::bail!("Profile '{profile_name}' already exists in profiles/");
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
@@ -110,7 +124,7 @@ pub fn import_profile_from_file(source_path: &str, profile_name: &str) -> anyhow
     Ok(pm.get(profile_name).unwrap())
 }
 
-fn import_singbox_profile(source: &std::path::Path, profile_name: &str) -> anyhow::Result<Profile> {
+fn import_singbox_profile(source: &Path, profile_name: &str) -> anyhow::Result<Profile> {
     let file = std::fs::File::open(source)?;
     let content: serde_json::Value = serde_json::from_reader(file)
         .map_err(|e| anyhow::anyhow!("Invalid JSON in source file: {e}"))?;
@@ -120,14 +134,10 @@ fn import_singbox_profile(source: &std::path::Path, profile_name: &str) -> anyho
         "Not a valid sing-box JSON profile (missing 'outbounds' array)"
     );
 
-    if let Some(parent) = PROFILE_JSONS_PATH.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     std::fs::create_dir_all(&*PROFILE_JSONS_PATH)?;
-
     let dest = PROFILE_JSONS_PATH.join(format!("{profile_name}.json"));
     if dest.exists() {
-        anyhow::bail!("Profile '{profile_name}' already exists in profile_jsons/");
+        anyhow::bail!("Profile '{profile_name}' already exists in profiles/");
     }
     std::fs::copy(source, &dest)?;
 
@@ -139,76 +149,64 @@ fn import_singbox_profile(source: &std::path::Path, profile_name: &str) -> anyho
 
 pub struct UpdateResult {
     pub name: String,
-    pub net_updates: Vec<crate::functions::file::net_resource::NetResourceUpdate>,
+    pub net_updates: Vec<NetResourceUpdate>,
     pub selection: Option<anyhow::Result<SelectionOutcome>>,
 }
 
-pub async fn update_profile(profile: Profile, with_proxy: bool) -> anyhow::Result<UpdateResult> {
-    update_profile_with_check(profile, with_proxy, || true).await
-}
-
-/// Updating the selected profile saves it locally; only the reload needs API permission.
-pub async fn update_profile_with_check(
-    profile: Profile,
+/// Update local profile & provider files on disk without touching runtime config or reloading.
+pub async fn update_profile_files(
+    profile: &Profile,
     with_proxy: bool,
-    allowed: impl Fn() -> bool + Send,
-) -> anyhow::Result<UpdateResult> {
-    use super::template::fetch_net_resource_statuses;
-
-    let mut result = if matches!(profile.dtype, ProfileType::Template { .. }) {
-        update_template_profile(profile.clone(), with_proxy).await
-    } else if matches!(profile.dtype, ProfileType::Singbox)
-        || crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox
-    {
-        update_singbox_profile(profile.clone(), with_proxy).await
-    } else {
-        let path = PROFILE_YAMLS_PATH.join(format!("{}.yaml", profile.name));
-
-        if let ProfileType::Url(ref url) = profile.dtype {
-            let mut response = crate::functions::restful::download::profile(url, with_proxy)?;
-            let content: serde_yml::Mapping = serde_yml::from_reader(&mut response)
-                .map_err(|e| anyhow::anyhow!("Failed to parse downloaded profile YAML: {e}"))?;
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            serde_yml::to_writer(std::fs::File::create(&path)?, &content)?;
-        }
-
-        anyhow::ensure!(
-            path.exists(),
-            "Profile file not found: {}. Download it first.",
-            path.display()
-        );
-
-        let content: serde_yml::Mapping = {
-            let file = std::fs::File::open(&path)?;
-            serde_yml::from_reader(file)
-                .map_err(|e| anyhow::anyhow!("Failed to read profile YAML: {e}"))?
-        };
-
-        let net_updates = fetch_net_resource_statuses(&content, with_proxy).await;
-        serde_yml::to_writer(std::fs::File::create(&path)?, &content)?;
-        Ok(UpdateResult {
-            name: profile.name.clone(),
-            net_updates,
-            selection: None,
-        })
-    };
-
-    if let Ok(updated) = &mut result {
-        let cur = db::get_current();
-        if cur.name == profile.name {
-            updated.selection = Some(select_with_check(profile, allowed).await);
-        }
+) -> anyhow::Result<Vec<NetResourceUpdate>> {
+    if matches!(profile.dtype, ProfileType::Template { .. }) {
+        return update_template_profile(profile, with_proxy).await;
+    }
+    if profile_core(profile) == CoreType::Singbox {
+        return update_singbox_profile(profile, with_proxy).await;
     }
 
-    result
+    let path = PROFILE_YAMLS_PATH.join(format!("{}.yaml", profile.name));
+    if let ProfileType::Url(ref url) = profile.dtype {
+        let mut response = crate::functions::restful::download::profile(url, with_proxy)?;
+        let content: serde_yml::Mapping = serde_yml::from_reader(&mut response)
+            .map_err(|e| anyhow::anyhow!("Failed to parse downloaded profile YAML: {e}"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        serde_yml::to_writer(std::fs::File::create(&path)?, &content)?;
+    }
+
+    anyhow::ensure!(
+        path.exists(),
+        "Profile file not found: {}. Download it first.",
+        path.display()
+    );
+
+    let content: serde_yml::Mapping = serde_yml::from_reader(std::fs::File::open(&path)?)
+        .map_err(|e| anyhow::anyhow!("Failed to read profile YAML: {e}"))?;
+    Ok(super::template::fetch_net_resource_statuses(&content, with_proxy).await)
+}
+
+/// Update a profile (CLI path): refreshes local files and re-applies if it is currently active.
+pub async fn update_profile(profile: Profile, with_proxy: bool) -> anyhow::Result<UpdateResult> {
+    let net_updates = update_profile_files(&profile, with_proxy).await?;
+    let name = profile.name.clone();
+    let selection = if db::get_current().name == name {
+        Some(select_profile(profile).await)
+    } else {
+        None
+    };
+    Ok(UpdateResult {
+        name,
+        net_updates,
+        selection,
+    })
 }
 
 async fn update_singbox_profile(
-    profile: Profile,
+    profile: &Profile,
     with_proxy: bool,
-) -> anyhow::Result<UpdateResult> {
+) -> anyhow::Result<Vec<NetResourceUpdate>> {
     let path = PROFILE_JSONS_PATH.join(format!("{}.json", profile.name));
 
     if let ProfileType::Url(ref url) = profile.dtype {
@@ -218,8 +216,7 @@ async fn update_singbox_profile(
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let file = std::fs::File::create(&path)?;
-        serde_json::to_writer_pretty(file, &content)?;
+        serde_json::to_writer_pretty(std::fs::File::create(&path)?, &content)?;
     }
 
     anyhow::ensure!(
@@ -228,50 +225,37 @@ async fn update_singbox_profile(
         path.display()
     );
 
-    let content: serde_json::Value = {
-        let file = std::fs::File::open(&path)?;
-        serde_json::from_reader(file)
-            .map_err(|e| anyhow::anyhow!("Failed to read profile JSON: {e}"))?
-    };
-
+    let content: serde_json::Value = serde_json::from_reader(std::fs::File::open(&path)?)
+        .map_err(|e| anyhow::anyhow!("Failed to read profile JSON: {e}"))?;
     let net_resources =
         crate::functions::file::net_resource::extract_singbox_net_resources(&content);
-    let base_dir = std::path::Path::new(&crate::config::CONFIG.cfg_file.singbox.core.config_dir);
-    let net_updates = crate::functions::file::template::fetch_net_resource_statuses_from_resources(
-        &net_resources,
-        base_dir,
-        with_proxy,
+    let base_dir = Path::new(&crate::config::CONFIG.cfg_file.singbox.core.config_dir);
+    Ok(
+        crate::functions::file::template::fetch_net_resource_statuses_from_resources(
+            &net_resources,
+            base_dir,
+            with_proxy,
+        )
+        .await,
     )
-    .await;
-
-    Ok(UpdateResult {
-        name: profile.name,
-        net_updates,
-        selection: None,
-    })
 }
 
 async fn update_template_profile(
-    profile: Profile,
+    profile: &Profile,
     with_proxy: bool,
-) -> anyhow::Result<UpdateResult> {
-    use crate::functions::file::net_resource::{
-        ExtractNetResources, NetResourceUpdate, ResourceSection,
-    };
+) -> anyhow::Result<Vec<NetResourceUpdate>> {
+    use crate::functions::file::net_resource::{ExtractNetResources, ResourceSection};
 
-    let template = match &profile.dtype {
-        ProfileType::Template { template } => template.clone(),
-        _ => anyhow::bail!("update_template_profile called on non-Template profile"),
-    };
+    anyhow::ensure!(
+        matches!(profile.dtype, ProfileType::Template { .. }),
+        "update_template_profile called on non-Template profile"
+    );
 
-    // Read proxy-provider URLs from the generated profile file
     let groups = super::template::read_profile_ppg(&profile.name).unwrap_or_default();
-
-    let is_singbox = crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
+    let is_singbox = crate::config::CONFIG.core_type() == CoreType::Singbox;
     let mut statuses: Vec<NetResourceUpdate> = Vec::new();
 
     if is_singbox {
-        // For sing-box, download proxy-provider subscription content to proxy-providers dir
         let mut download_handles = Vec::new();
         for providers in groups.values() {
             for (name, url) in providers {
@@ -321,25 +305,13 @@ async fn update_template_profile(
             });
         }
     } else {
-        let cfg_dir =
-            std::path::PathBuf::from(&crate::config::CONFIG.cfg_file.mihomo.core.config_dir);
-        let _tpl_name = std::path::Path::new(&template)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&template);
+        let cfg_dir = PathBuf::from(&crate::config::CONFIG.cfg_file.mihomo.core.config_dir);
+        let mut download_urls: Vec<(String, String)> = groups
+            .values()
+            .flat_map(|providers| providers.iter().map(|(n, u)| (n.clone(), u.clone())))
+            .collect();
 
-        // Collect URLs from both proxy-provider groups and standalone providers.
-        // Standalone proxy-providers (with own `url`, no `tpl_param`) are not in
-        // clashtui.proxy_provider_groups but need to be pre-downloaded as well.
-        let mut download_urls: Vec<(String, String)> = Vec::new();
-        for providers in groups.values() {
-            for (name, url) in providers {
-                download_urls.push((name.clone(), url.clone()));
-            }
-        }
-
-        // Also extract standalone proxy-provider URLs from the generated profile
-        let profile_path = super::PROFILE_YAMLS_PATH.join(format!("{}.yaml", profile.name));
+        let profile_path = PROFILE_YAMLS_PATH.join(format!("{}.yaml", profile.name));
         if let Ok(content) = std::fs::read_to_string(&profile_path)
             && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
         {
@@ -356,8 +328,6 @@ async fn update_template_profile(
 
         let mut download_handles = Vec::new();
         for (name, url) in download_urls {
-            let url = url.clone();
-            let name = name.clone();
             let hash = format!("{:x}", md5::compute(url.as_bytes()));
             let path = cfg_dir.join(format!("proxies/{hash}"));
             download_handles.push(tokio::task::spawn_blocking(move || {
@@ -437,15 +407,7 @@ async fn update_template_profile(
         }
     }
 
-    Ok(UpdateResult {
-        name: profile.name,
-        net_updates: statuses,
-        selection: None,
-    })
-}
-
-pub async fn select(profile: Profile) -> anyhow::Result<()> {
-    select_with_check(profile, || true).await.map(|_| ())
+    Ok(statuses)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -454,47 +416,41 @@ pub enum SelectionOutcome {
     Saved,
 }
 
-/// Local configuration can be repaired offline. Recheck permission only before reload.
-pub async fn select_with_check(
-    profile: Profile,
-    allowed: impl Fn() -> bool + Send,
-) -> anyhow::Result<SelectionOutcome> {
-    let is_singbox = matches!(profile.dtype, ProfileType::Singbox)
-        || crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
-    let out_path = save_selection(profile).await?;
-    if !allowed() {
-        return Ok(SelectionOutcome::Saved);
-    }
-    if is_singbox {
-        let reloaded = crate::functions::service::reload_singbox_cli()?;
-        return Ok(if reloaded {
-            SelectionOutcome::Reloaded
-        } else {
-            SelectionOutcome::Saved
-        });
-    }
-    crate::functions::restful::config::reload(out_path.display().to_string())
-        .map_err(|e| anyhow::anyhow!("Config saved but reload failed: {e}"))?;
-    Ok(SelectionOutcome::Reloaded)
+/// Select a profile (CLI path): validates merged config if core binary is configured, writes
+/// atomically to `config_path`, updates `clashtui.db`, and reloads only if the service is running.
+pub async fn select_profile(profile: Profile) -> anyhow::Result<SelectionOutcome> {
+    let (core, out_path) = save_profile_selection(profile, false, &AtomicBool::new(false)).await?;
+    let reloaded = crate::functions::service::reload_core_cli(core, &out_path)?;
+    Ok(if reloaded {
+        SelectionOutcome::Reloaded
+    } else {
+        SelectionOutcome::Saved
+    })
 }
 
-async fn save_selection(profile: Profile) -> anyhow::Result<std::path::PathBuf> {
-    use super::template::{
-        check_template_ppg_availability, fetch_net_resource_statuses, update_profile_without_pp,
-    };
-
-    if matches!(profile.dtype, ProfileType::Singbox)
-        || crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox
-    {
-        return save_singbox_selection(profile);
+pub(crate) fn render_mihomo_config(profile_path: &Path) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        profile_path.exists(),
+        "Profile file not found: {}. Download it first.",
+        profile_path.display()
+    );
+    let mut content: serde_yml::Mapping =
+        serde_yml::from_reader(std::fs::File::open(profile_path)?).map_err(|e| {
+            anyhow::anyhow!("Failed to parse profile {}: {e}", profile_path.display())
+        })?;
+    if let Ok(basic) = crate::config::load_basic() {
+        for (key, value) in basic {
+            content.insert(key, value);
+        }
     }
+    content.remove("clashtui");
+    serde_yml::to_string(&content)
+        .map_err(|e| anyhow::anyhow!("Failed to serialize merged config: {e}"))
+}
 
-    // For Template profiles, verify proxy-provider files exist before selection
-    if matches!(profile.dtype, ProfileType::Template { .. }) {
-        check_template_ppg_availability(&profile)?;
-    }
+async fn prepare_mihomo_config(profile: &Profile) -> anyhow::Result<String> {
+    use super::template::{fetch_net_resource_statuses, update_profile_without_pp};
 
-    let cfg = &crate::config::CONFIG.cfg_file.mihomo.core;
     let mut lprofile = profile.clone().load_local_profile()?;
     anyhow::ensure!(
         lprofile.content.is_some(),
@@ -510,37 +466,18 @@ async fn save_selection(profile: Profile) -> anyhow::Result<std::path::PathBuf> 
         fetch_net_resource_statuses(content, false).await;
     }
 
-    rewrite_provider_paths(lprofile.content.as_mut());
-
     lprofile.merge(&crate::config::load_basic()?)?;
-    // Strip clashtui metadata before writing to core config
     if let Some(ref mut content) = lprofile.content {
         content.remove("clashtui");
     }
-    let out_path = std::path::absolute(std::path::PathBuf::from(&cfg.config_path))
-        .map_err(|e| anyhow::anyhow!("Failed to resolve config path: {e}"))?;
-    lprofile.path = out_path.clone();
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    lprofile.sync_to_disk()?;
-    db::set_current(profile)?;
-    Ok(out_path)
-}
-
-fn rewrite_provider_paths(_content: Option<&mut serde_yml::Mapping>) {
-    // Paths are kept as-is (relative to mihomo's -d working directory).
-    // Mihomo resolves relative proxy-provider/rule-provider paths against
-    // its config directory, avoiding hard-coded absolute paths that break
-    // when config_dir changes (e.g. switching between user/system mode).
+    serde_yml::to_string(lprofile.content.as_ref().unwrap())
+        .map_err(|e| anyhow::anyhow!("Failed to serialize merged config: {e}"))
 }
 
 fn deep_merge(base: &mut serde_json::Value, overlay: &serde_json::Value) {
-    let serde_json::Value::Object(base_map) = base else {
-        *base = overlay.clone();
-        return;
-    };
-    let serde_json::Value::Object(overlay_map) = overlay else {
+    let (serde_json::Value::Object(base_map), serde_json::Value::Object(overlay_map)) =
+        (&mut *base, overlay)
+    else {
         *base = overlay.clone();
         return;
     };
@@ -554,13 +491,7 @@ fn deep_merge(base: &mut serde_json::Value, overlay: &serde_json::Value) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SingboxCheckMode {
-    IfConfigured,
-    Required,
-}
-
-pub(crate) fn render_singbox_config(profile_path: &std::path::Path) -> anyhow::Result<String> {
+pub(crate) fn render_singbox_config(profile_path: &Path) -> anyhow::Result<String> {
     anyhow::ensure!(
         profile_path.exists(),
         "Profile file not found: {}. Download it first.",
@@ -573,7 +504,6 @@ pub(crate) fn render_singbox_config(profile_path: &std::path::Path) -> anyhow::R
     let mut config: serde_json::Value = serde_json::from_str(&profile_content)
         .map_err(|e| anyhow::anyhow!("Failed to parse profile {}: {e}", profile_path.display()))?;
 
-    // Strip clashtui metadata before merging into core config
     if let Some(obj) = config.as_object_mut() {
         obj.remove("clashtui");
     }
@@ -595,127 +525,55 @@ pub(crate) fn render_singbox_config(profile_path: &std::path::Path) -> anyhow::R
         .map_err(|e| anyhow::anyhow!("Failed to serialize merged config: {e}"))
 }
 
-fn atomic_write_preserving_permissions(
-    path: &std::path::Path,
-    content: &[u8],
-) -> anyhow::Result<()> {
-    use anyhow::Context;
-    use std::io::Write;
-
-    let resolved;
-    let target = if std::fs::symlink_metadata(path)
-        .map(|metadata| metadata.file_type().is_symlink())
-        .unwrap_or(false)
-    {
-        resolved = std::fs::canonicalize(path)
-            .with_context(|| format!("Failed to resolve {}", path.display()))?;
-        resolved.as_path()
-    } else {
-        path
-    };
-
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create {}", parent.display()))?;
-    }
-
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("config.json");
-    let mut created = None;
-    for _ in 0..8 {
-        let candidate = target.with_file_name(format!(".{file_name}.{}.tmp", fastrand::u64(..)));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                created = Some((candidate, file));
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Failed to create {}", candidate.display()));
-            }
-        }
-    }
-    let (temp, mut file) = created.ok_or_else(|| {
-        anyhow::anyhow!("Failed to allocate temporary file for {}", target.display())
-    })?;
-    let result = (|| -> anyhow::Result<()> {
-        if let Ok(metadata) = std::fs::metadata(target) {
-            file.set_permissions(metadata.permissions())?;
-        }
-        file.write_all(content)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temp, target)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result.with_context(|| format!("Failed to write config to {}", target.display()))
-}
-
-pub(crate) fn save_singbox_selection_with_check(
+pub async fn save_profile_selection(
     profile: Profile,
-    check_mode: SingboxCheckMode,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> anyhow::Result<std::path::PathBuf> {
-    use std::sync::atomic::Ordering;
-
+    require_check: bool,
+    cancel: &AtomicBool,
+) -> anyhow::Result<(CoreType, PathBuf)> {
+    let core = profile_core(&profile);
     if matches!(profile.dtype, ProfileType::Template { .. }) {
         super::template::check_template_ppg_availability(&profile)?;
     }
 
-    let profile_path = super::PROFILE_JSONS_PATH.join(format!("{}.json", profile.name));
-    anyhow::ensure!(
-        profile_path.exists(),
-        "Profile {} file not found: {}. Download it first.",
-        profile.name,
-        profile_path.display()
-    );
-
-    let merged_content = render_singbox_config(&profile_path)?;
+    let merged_content = match core {
+        CoreType::Mihomo => prepare_mihomo_config(&profile).await?,
+        CoreType::Singbox => render_singbox_config(&profile.local_path())?,
+    };
 
     if cancel.load(Ordering::Acquire) {
         return Err(crate::command::CommandError::cancelled().into());
     }
 
-    let cfg = &crate::config::CONFIG.cfg_file.singbox.core;
-    match check_mode {
-        SingboxCheckMode::Required => {
-            crate::functions::command::check_singbox_config_content(&merged_content, cancel)?;
-        }
-        SingboxCheckMode::IfConfigured => {
-            if !cfg.bin_path.is_empty() {
-                crate::functions::command::check_singbox_config_content(&merged_content, cancel)?;
-            }
-        }
+    let cfg = &crate::config::CONFIG.cfg_file.section(core).core;
+    if require_check || !cfg.bin_path.is_empty() {
+        crate::functions::command::check_rendered_config(core, &merged_content, cancel)?;
     }
 
     if cancel.load(Ordering::Acquire) {
         return Err(crate::command::CommandError::cancelled().into());
     }
 
-    let out_path = std::path::absolute(std::path::PathBuf::from(&cfg.config_path))
-        .map_err(|e| anyhow::anyhow!("Failed to resolve singbox config path: {e}"))?;
-    atomic_write_preserving_permissions(&out_path, merged_content.as_bytes())?;
+    let out_path = std::path::absolute(PathBuf::from(&cfg.config_path))
+        .map_err(|e| anyhow::anyhow!("Failed to resolve {core} config path: {e}"))?;
+    crate::config::atomic_write(&out_path, merged_content.as_bytes())?;
 
     db::set_current(profile)?;
-    Ok(out_path)
+    Ok((core, out_path))
 }
 
-fn save_singbox_selection(profile: Profile) -> anyhow::Result<std::path::PathBuf> {
-    save_singbox_selection_with_check(
-        profile,
-        SingboxCheckMode::IfConfigured,
-        &std::sync::atomic::AtomicBool::new(false),
-    )
+pub(crate) fn save_profile_selection_blocking(
+    profile: Profile,
+    require_check: bool,
+    cancel: &AtomicBool,
+    handle: Option<&tokio::runtime::Handle>,
+) -> anyhow::Result<(CoreType, PathBuf)> {
+    match handle {
+        Some(handle) => handle.block_on(save_profile_selection(profile, require_check, cancel)),
+        None => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(save_profile_selection(profile, require_check, cancel)),
+    }
 }
 
 pub fn extract_domain(url: &str) -> Option<&str> {
@@ -748,9 +606,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deep_merge_semantics() {
+        let cases = [
+            // scalar overwrite
+            (
+                r#"{"port": 7890}"#,
+                r#"{"port": 20122}"#,
+                r#"{"port": 20122}"#,
+            ),
+            // nested recursive merge preserving base-only keys
+            (
+                r#"{"a": {"b": {"c": 1, "d": 2}}, "dns": {}}"#,
+                r#"{"a": {"b": {"c": 10, "e": 3}}, "log": {"level": "info"}}"#,
+                r#"{"a": {"b": {"c": 10, "d": 2, "e": 3}}, "dns": {}, "log": {"level": "info"}}"#,
+            ),
+            // arrays replaced rather than concatenated
+            (
+                r#"{"inbounds": [{"type": "mixed"}], "a": {"b": [1, 2, 3], "c": "keep"}}"#,
+                r#"{"inbounds": [{"type": "tun"}], "a": {"b": [4, 5]}}"#,
+                r#"{"inbounds": [{"type": "tun"}], "a": {"b": [4, 5], "c": "keep"}}"#,
+            ),
+            // object <-> scalar replacement and empty base/overlay
+            (
+                r#"{"log": "info"}"#,
+                r#"{"log": {"level": "debug"}}"#,
+                r#"{"log": {"level": "debug"}}"#,
+            ),
+            (
+                r#"{"experimental": {"port": 9090}}"#,
+                r#"{"experimental": "disabled"}"#,
+                r#"{"experimental": "disabled"}"#,
+            ),
+            (r#"{"port": 7890}"#, r#"{}"#, r#"{"port": 7890}"#),
+            (r#"{}"#, r#"{"port": 20122}"#, r#"{"port": 20122}"#),
+        ];
+        for (base_json, overlay_json, expected_json) in cases {
+            let mut base: serde_json::Value = serde_json::from_str(base_json).unwrap();
+            let overlay: serde_json::Value = serde_json::from_str(overlay_json).unwrap();
+            let expected: serde_json::Value = serde_json::from_str(expected_json).unwrap();
+            deep_merge(&mut base, &overlay);
+            assert_eq!(base, expected, "base={base_json}, overlay={overlay_json}");
+        }
+    }
+
+    #[test]
     fn offline_selection_and_current_profile_update_save_both_cores() {
         const CHILD: &str = "CLASHTUI_TEST_OFFLINE_SELECTION";
-        // CONFIG is process-global. Isolate real file/database operations from other tests.
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -771,7 +672,7 @@ mod tests {
         }
 
         let root = std::env::temp_dir().join(format!("clashtui-offline-{}", fastrand::u64(..)));
-        struct Cleanup(std::path::PathBuf);
+        struct Cleanup(PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.0);
@@ -786,30 +687,35 @@ mod tests {
                 "config_path": root.join("singbox-runtime/config.json")}}
         });
         std::fs::write(root.join("config.yaml"), config.to_string()).unwrap();
+        let status_cmd = if cfg!(windows) {
+            serde_json::json!({"program": "cmd.exe", "args": ["/c", "echo inactive"], "interactive": false})
+        } else {
+            serde_json::json!({"program": "/bin/sh", "args": ["-c", "printf 'inactive\\n'"], "interactive": false})
+        };
+        std::fs::write(
+            root.join("scripts.json"),
+            serde_json::json!({"root": ".", "actions": [{"id": "status_core", "cmd": status_cmd}]})
+                .to_string(),
+        )
+        .unwrap();
+
         crate::config::init(Some(root)).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         runtime.block_on(async {
-            for core in [
-                crate::config::CoreType::Mihomo,
-                crate::config::CoreType::Singbox,
-            ] {
+            for core in CoreType::ALL {
                 let (source, target, mut content, dtype) = match core {
-                    crate::config::CoreType::Mihomo => (
+                    CoreType::Mihomo => (
                         PROFILE_YAMLS_PATH.join("repair.yaml"),
-                        std::path::PathBuf::from(
-                            &crate::config::CONFIG.cfg_file.mihomo.core.config_path,
-                        ),
+                        PathBuf::from(&crate::config::CONFIG.cfg_file.mihomo.core.config_path),
                         serde_json::json!({"rules": ["MATCH,DIRECT"], "clashtui": {"test": true}}),
                         ProfileType::File,
                     ),
-                    crate::config::CoreType::Singbox => (
+                    CoreType::Singbox => (
                         PROFILE_JSONS_PATH.join("repair.json"),
-                        std::path::PathBuf::from(
-                            &crate::config::CONFIG.cfg_file.singbox.core.config_path,
-                        ),
+                        PathBuf::from(&crate::config::CONFIG.cfg_file.singbox.core.config_path),
                         serde_json::json!({"outbounds": [{"type": "direct", "tag": "direct"}],
                             "route": {"final": "direct"}, "clashtui": {"test": true}}),
                         ProfileType::Singbox,
@@ -823,22 +729,18 @@ mod tests {
                 let profile = db::get("repair").unwrap();
                 std::fs::create_dir_all(source.parent().unwrap()).unwrap();
                 std::fs::write(&source, content.to_string()).unwrap();
-                // No API permit: missing runtime config and current selection must still be repaired.
                 assert!(!target.exists());
-                let result = select_with_check(profile.clone(), || {
-                    assert!(target.exists());
-                    assert_eq!(db::get_current().name, "repair");
-                    false
-                })
-                .await
-                .unwrap();
+                let result = select_profile(profile.clone()).await.unwrap();
                 assert_eq!(result, SelectionOutcome::Saved);
+                assert!(target.exists());
+                assert_eq!(db::get_current().name, "repair");
+
                 let saved: serde_json::Value =
                     serde_yml::from_slice(&std::fs::read(&target).unwrap()).unwrap();
                 assert!(saved.get("clashtui").is_none());
                 assert!(
                     saved
-                        .get(if core == crate::config::CoreType::Mihomo {
+                        .get(if core == CoreType::Mihomo {
                             "external-controller"
                         } else {
                             "experimental"
@@ -846,20 +748,18 @@ mod tests {
                         .is_some()
                 );
 
-                if core == crate::config::CoreType::Mihomo {
+                if core == CoreType::Mihomo {
                     content["rules"] = serde_json::json!(["MATCH,REJECT"]);
                 } else {
                     content["outbounds"][0]["tag"] = "updated".into();
                     content["route"]["final"] = "updated".into();
                 }
                 std::fs::write(&source, content.to_string()).unwrap();
-                let updated = update_profile_with_check(profile.clone(), false, || false)
-                    .await
-                    .unwrap();
+                let updated = update_profile(profile.clone(), false).await.unwrap();
                 assert_eq!(updated.selection.unwrap().unwrap(), SelectionOutcome::Saved);
                 let saved: serde_json::Value =
                     serde_yml::from_slice(&std::fs::read(&target).unwrap()).unwrap();
-                if core == crate::config::CoreType::Mihomo {
+                if core == CoreType::Mihomo {
                     assert_eq!(saved["rules"], content["rules"]);
                 } else {
                     assert_eq!(saved["outbounds"], content["outbounds"]);
@@ -868,128 +768,24 @@ mod tests {
 
                 let before = std::fs::read(&target).unwrap();
                 std::fs::write(&source, "{invalid").unwrap();
-                assert!(select_with_check(profile, || false).await.is_err());
+                assert!(select_profile(profile).await.is_err());
                 assert_eq!(std::fs::read(&target).unwrap(), before);
             }
         });
     }
 
-    fn merge(base_json: &str, overlay_json: &str) -> serde_json::Value {
-        let mut base: serde_json::Value = serde_json::from_str(base_json).unwrap();
-        let overlay: serde_json::Value = serde_json::from_str(overlay_json).unwrap();
-        deep_merge(&mut base, &overlay);
-        base
-    }
-
-    #[test]
-    fn scalar_overwrite() {
-        let result = merge(r#"{"port": 7890}"#, r#"{"port": 20122}"#);
-        assert_eq!(result["port"], 20122);
-    }
-
-    #[test]
-    fn object_recursive_merge() {
-        let result = merge(
-            r#"{"experimental": {"clash_api": {"external_controller": "0.0.0.0:9090"}}}"#,
-            r#"{"experimental": {"clash_api": {"secret": "abc"}}}"#,
-        );
-        assert_eq!(
-            result["experimental"]["clash_api"]["external_controller"],
-            "0.0.0.0:9090"
-        );
-        assert_eq!(result["experimental"]["clash_api"]["secret"], "abc");
-    }
-
-    #[test]
-    fn array_replaced_entirely() {
-        let result = merge(
-            r#"{"inbounds": [{"type": "mixed", "port": 7890}, {"type": "http", "port": 8080}]}"#,
-            r#"{"inbounds": [{"type": "tun", "stack": "gvisor"}]}"#,
-        );
-        let inbounds = result["inbounds"].as_array().unwrap();
-        assert_eq!(inbounds.len(), 1);
-        assert_eq!(inbounds[0]["type"], "tun");
-    }
-
-    #[test]
-    fn overlay_adds_new_top_level_key() {
-        let result = merge(
-            r#"{"route": {"final": "proxy"}}"#,
-            r#"{"log": {"level": "debug"}}"#,
-        );
-        assert_eq!(result["route"]["final"], "proxy");
-        assert_eq!(result["log"]["level"], "debug");
-    }
-
-    #[test]
-    fn base_only_keys_preserved() {
-        let result = merge(
-            r#"{"route": {"rules": [], "final": "proxy"}, "dns": {}}"#,
-            r#"{"log": {"level": "info"}}"#,
-        );
-        assert!(result["route"]["rules"].is_array());
-        assert_eq!(result["route"]["final"], "proxy");
-        assert!(!result["dns"].is_null()); // empty object preserved
-        assert_eq!(result["log"]["level"], "info");
-    }
-
-    #[test]
-    fn overlay_object_overwrites_base_scalar() {
-        let result = merge(r#"{"log": "info"}"#, r#"{"log": {"level": "debug"}}"#);
-        assert_eq!(result["log"]["level"], "debug");
-    }
-
-    #[test]
-    fn overlay_scalar_overwrites_base_object() {
-        let result = merge(
-            r#"{"experimental": {"clash_api": {"port": 9090}}}"#,
-            r#"{"experimental": "disabled"}"#,
-        );
-        assert_eq!(result["experimental"], "disabled");
-    }
-
-    #[test]
-    fn empty_overlay_is_noop() {
-        let result = merge(r#"{"port": 7890, "tun": {"stack": "system"}}"#, r#"{}"#);
-        assert_eq!(result["port"], 7890);
-        assert_eq!(result["tun"]["stack"], "system");
-    }
-
-    #[test]
-    fn deep_nested_merge() {
-        let result = merge(
-            r#"{"a": {"b": {"c": 1, "d": 2}}}"#,
-            r#"{"a": {"b": {"c": 10, "e": 3}}}"#,
-        );
-        assert_eq!(result["a"]["b"]["c"], 10); // overwritten
-        assert_eq!(result["a"]["b"]["d"], 2); // preserved
-        assert_eq!(result["a"]["b"]["e"], 3); // added
-    }
-
-    #[test]
-    fn array_in_nested_object_is_replaced() {
-        let result = merge(
-            r#"{"a": {"b": [1, 2, 3], "c": "keep"}}"#,
-            r#"{"a": {"b": [4, 5]}}"#,
-        );
-        let b = result["a"]["b"].as_array().unwrap();
-        assert_eq!(b.len(), 2);
-        assert_eq!(b[0], 4);
-        assert_eq!(b[1], 5);
-        assert_eq!(result["a"]["c"], "keep");
-    }
-
     #[cfg(unix)]
     #[test]
-    fn singbox_select_validates_merged_config_writes_atomically_and_reloads_only_when_active() {
+    fn select_validates_merged_config_writes_atomically_and_reloads_only_when_active() {
+        use std::io::{Read, Write};
         use std::os::unix::fs::PermissionsExt;
 
-        const CHILD: &str = "CLASHTUI_TEST_SINGBOX_SELECT";
+        const CHILD: &str = "CLASHTUI_TEST_UNIFIED_SELECT";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "functions::file::profile::tests::singbox_select_validates_merged_config_writes_atomically_and_reloads_only_when_active",
+                    "functions::file::profile::tests::select_validates_merged_config_writes_atomically_and_reloads_only_when_active",
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
@@ -1004,61 +800,54 @@ mod tests {
             return;
         }
 
-        let root = std::env::temp_dir().join(format!("clashtui-sb-select-{}", fastrand::u64(..)));
-        struct Cleanup(std::path::PathBuf);
+        let root = std::env::temp_dir().join(format!("clashtui-select-{}", fastrand::u64(..)));
+        struct Cleanup(PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
         let _cleanup = Cleanup(root.clone());
-        let runtime_dir = root.join("singbox-runtime");
-        let bin_path = root.join("fake-sing-box.sh");
-        let check_dump = root.join("checked-config.json");
+
+        let mihomo_runtime = root.join("mihomo-runtime");
+        let singbox_runtime = root.join("singbox-runtime");
+        std::fs::create_dir_all(&mihomo_runtime).unwrap();
+        std::fs::create_dir_all(&singbox_runtime).unwrap();
+
+        let fake_checker = root.join("fake-core.sh");
         let status_file = root.join("service-status.txt");
         let reload_log = root.join("reload.log");
         let service_script = root.join("service.sh");
-        std::fs::create_dir_all(&runtime_dir).unwrap();
 
-        // Fake sing-box: checks that merged JSON has no `clashtui` field, has `experimental`,
-        // and rejects any config whose `route.final == "bad"`.
-        let fake_sb = format!(
-            r#"#!/bin/sh
+        let checker_script = r#"#!/bin/sh
 set -eu
 cfg=""
 while [ "$#" -gt 0 ]; do
-    if [ "$1" = "-c" ]; then
+    if [ "$1" = "-c" ] || [ "$1" = "-f" ]; then
         shift
         cfg="$1"
     fi
     shift
 done
-cp "$cfg" "{}"
-if grep -q '"clashtui"' "$cfg"; then
+if grep -q 'clashtui' "$cfg"; then
     echo "unexpected clashtui field" >&2
     exit 1
 fi
-if ! grep -q '"clash_api"' "$cfg"; then
-    echo "missing merged override" >&2
-    exit 1
-fi
-if grep -q '"bad"' "$cfg"; then
-    echo "invalid route target" >&2
+if grep -q 'bad-marker' "$cfg"; then
+    echo "invalid profile content" >&2
     exit 1
 fi
 exit 0
-"#,
-            check_dump.display()
-        );
-        std::fs::write(&bin_path, fake_sb).unwrap();
-        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#;
+        std::fs::write(&fake_checker, checker_script).unwrap();
+        std::fs::set_permissions(&fake_checker, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let fake_service = format!(
             r#"#!/bin/sh
 set -eu
 case "$1" in
     status) cat "{}" ;;
-    reload) printf '%s\n' "reloaded" >> "{}" ;;
+    reload) printf '%s\n' "singbox-reloaded" >> "{}" ;;
     *) exit 1 ;;
 esac
 "#,
@@ -1068,16 +857,48 @@ esac
         std::fs::write(&service_script, fake_service).unwrap();
         std::fs::set_permissions(&service_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let target = runtime_dir.join("config.json");
-        std::fs::write(&target, r#"{"old": true}"#).unwrap();
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let mihomo_target = mihomo_runtime.join("config.yaml");
+        let singbox_target = singbox_runtime.join("config.json");
+        std::fs::write(&mihomo_target, "old: true\n").unwrap();
+        std::fs::write(&singbox_target, r#"{"old": true}"#).unwrap();
+        std::fs::set_permissions(&mihomo_target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::fs::set_permissions(&singbox_target, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        // Mock Clash HTTP API for Mihomo reload verification
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let api_log = reload_log.clone();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("PUT /configs") {
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&api_log)
+                        .unwrap();
+                    writeln!(f, "mihomo-reloaded").unwrap();
+                }
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
 
         let config = serde_json::json!({
+            "mihomo": {
+                "core": {
+                    "bin_path": fake_checker,
+                    "config_dir": mihomo_runtime,
+                    "config_path": mihomo_target,
+                },
+                "core_service": { "service_name": "clashtui_mihomo" }
+            },
             "singbox": {
                 "core": {
-                    "bin_path": bin_path,
-                    "config_dir": runtime_dir,
-                    "config_path": target,
+                    "bin_path": fake_checker,
+                    "config_dir": singbox_runtime,
+                    "config_path": singbox_target,
                 },
                 "core_service": { "service_name": "clashtui_singbox" }
             }
@@ -1091,8 +912,7 @@ esac
                     "cmd": {
                         "program": "/bin/sh",
                         "args": ["service.sh", "status"],
-                        "interactive": false,
-                        "output": "silent"
+                        "interactive": false
                     }
                 },
                 {
@@ -1108,13 +928,28 @@ esac
             ]
         });
         std::fs::write(root.join("scripts.json"), scripts.to_string()).unwrap();
-
-        crate::config::init(Some(root.clone())).unwrap();
-        let good_path = PROFILE_JSONS_PATH.join("good.json");
-        let bad_path = PROFILE_JSONS_PATH.join("bad.json");
-        std::fs::create_dir_all(good_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("mihomo")).unwrap();
         std::fs::write(
-            &good_path,
+            root.join("mihomo/core_override_config.yaml"),
+            format!("mixed-port: 7890\nexternal-controller: '{addr}'\n"),
+        )
+        .unwrap();
+
+        crate::config::init(Some(root)).unwrap();
+        std::fs::create_dir_all(&*PROFILE_YAMLS_PATH).unwrap();
+        std::fs::create_dir_all(&*PROFILE_JSONS_PATH).unwrap();
+        std::fs::write(
+            PROFILE_YAMLS_PATH.join("good.yaml"),
+            "rules:\n  - MATCH,DIRECT\nclashtui:\n  meta: true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            PROFILE_YAMLS_PATH.join("bad.yaml"),
+            "rules:\n  - bad-marker\n",
+        )
+        .unwrap();
+        std::fs::write(
+            PROFILE_JSONS_PATH.join("good.json"),
             serde_json::json!({
                 "outbounds": [{"type": "direct", "tag": "direct"}],
                 "route": {"final": "direct"},
@@ -1124,79 +959,71 @@ esac
         )
         .unwrap();
         std::fs::write(
-            &bad_path,
+            PROFILE_JSONS_PATH.join("bad.json"),
             serde_json::json!({
                 "outbounds": [{"type": "direct", "tag": "direct"}],
-                "route": {"final": "bad"}
+                "route": {"final": "bad-marker"}
             })
             .to_string(),
         )
         .unwrap();
-        {
-            let mut data = crate::config::CONFIG.data.lock().unwrap();
-            data.core_type = crate::config::CoreType::Singbox;
-            data.insert("good", ProfileType::Singbox);
-            data.insert("bad", ProfileType::Singbox);
-            data.to_file().unwrap();
-        }
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         runtime.block_on(async {
-            // 1. Failing sing-box check must leave config.json and current profile untouched.
-            std::fs::write(&status_file, "active\n").unwrap();
-            let err = select_with_check(db::get("bad").unwrap(), || true)
-                .await
-                .unwrap_err();
-            assert!(format!("{err:#}").contains("invalid route target"));
-            assert_eq!(
-                std::fs::read_to_string(&target).unwrap(),
-                r#"{"old": true}"#
-            );
-            assert_eq!(db::get_current().name, "Unknown");
-            assert!(!reload_log.exists());
+            for (core, dtype, target, expected_old, expected_reload) in [
+                (
+                    CoreType::Mihomo,
+                    ProfileType::File,
+                    &mihomo_target,
+                    "old: true\n",
+                    "mihomo-reloaded\n",
+                ),
+                (
+                    CoreType::Singbox,
+                    ProfileType::Singbox,
+                    &singbox_target,
+                    r#"{"old": true}"#,
+                    "mihomo-reloaded\nsingbox-reloaded\n",
+                ),
+            ] {
+                {
+                    let mut data = crate::config::CONFIG.data.lock().unwrap();
+                    data.core_type = core;
+                    data.insert("good", dtype.clone());
+                    data.insert("bad", dtype);
+                    data.to_file().unwrap();
+                }
 
-            // 2. Inactive service: validates merged config, atomically writes (preserving 0o640),
-            //    and does NOT run reload_core.
-            std::fs::write(&status_file, "inactive\n").unwrap();
-            let outcome = select_with_check(db::get("good").unwrap(), || true)
-                .await
-                .unwrap();
-            assert_eq!(outcome, SelectionOutcome::Saved);
-            assert_eq!(db::get_current().name, "good");
-            assert!(!reload_log.exists());
-            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o640, "atomic replace must preserve file permissions");
-            let saved: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
-            assert!(saved.get("clashtui").is_none());
-            assert!(saved["experimental"]["clash_api"].is_object());
-            // Ensure no temporary files remain in runtime_dir.
-            let entries: Vec<_> = std::fs::read_dir(&runtime_dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name())
-                .collect();
-            assert_eq!(entries, [std::ffi::OsStr::new("config.json")]);
+                // 1. Failing binary check leaves runtime config and clashtui.db untouched.
+                std::fs::write(&status_file, "active\n").unwrap();
+                let err = select_profile(db::get("bad").unwrap()).await.unwrap_err();
+                assert!(format!("{err:#}").contains("invalid profile content"));
+                assert_eq!(std::fs::read_to_string(target).unwrap(), expected_old);
+                assert_eq!(db::get_current().name, "Unknown");
 
-            // 3. Active service: validates, writes, and invokes reload_core.
-            std::fs::write(&status_file, "active\n").unwrap();
-            let outcome = select_with_check(db::get("good").unwrap(), || true)
-                .await
-                .unwrap();
-            assert_eq!(outcome, SelectionOutcome::Reloaded);
-            assert_eq!(std::fs::read_to_string(&reload_log).unwrap(), "reloaded\n");
+                // 2. Inactive service: validates, writes atomically preserving 0o640, skips reload.
+                std::fs::write(&status_file, "inactive\n").unwrap();
+                let outcome = select_profile(db::get("good").unwrap()).await.unwrap();
+                assert_eq!(outcome, SelectionOutcome::Saved);
+                assert_eq!(db::get_current().name, "good");
+                let mode = std::fs::metadata(target).unwrap().permissions().mode() & 0o777;
+                assert_eq!(
+                    mode, 0o640,
+                    "atomic replace must preserve permissions for {core}"
+                );
+
+                // 3. Active service: validates, writes, and reloads running core.
+                std::fs::write(&status_file, "active\n").unwrap();
+                let outcome = select_profile(db::get("good").unwrap()).await.unwrap();
+                assert_eq!(outcome, SelectionOutcome::Reloaded);
+                assert_eq!(
+                    std::fs::read_to_string(&reload_log).unwrap(),
+                    expected_reload
+                );
+            }
         });
-    }
-
-    #[test]
-    fn base_empty_with_overlay() {
-        let result = merge(
-            r#"{}"#,
-            r#"{"inbounds": [{"type": "mixed", "port": 20122}], "log": {"level": "info"}}"#,
-        );
-        assert_eq!(result["inbounds"].as_array().unwrap().len(), 1);
-        assert_eq!(result["log"]["level"], "info");
     }
 }

@@ -44,7 +44,7 @@ fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
     app.popup.sync();
     assert!(app.popup.check());
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
-    terminal.draw(|f| app.popup.render(f, f.area())).unwrap();
+    terminal.draw(|f| app.popup.render(f)).unwrap();
     let screen = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>| -> String {
         terminal
             .backend()
@@ -85,12 +85,12 @@ fn default_global_chords_execute_and_clear_pending_state() {
     let mut input = Matcher::new(&map);
     let prefix = "<C-g>".parse().unwrap();
     for (key, expected, description) in [
-        ("c", GlobalAction::OpenCoreDataDir, "Open ClashTui core dir"),
         (
-            "m",
-            GlobalAction::OpenCoreInstallDir,
-            "Open core dir (bin/config)",
+            "c",
+            GlobalAction::OpenClashtuiCoreDir,
+            "Open ClashTui core dir",
         ),
+        ("m", GlobalAction::OpenCoreDir, "Open core config dir"),
         (
             "f",
             GlobalAction::RestartCoreService,
@@ -228,7 +228,7 @@ fn global_overrides_add_replace_unbind_and_update_hints() {
     ));
     assert!(matches!(
         resolve_global(&map, &["<C-g>", "m"]),
-        Some(AppAction::Global(GlobalAction::OpenCoreInstallDir))
+        Some(AppAction::Global(GlobalAction::OpenCoreDir))
     ));
     assert!(resolve_global(&map, &["<C-g>", "f"]).is_none());
     assert!(resolve_global(&map, &["q"]).is_none());
@@ -282,13 +282,10 @@ fn all_global_actions_have_plain_names_and_reject_parameters() {
         ("TabSettings", AppAction::Tab(TabTarget::Settings)),
         ("TabCoreSrvCtl", AppAction::Tab(TabTarget::CoreSrvCtl)),
         (
-            "OpenCoreDataDir",
-            AppAction::Global(GlobalAction::OpenCoreDataDir),
+            "OpenClashtuiCoreDir",
+            AppAction::Global(GlobalAction::OpenClashtuiCoreDir),
         ),
-        (
-            "OpenCoreInstallDir",
-            AppAction::Global(GlobalAction::OpenCoreInstallDir),
-        ),
+        ("OpenCoreDir", AppAction::Global(GlobalAction::OpenCoreDir)),
         (
             "RestartCoreService",
             AppAction::Global(GlobalAction::RestartCoreService),

@@ -155,14 +155,11 @@ src/
 
 唯一可变的组合键状态属于 App。切页、焦点变化和弹窗不会继承旧候选；Esc 或错误的第二键会被消费。帮助借用绑定存储。标签栏显示从 1 开始的固定位置序号，不受按键绑定影响。Which 从原前缀分支借用候选，显示时排序；不持久复制描述或候选顺序。Which 标题显示当前前缀，各页面无需维护等待状态。
 
-### TuiWidget Trait
+### 弹窗与标签页
 
-`TuiWidget` 只给弹窗用：
+`PopUp` 通过自身的 `render(&mut self, f)` 和 `sync(&mut self)` 方法管理堆叠模态弹窗；文本弹窗通过各自的 `handle_key_event` 处理原始按键。
 
-- `render(&mut self, f, area)` — 绘制界面
-- `sync(&mut self)` — 取回已完成的弹窗结果
-
-`TuiTab` 是标签页接口：`title`、`input_scope`、`handle_action`、`render`、`deliver`、`sync(now)`。页面容器接收已解析的动作；文本弹窗通过自身的 `handle_key_event` 处理原始按键。
+`TuiTab` 是标签页接口：`title`、`input_scope`、`handle_action`、`render`、`deliver`、`sync(now)`。页面容器接收已解析的动作。
 
 ### Tab 体系
 

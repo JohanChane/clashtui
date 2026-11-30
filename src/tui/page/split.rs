@@ -34,14 +34,9 @@ impl<L: Page, R: Page> Split<L, R> {
         self.right.deliver(event);
     }
 
-    pub fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) {
-        self.left.command_done(event);
-        self.right.command_done(event);
-    }
-
-    pub fn sync(&mut self, now: std::time::Instant, commands: &mut crate::tui::commands::Commands) {
-        self.left.sync(now, commands);
-        self.right.sync(now, commands);
+    pub fn sync(&mut self, now: std::time::Instant) {
+        self.left.sync(now);
+        self.right.sync(now);
     }
 
     /// Give the focused pane 7/10 of the space and the other pane 3/10.

@@ -55,16 +55,10 @@ impl Hub {
     }
 
     /// Each frame, all tabs apply callbacks and visible pages check Tick.
-    pub fn sync(&mut self, commands: &mut crate::tui::commands::Commands) {
+    pub fn sync(&mut self) {
         let now = Instant::now();
         for tab in &mut self.tabs {
-            tab.sync(now, commands);
-        }
-    }
-
-    pub fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) {
-        for tab in &mut self.tabs {
-            tab.command_done(event);
+            tab.sync(now);
         }
     }
 

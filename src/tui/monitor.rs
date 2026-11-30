@@ -8,9 +8,12 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::config::CONFIG;
 use crate::config::CoreType;
 use crate::scripts::ServiceState;
-static SERVICE_STATUS: RwLock<[Option<ServiceState>; 2]> = RwLock::new([None; 2]);
-pub(super) fn set_service_status(core: CoreType, status: Option<ServiceState>) {
+static SERVICE_STATUS: RwLock<[Option<Result<ServiceState, ()>>; 2]> = RwLock::new([None; 2]);
+pub(super) fn set_service_status(core: CoreType, status: Option<Result<ServiceState, ()>>) {
     SERVICE_STATUS.write().unwrap()[core.index()] = status;
+}
+pub(in crate::tui) fn service_status(core: CoreType) -> Option<Result<ServiceState, ()>> {
+    SERVICE_STATUS.read().unwrap()[core.index()]
 }
 use crate::functions::restful::core_detect;
 use crate::tui::event::{CoreEvent, CoreStatus, Event, emit};
@@ -103,7 +106,7 @@ fn probe() -> CoreStatus {
         Ok((running, _)) if running != CONFIG.core_type() => CoreStatus::Mismatch { running },
         Ok((_, version)) => CoreStatus::Ready { version },
         Err(error) => match SERVICE_STATUS.read().unwrap()[CONFIG.core_type().index()] {
-            Some(ServiceState::Inactive | ServiceState::Missing) => CoreStatus::Stopped,
+            Some(Ok(ServiceState::Inactive | ServiceState::Missing)) => CoreStatus::Stopped,
             // The service is running, or its state is unknown (e.g. system-level launchd on macOS).
             _ => CoreStatus::Unreachable {
                 reason: error.to_string(),

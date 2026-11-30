@@ -100,10 +100,7 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                     std::process::exit(1);
                 };
                 let rt = tokio::runtime::Runtime::new()?;
-                let outcome = rt.block_on(crate::functions::file::profile::select_with_check(
-                    pf,
-                    || true,
-                ))?;
+                let outcome = rt.block_on(crate::functions::file::profile::select_profile(pf))?;
                 match outcome {
                     crate::functions::file::profile::SelectionOutcome::Reloaded => {
                         println!("Profile selected: {name}");
@@ -166,13 +163,13 @@ fn handle_service(command: ServiceCommand) -> Result<()> {
                     .map_err(|e| anyhow::anyhow!("Soft restart failed: {e}"))?;
                 println!("Core restarted (soft).");
             } else {
-                let output = crate::functions::command::restart_service()?;
+                let output = crate::functions::service::execute_current("restart_core")?;
                 println!("{output}");
             }
             Ok(())
         }
         ServiceCommand::Stop => {
-            let output = crate::functions::command::stop_service()?;
+            let output = crate::functions::service::execute_current("stop_core")?;
             println!("{output}");
             Ok(())
         }

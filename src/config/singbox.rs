@@ -80,9 +80,9 @@ pub fn parse_inbounds(root: &Value) -> Vec<SingboxInbound> {
         };
         if inbound_type == "tun" {
             let stack = non_empty_str(item.get("stack")).map(ToOwned::to_owned);
-            let address = first_string_value(item.get("address"))
-                .or_else(|| first_string_value(item.get("inet4_address")))
-                .or_else(|| first_string_value(item.get("inet6_address")))
+            let address = tun_addresses(item)
+                .into_iter()
+                .next()
                 .map(ToOwned::to_owned);
             inbounds.push(SingboxInbound::Tun { stack, address });
             continue;
@@ -143,15 +143,22 @@ fn non_empty_str(value: Option<&Value>) -> Option<&str> {
     value?.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn first_string_value(value: Option<&Value>) -> Option<&str> {
-    match value? {
-        Value::String(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then_some(trimmed)
-        }
-        Value::Array(items) => items.iter().find_map(|v| non_empty_str(Some(v))),
-        _ => None,
+pub fn string_values(value: Option<&Value>) -> Vec<&str> {
+    match value {
+        Some(Value::String(_)) => non_empty_str(value).into_iter().collect(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| non_empty_str(Some(v)))
+            .collect(),
+        _ => Vec::new(),
     }
+}
+
+pub fn tun_addresses(tun: &Value) -> Vec<&str> {
+    let mut out = string_values(tun.get("address"));
+    out.extend(string_values(tun.get("inet4_address")));
+    out.extend(string_values(tun.get("inet6_address")));
+    out
 }
 
 #[cfg(test)]

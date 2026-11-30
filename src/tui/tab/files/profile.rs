@@ -50,27 +50,30 @@ pub fn fetch_traffic_for_url(url: &str, with_proxy: bool) {
     });
 }
 
-fn human_bytes(bytes: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
-    let mut size = bytes as f64;
-    let mut unit_idx = 0;
-    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
-        size /= 1024.0;
-        unit_idx += 1;
-    }
-    if unit_idx == 0 {
-        format!("{size:.0} {unit}", size = size, unit = UNITS[unit_idx])
-    } else {
-        format!("{size:.1} {unit}", size = size, unit = UNITS[unit_idx])
-    }
-}
-
 fn traffic_percentage(used: u64, total: u64) -> f64 {
     if total == 0 {
         0.0
     } else {
         (used as f64 / total as f64 * 100.0).min(100.0)
     }
+}
+
+fn format_traffic_entry(name: &str, url: &str, info: &TrafficInfo) -> [String; 2] {
+    let domain = crate::functions::file::profile::extract_domain(url).unwrap_or(url);
+    let used = info.upload + info.download;
+    let total_str = if info.total == 0 {
+        "unlimited".to_owned()
+    } else {
+        format!(
+            "{} ({:.0}%)",
+            human_bytes(info.total),
+            traffic_percentage(used, info.total)
+        )
+    };
+    [
+        format!("[{name}] {domain}"),
+        format!("  [Used: {} / {}]", human_bytes(used), total_str),
+    ]
 }
 
 key_map!(
@@ -183,7 +186,6 @@ pub(super) struct Profile {
     filter: Option<String>,
     updating: HashSet<String>,
     jump_target: Cell<Option<String>>,
-    pending_singbox_reload: bool,
 }
 
 impl Profile {
@@ -211,47 +213,6 @@ impl Page for Profile {
     type State = ListState;
     const TITLE: &str = "Profile";
 
-    fn command_done(&mut self, event: &crate::tui::commands::CommandEvent, cx: &mut Cx<Self>) {
-        use crate::tui::commands::{CheckPurpose, CommandEvent};
-        let CommandEvent::Checked {
-            target,
-            purpose: CheckPurpose::Apply,
-            result: Ok(()),
-            ..
-        } = event
-        else {
-            return;
-        };
-        let target = target.clone();
-        async move {
-            let profile = tri!(
-                db::get(&target.name)
-                    .filter(|profile| profile.local_path() == target.path
-                        && crate::config::CONFIG.core_type() == target.core)
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "Checked profile no longer matches its submitted target"
-                    ))
-            );
-            tri!(ops::profile::select(profile).await);
-            do_nothing()
-        }
-        .spawn_at(cx);
-    }
-
-    fn on_sync(&mut self, commands: &mut crate::tui::commands::Commands) {
-        if !self.pending_singbox_reload {
-            return;
-        }
-        match commands.reload_singbox() {
-            Ok(()) => self.pending_singbox_reload = false,
-            Err(_) if commands.is_busy() => {}
-            Err(error) => {
-                self.pending_singbox_reload = false;
-                Confirm::err(format!("Config saved, but reload failed: {error:#}"));
-            }
-        }
-    }
-
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
         match event {
             Event::Init | Event::Shown | Event::File(FileEvent::ProfilesChanged) => {
@@ -268,10 +229,7 @@ impl Page for Profile {
             | Action::CopyPath
             | Action::Select
             | Action::Operation(Operation::Edit | Operation::Test | Operation::Check) => {
-                use crate::{
-                    scripts::ActionRequest,
-                    tui::commands::{CheckPurpose, ProfileTarget},
-                };
+                use crate::{scripts::ActionRequest, tui::commands::ProfileTarget};
                 let result = (|| -> anyhow::Result<()> {
                     let name = self
                         .selected_name(state)
@@ -294,21 +252,12 @@ impl Page for Profile {
                         Action::CopyPath => {
                             commands.submit(core, ActionRequest::Copy(super::path_text(&path)))
                         }
-                        Action::Select => match core {
-                            crate::config::CoreType::Mihomo => {
-                                commands.check_config(target, CheckPurpose::Apply)
-                            }
-                            crate::config::CoreType::Singbox => {
-                                commands.select_singbox_profile(profile)
-                            }
-                        },
+                        Action::Select => commands.apply_profile(profile, true),
                         Action::Operation(Operation::Edit) => {
                             commands.submit(core, ActionRequest::EditFile(path))
                         }
                         Action::Operation(Operation::Test) => commands.test_config(target, false),
-                        Action::Operation(Operation::Check) => {
-                            commands.check_config(target, CheckPurpose::Inspect)
-                        }
+                        Action::Operation(Operation::Check) => commands.check_config(target),
                         _ => unreachable!(),
                     }
                 })();
@@ -641,25 +590,12 @@ mod actions {
             content.updating.remove(&name);
             match result {
                 Ok(upd) => {
-                    let is_singbox =
-                        crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
-                    if is_singbox
-                        && matches!(
-                            upd.selection,
-                            Some(Ok(crate::functions::file::profile::SelectionOutcome::Saved))
-                        )
-                    {
-                        content.pending_singbox_reload = true;
-                    }
                     let mut msg = format!("Updated: {}", upd.name);
                     if !upd.net_updates.is_empty() {
                         msg.push('\n');
                         msg.push_str(&crate::functions::file::net_resource::format_net_updates(
                             &upd.net_updates,
                         ));
-                    }
-                    if let Some(Err(sel_err)) = &upd.selection {
-                        msg.push_str(&format!("\nApply failed: {sel_err:#}"));
                     }
                     Confirm::title("Updated".to_owned())
                         .with_prompt(msg)
@@ -681,21 +617,12 @@ mod actions {
         }
 
         wrapper(move |content: &mut C| {
-            let is_singbox = crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
             let mut msgs = Vec::with_capacity(results.len());
             let mut has_errors = false;
             for (name, result) in results {
                 content.updating.remove(&name);
                 match result {
                     Ok(upd) => {
-                        if is_singbox
-                            && matches!(
-                                upd.selection,
-                                Some(Ok(crate::functions::file::profile::SelectionOutcome::Saved))
-                            )
-                        {
-                            content.pending_singbox_reload = true;
-                        }
                         let mut msg = format!("Updated: {}", upd.name);
                         if !upd.net_updates.is_empty() {
                             msg.push('\n');
@@ -704,10 +631,6 @@ mod actions {
                                     &upd.net_updates,
                                 ),
                             );
-                        }
-                        if let Some(Err(sel_err)) = &upd.selection {
-                            has_errors = true;
-                            msg.push_str(&format!("\n  Apply failed: {sel_err:#}"));
                         }
                         msgs.push(msg);
                     }
@@ -746,19 +669,7 @@ mod actions {
                 cache.get(url).cloned()
             };
             if let Some(info) = cached {
-                let domain = crate::functions::file::profile::extract_domain(url).unwrap_or(url);
-                let used = info.upload + info.download;
-                let total_str = if info.total == 0 {
-                    "unlimited".to_owned()
-                } else {
-                    format!(
-                        "{} ({:.0}%)",
-                        human_bytes(info.total),
-                        traffic_percentage(used, info.total)
-                    )
-                };
-                lines.push(format!("[{name}] {domain}"));
-                lines.push(format!("  [Used: {} / {}]", human_bytes(used), total_str));
+                lines.extend(format_traffic_entry(&name, url, &info));
             } else {
                 urls_to_fetch.push((name.clone(), url.clone()));
             }
@@ -831,23 +742,10 @@ mod actions {
                     let mut cache = TRAFFIC_CACHE.lock().unwrap();
                     cache.insert(entry_url.clone(), info.clone());
                 }
-                let domain = crate::functions::file::profile::extract_domain(&entry_url)
-                    .unwrap_or(&entry_url);
-                let used = info.upload + info.download;
-                let total_str = if info.total == 0 {
-                    "unlimited".to_owned()
-                } else {
-                    format!(
-                        "{} ({:.0}%)",
-                        human_bytes(info.total),
-                        traffic_percentage(used, info.total)
-                    )
-                };
                 if !lines.is_empty() {
                     lines.push(String::new());
                 }
-                lines.push(format!("[{entry_name}] {domain}"));
-                lines.push(format!("  [Used: {} / {}]", human_bytes(used), total_str));
+                lines.extend(format_traffic_entry(&entry_name, &entry_url, &info));
             }
         }
 
@@ -989,230 +887,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_traffic_info_all_fields() {
-        let header = "upload=1000; download=2000; total=5000; expire=1234567890";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 1000);
-        assert_eq!(info.download, 2000);
-        assert_eq!(info.total, 5000);
-        assert_eq!(info.expire, 1234567890);
+    fn parse_traffic_info_handles_valid_partial_and_malformed_headers() {
+        let full = parse_traffic_info("upload=1000; download=2000; total=5000; expire=1234567890");
+        assert_eq!(
+            (full.upload, full.download, full.total, full.expire),
+            (1000, 2000, 5000, 1234567890)
+        );
+
+        let spaced = parse_traffic_info(" upload = 1024 ; foo = bar ; invalid ; download = 2048 ");
+        assert_eq!(
+            (spaced.upload, spaced.download, spaced.total, spaced.expire),
+            (1024, 2048, 0, 0)
+        );
+
+        let bad = parse_traffic_info("upload=abc; download=200");
+        assert_eq!((bad.upload, bad.download), (0, 200));
+
+        let empty = parse_traffic_info("");
+        assert_eq!(
+            (empty.upload, empty.download, empty.total, empty.expire),
+            (0, 0, 0, 0)
+        );
     }
 
     #[test]
-    fn parse_traffic_info_partial_fields() {
-        let header = "upload=500; download=800";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 500);
-        assert_eq!(info.download, 800);
-        assert_eq!(info.total, 0);
-        assert_eq!(info.expire, 0);
-    }
-
-    #[test]
-    fn parse_traffic_info_empty() {
-        let info = parse_traffic_info("");
-        assert_eq!(info.upload, 0);
-        assert_eq!(info.download, 0);
-        assert_eq!(info.total, 0);
-        assert_eq!(info.expire, 0);
-    }
-
-    #[test]
-    fn parse_traffic_info_with_spaces() {
-        let header = " upload = 1024 ; download = 2048 ; total = 4096 ";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 1024);
-        assert_eq!(info.download, 2048);
-        assert_eq!(info.total, 4096);
-    }
-
-    #[test]
-    fn parse_traffic_info_unknown_key_ignored() {
-        let header = "upload=100; foo=bar; download=200";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 100);
-        assert_eq!(info.download, 200);
-    }
-
-    #[test]
-    fn parse_traffic_info_invalid_number_defaults_zero() {
-        let header = "upload=abc; download=200";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 0);
-        assert_eq!(info.download, 200);
-    }
-
-    #[test]
-    fn parse_traffic_info_missing_equals() {
-        let header = "upload=100; invalid; download=200";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 100);
-        assert_eq!(info.download, 200);
-    }
-
-    #[test]
-    fn traffic_percentage_normal() {
-        // 50 used of 200 total = 25%
-        assert!((traffic_percentage(50, 200) - 25.0).abs() < 0.01);
-        // 100 used of 100 total = 100%
-        assert!((traffic_percentage(100, 100) - 100.0).abs() < 0.01);
-        // 0 used of 100 total = 0%
-        assert!((traffic_percentage(0, 100) - 0.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn traffic_percentage_zero_total() {
-        assert_eq!(traffic_percentage(100, 0), 0.0);
-        assert_eq!(traffic_percentage(0, 0), 0.0);
-    }
-
-    #[test]
-    fn traffic_percentage_capped_at_100() {
-        assert_eq!(traffic_percentage(200, 100), 100.0);
-        assert_eq!(traffic_percentage(1000, 10), 100.0);
-    }
-
-    #[test]
-    fn human_bytes_units() {
+    fn traffic_formatting_units_and_percentages() {
         assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(500), "500 B");
         assert_eq!(human_bytes(1023), "1023 B");
-        assert_eq!(human_bytes(1024), "1.0 KB");
         assert_eq!(human_bytes(1536), "1.5 KB");
         assert_eq!(human_bytes(1_048_576), "1.0 MB");
         assert_eq!(human_bytes(1_073_741_824), "1.0 GB");
         assert_eq!(human_bytes(1_099_511_627_776), "1.0 TB");
-    }
 
-    /// Simulate the full traffic data flow without real URLs:
-    /// parse header, format output, verify the exact display string.
-    #[test]
-    fn simulated_traffic_display_url_profile() {
-        let header = "upload=123456789; download=987654321; total=5368709120";
-        let info = parse_traffic_info(header);
-        let used = info.upload + info.download;
-        // 123456789 + 987654321 = 1111111110 bytes ≈ 1.0 GB
-        // total = 5368709120 bytes = 5.0 GB
-        // percentage = 1111111110 / 5368709120 * 100 ≈ 20.7%
-        let total_str = format!(
-            "{} ({:.0}%)",
-            human_bytes(info.total),
-            traffic_percentage(used, info.total)
+        assert!((traffic_percentage(50, 200) - 25.0).abs() < 0.01);
+        assert_eq!(traffic_percentage(100, 0), 0.0);
+        assert_eq!(traffic_percentage(200, 100), 100.0);
+
+        let limited = parse_traffic_info("upload=123456789; download=987654321; total=5368709120");
+        assert_eq!(
+            format_traffic_entry("sub", "https://sub.example.com/path", &limited),
+            [
+                "[sub] sub.example.com".to_owned(),
+                "  [Used: 1.0 GB / 5.0 GB (21%)]".to_owned(),
+            ]
         );
-        let line = format!("  [Used: {} / {}]", human_bytes(used), total_str);
-        assert!(line.contains("1.0 GB"), "expected ~1.0 GB used");
-        assert!(line.contains("5.0 GB"), "expected 5.0 GB total");
-    }
 
-    /// Simulate unlimited traffic: total = 0, expect "unlimited".
-    #[test]
-    fn simulated_traffic_display_unlimited() {
-        let header = "upload=500000; download=1500000; total=0";
-        let info = parse_traffic_info(header);
-        let used = info.upload + info.download;
-        let total_str = if info.total == 0 {
-            "unlimited".to_owned()
-        } else {
-            format!(
-                "{} ({:.0}%)",
-                human_bytes(info.total),
-                traffic_percentage(used, info.total)
-            )
-        };
-        let line = format!("  [Used: {} / {}]", human_bytes(used), total_str);
-        assert!(line.contains("unlimited"), "expected unlimited total");
-    }
-
-    /// Simulate proxy-provider traffic from subscription-userinfo header.
-    #[test]
-    fn simulated_proxy_provider_traffic() {
-        let pp_headers = [
-            ("pvd0", "upload=0; download=31457280; total=104857600"),
-            ("bak", "upload=5242880; download=0; total=0"),
-        ];
-
-        let mut lines = Vec::new();
-        for (name, header) in &pp_headers {
-            let info = parse_traffic_info(header);
-            let used = info.upload + info.download;
-            let total_str = if info.total == 0 {
-                "unlimited".to_owned()
-            } else {
-                format!(
-                    "{} ({:.0}%)",
-                    human_bytes(info.total),
-                    traffic_percentage(used, info.total)
-                )
-            };
-            lines.push(format!("[{name}] example.com"));
-            lines.push(format!("  [Used: {} / {}]", human_bytes(used), total_str));
-        }
-
-        let result = lines.join("\n");
-        assert!(result.contains("[pvd0]"));
-        assert!(result.contains("[bak]"));
-        assert!(result.contains("unlimited")); // total = 0 => unlimited
-        assert!(result.contains("100.0 MB")); // pvd0 total = 100 MB
-    }
-
-    /// Simulate all cached: profile traffic from cache, proxy-provider from header.
-    #[test]
-    fn simulated_full_traffic_popup() {
-        // Simulate profile traffic (from cache)
-        let pf_header = "upload=500000000; download=2500000000; total=10737418240";
-        let pf_info = parse_traffic_info(pf_header);
-        let pf_used = pf_info.upload + pf_info.download;
-        // pf_used = 3,000,000,000 ≈ 2.8 GB, total = 10 GB
-
-        // Simulate proxy-provider traffic
-        let pp_headers = [
-            (
-                "hajimi",
-                "upload=100000000; download=200000000; total=5368709120",
-            ),
-            ("mojie", "upload=50000000; download=0; total=0"),
-        ];
-
-        let mut lines = Vec::new();
-
-        // Profile entry
-        {
-            let total_str = format!(
-                "{} ({:.0}%)",
-                human_bytes(pf_info.total),
-                traffic_percentage(pf_used, pf_info.total)
-            );
-            lines.push("[mojie-profile] sub.example.com".to_string());
-            lines.push(format!(
-                "  [Used: {} / {}]",
-                human_bytes(pf_used),
-                total_str
-            ));
-        }
-
-        for (name, header) in &pp_headers {
-            let info = parse_traffic_info(header);
-            let used = info.upload + info.download;
-            let total_str = if info.total == 0 {
-                "unlimited".to_owned()
-            } else {
-                format!(
-                    "{} ({:.0}%)",
-                    human_bytes(info.total),
-                    traffic_percentage(used, info.total)
-                )
-            };
-            lines.push(String::new());
-            lines.push(format!("[{name}] pp.example.com"));
-            lines.push(format!("  [Used: {} / {}]", human_bytes(used), total_str));
-        }
-
-        let result = lines.join("\n");
-        assert!(result.contains("[mojie-profile]"));
-        assert!(result.contains("10.0 GB")); // total 10 GB
-        assert!(result.contains("[hajimi]"));
-        assert!(result.contains("5.0 GB")); // total 5 GB
-        assert!(result.contains("[mojie]"));
-        assert!(result.contains("unlimited")); // mojie PP unlimited
+        let unlimited = parse_traffic_info("upload=5242880; download=0; total=0");
+        assert_eq!(
+            format_traffic_entry("bak", "https://pp.example.com/sub", &unlimited),
+            [
+                "[bak] pp.example.com".to_owned(),
+                "  [Used: 5.0 MB / unlimited]".to_owned(),
+            ]
+        );
     }
 }

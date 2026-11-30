@@ -232,41 +232,25 @@ mod tests {
     }
 
     #[test]
-    fn singbox_config_mode_is_rule() {
+    fn singbox_config_deserialization() {
         let cfg = load_singbox_config();
         assert!(matches!(cfg.mode, Mode::Rule));
-    }
-
-    #[test]
-    fn singbox_config_tun_is_null() {
-        let cfg = load_singbox_config();
         assert!(cfg.tun.is_none());
-    }
-
-    #[test]
-    fn singbox_config_log_level_is_error() {
-        let cfg = load_singbox_config();
         assert!(matches!(cfg.log_level, Some(LogLevel::Error)));
-    }
-
-    #[test]
-    fn singbox_config_ports_are_zero() {
-        let cfg = load_singbox_config();
-        assert_eq!(cfg.port, Some(0));
-        assert_eq!(cfg.mixed_port, Some(0));
-        assert_eq!(cfg.socks_port, Some(0));
-    }
-
-    #[test]
-    fn singbox_config_mode_list() {
-        let cfg = load_singbox_config();
-        let list = cfg.mode_list.expect("mode_list missing");
-        assert_eq!(list, vec!["Rule", "Proxy", "Direct"]);
-    }
-
-    #[test]
-    fn singbox_config_mihomo_fields_are_none() {
-        let cfg = load_singbox_config();
+        assert_eq!(
+            (cfg.port, cfg.mixed_port, cfg.socks_port),
+            (Some(0), Some(0), Some(0))
+        );
+        assert_eq!(
+            cfg.mode_list.as_deref(),
+            Some(
+                &[
+                    "Rule".to_string(),
+                    "Proxy".to_string(),
+                    "Direct".to_string()
+                ][..]
+            )
+        );
         assert!(cfg.global_client_fingerprint.is_none());
         assert!(cfg.tcp_concurrent.is_none());
         assert!(cfg.global_ua.is_none());

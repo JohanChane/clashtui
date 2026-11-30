@@ -39,6 +39,7 @@ impl ActionRequest {
         }
     }
 }
+
 #[derive(Debug)]
 pub enum ActionResult {
     Completed {
@@ -47,6 +48,7 @@ pub enum ActionResult {
     },
     Status(StatusReport),
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceState {
     Active,
@@ -64,10 +66,53 @@ impl ServiceState {
         }
     }
 }
+
 #[derive(Debug, Clone)]
 pub struct StatusReport {
     pub state: ServiceState,
     pub diagnostic: Option<String>,
+}
+
+/// Validate that a completed process ran and exited with status 0, formatting diagnostics
+/// according to `display` (`Silent` suppresses captured stdout/stderr).
+pub fn check_process_output(
+    display: OutputMode,
+    process: &CommandResult<ProcessOutput>,
+) -> Result<&ProcessOutput> {
+    let output = match process {
+        Ok(output) => output,
+        Err(error) => {
+            let diagnostic = if display == OutputMode::Silent {
+                String::new()
+            } else {
+                error.captured.diagnostic()
+            };
+            bail!(
+                "{error}{}",
+                if diagnostic.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{diagnostic}")
+                }
+            );
+        }
+    };
+    ensure!(
+        output.status.success(),
+        "Command exited: {}{}",
+        output.status,
+        if display == OutputMode::Silent {
+            String::new()
+        } else {
+            let diagnostic = output.captured.diagnostic();
+            if diagnostic.is_empty() {
+                String::new()
+            } else {
+                format!("\n{diagnostic}")
+            }
+        }
+    );
+    Ok(output)
 }
 
 impl ScriptConfig {
@@ -134,12 +179,6 @@ impl ScriptConfig {
             .iter()
             .map(|arg| context.expand(arg).map(Into::into))
             .collect::<Result<_>>()?;
-        if status {
-            ensure!(
-                !action.cmd.interactive,
-                "status_core must set interactive: false"
-            );
-        }
         let interactive = action.cmd.interactive;
         let stdin = match request {
             ActionRequest::Copy(text) => Input::Bytes(text.into_bytes()),
@@ -150,13 +189,13 @@ impl ScriptConfig {
             ProcessOutputMode::Inherit
         } else {
             ProcessOutputMode::Capture {
-                stdout_limit: if action.cmd.output == OutputMode::Terminal {
+                stdout_limit: if !status && action.cmd.output == OutputMode::Terminal {
                     2 * 1024 * 1024
                 } else {
                     64 * 1024
                 },
                 stderr_limit: 64 * 1024,
-                fail_on_stdout_overflow: action.cmd.output == OutputMode::Terminal,
+                fail_on_stdout_overflow: status || action.cmd.output == OutputMode::Terminal,
             }
         };
         if cancel.load(Ordering::Acquire) {
@@ -203,9 +242,11 @@ impl ScriptConfig {
         }
     }
 }
+
 fn context_action(id: &str) -> bool {
     matches!(id, "copy" | "edit_file" | "open_dir")
 }
+
 fn parse_status(output: &[u8]) -> Result<ServiceState> {
     let output =
         std::str::from_utf8(output).context("status_core stdout must be UTF-8 without BOM")?;
@@ -225,6 +266,7 @@ fn parse_status(output: &[u8]) -> Result<ServiceState> {
 mod tests {
     use super::*;
     use crate::command::{CapturedOutput, CommandErrorKind};
+
     fn output(text: &[u8]) -> ProcessOutput {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt;
@@ -238,6 +280,7 @@ mod tests {
             },
         }
     }
+
     #[test]
     fn copy_keeps_bytes_for_both_interactive_modes_and_retains_error_display() {
         for interactive in [false, true] {
@@ -281,26 +324,12 @@ mod tests {
             );
         }
     }
+
     #[test]
-    fn internal_status_uses_configured_cmd_requires_noninteractive_and_keeps_stderr() {
-        let interactive_config = super::super::config::parse(
-            &std::env::temp_dir(),
-            r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[]}}]}"#,
-        )
-        .unwrap();
-        assert!(
-            interactive_config
-                .execute(
-                    CoreType::Mihomo,
-                    ActionRequest::Status,
-                    &AtomicBool::new(false),
-                    |_| panic!()
-                )
-                .is_err()
-        );
+    fn internal_status_uses_configured_cmd_and_keeps_stderr() {
         let config = super::super::config::parse(
             &std::env::temp_dir(),
-            r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[],"interactive":false,"output":"silent","keep_children_on_success":true,"timeout_secs":10}}]}"#,
+            r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[],"interactive":false,"timeout_secs":10}}]}"#,
         )
         .unwrap();
         let result = config
@@ -315,10 +344,10 @@ mod tests {
                         ProcessOutputMode::Capture {
                             stdout_limit: 65536,
                             stderr_limit: 65536,
-                            fail_on_stdout_overflow: false
+                            fail_on_stdout_overflow: true
                         }
                     ));
-                    assert!(spec.keep_children_on_success);
+                    assert!(!spec.keep_children_on_success);
                     assert_eq!(spec.timeout, Some(Duration::from_secs(10)));
                     let mut output = output(b"active\r\n");
                     output.captured.stderr = b"warning".to_vec();
@@ -345,6 +374,7 @@ mod tests {
             assert!(parse_status(invalid.as_bytes()).is_err());
         }
     }
+
     #[test]
     fn context_actions_are_hidden_and_target_path_is_literal() {
         let config = super::super::config::parse(&std::env::temp_dir(), r#"{"root":".","actions":[{"id":"edit_file","label":"Edit","cmd":{"program":"tool","args":["${path}"]}},{"id":"custom","label":"Visible","cmd":{"program":"tool","args":[]}},{"id":"hidden","cmd":{"program":"tool","args":[]}}]}"#).unwrap();

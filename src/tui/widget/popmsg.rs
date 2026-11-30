@@ -1,5 +1,4 @@
 use crate::tui::Key;
-use crate::tui::TuiWidget;
 use ratatui::prelude::{Frame, Rect};
 use ratatui::widgets::Block;
 use std::sync::{LazyLock, Mutex, mpsc};
@@ -69,15 +68,12 @@ impl PopUp {
             }
         }
     }
-}
 
-impl TuiWidget for PopUp {
-    /// `area` is not needed but kept for tarit
-    fn render(&mut self, f: &mut Frame, _: Rect) {
+    pub fn render(&mut self, f: &mut Frame) {
         self.content.iter_mut().for_each(|c| c.render(f));
     }
 
-    fn sync(&mut self) {
+    pub fn sync(&mut self) {
         while let Ok(content) = PAIR.1.lock().unwrap().try_recv() {
             self.content.push(content);
         }

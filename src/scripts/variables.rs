@@ -61,20 +61,11 @@ impl ScriptContext<'_> {
             }
             _ => (),
         }
-        let (paths, service, controller, secret) = match self.core {
-            CoreType::Mihomo => (
-                &CONFIG.cfg_file.mihomo.core,
-                &CONFIG.cfg_file.mihomo.core_service,
-                &CONFIG.external_controller,
-                &CONFIG.secret,
-            ),
-            CoreType::Singbox => (
-                &CONFIG.cfg_file.singbox.core,
-                &CONFIG.cfg_file.singbox.core_service,
-                &CONFIG.singbox_external_controller,
-                &CONFIG.singbox_secret,
-            ),
-        };
+        let section = CONFIG.cfg_file.section(self.core);
+        let paths = &section.core;
+        let service = &section.core_service;
+        let controller = CONFIG.controller(self.core);
+        let secret = CONFIG.secret(self.core);
         let raw = match name {
             "service_name" => &service.service_name,
             "core_bin" => &paths.bin_path,
@@ -82,11 +73,9 @@ impl ScriptContext<'_> {
             "core_config_path" => &paths.config_path,
             "proxy_port" => {
                 if self.proxy_port.is_none() {
-                    let response = crate::functions::restful::config::fetch_from(
-                        controller,
-                        secret.as_deref(),
-                    )
-                    .context("Cannot query target core proxy port")?;
+                    let response =
+                        crate::functions::restful::config::fetch_from(controller, secret)
+                            .context("Cannot query target core proxy port")?;
                     let singbox_config = (self.core == CoreType::Singbox
                         && !paths.config_path.is_empty())
                     .then(|| resolve_config_path(&self.config.config_root, &paths.config_path));

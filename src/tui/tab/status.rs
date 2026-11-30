@@ -10,28 +10,6 @@ use std::time::Duration;
 use crate::config::{CONFIG, CoreType, singbox::SingboxInbound};
 use crate::functions::restful::{self, config_struct::*};
 
-macro_rules! tri {
-    ($e:expr) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => {
-                crate::tui::widget::popmsg::Confirm::err(e);
-                return do_nothing();
-            }
-        }
-    };
-    ($e:expr, or_set) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => {
-                return wrapper(move |content: &mut Self| {
-                    content.error = Some(e.to_string());
-                });
-            }
-        }
-    };
-}
-
 #[derive(Default)]
 struct Status {
     config: Option<ClashConfig>,

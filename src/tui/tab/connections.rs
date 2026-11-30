@@ -89,34 +89,6 @@ impl Document for Action {
     }
 }
 
-macro_rules! tri {
-    ($e:expr) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => {
-                crate::tui::popmsg::prelude::Confirm::err(e);
-                return do_nothing();
-            }
-        }
-    };
-    ($e:expr, or_cancel) => {
-        match $e {
-            Ok(v) => v,
-            Err(_) => return do_nothing(),
-        }
-    };
-    ($e:expr, or_set) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => {
-                return wrapper(move |content: &mut Self| {
-                    content.error = Some(e.to_string());
-                });
-            }
-        }
-    };
-}
-
 #[derive_aliases::derive(..Action, Debug)]
 pub(in crate::tui) enum SortColumn {
     #[serde(rename = "SortByHost")]
@@ -170,21 +142,6 @@ struct Connections {
     sort_state: SortState,
     filter: Option<String>,
     paused: bool,
-}
-
-fn human_bytes(bytes: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
-    let mut size = bytes as f64;
-    let mut unit_idx = 0;
-    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
-        size /= 1024.0;
-        unit_idx += 1;
-    }
-    if unit_idx == 0 {
-        format!("{size:.0} {unit}", size = size, unit = UNITS[unit_idx])
-    } else {
-        format!("{size:.1} {unit}", size = size, unit = UNITS[unit_idx])
-    }
 }
 
 fn human_speed(bytes_per_sec: u64) -> String {

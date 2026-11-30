@@ -23,10 +23,6 @@ pub trait Page: Sized + 'static {
     /// Tick interval while visible. None disables periodic refreshes.
     const TICK: Option<Duration> = None;
 
-    fn command_done(&mut self, _event: &crate::tui::commands::CommandEvent, _cx: &mut Cx<Self>) {}
-
-    fn on_sync(&mut self, _commands: &mut crate::tui::commands::Commands) {}
-
     fn on_event(&mut self, _event: &Event, _cx: &mut Cx<Self>) {}
     fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State);
     /// Single-page tabs always pass focused = true.
@@ -128,27 +124,18 @@ impl<P: Page> Host<P> {
         self.page.on_action(action, &mut cx, &mut self.state);
     }
 
-    pub fn command_done(&mut self, event: &crate::tui::commands::CommandEvent) {
-        let mut cx = Cx {
-            tasks: &mut self.action_tasks,
-            commands: None,
-        };
-        self.page.command_done(event, &mut cx);
-    }
-
     pub fn render(&mut self, f: &mut Frame, area: Rect, focused: bool) {
         self.page.render(f, area, &mut self.state, focused);
     }
 
     /// Called each frame: apply completed task callbacks, then check whether Tick is due.
-    pub fn sync(&mut self, now: Instant, commands: &mut crate::tui::commands::Commands) {
+    pub fn sync(&mut self, now: Instant) {
         for tasks in [&mut self.event_tasks, &mut self.action_tasks] {
             while let Some(done) = tasks.try_join_next() {
                 // As before, only cancellation or panic causes a task error.
                 done.unwrap()(&mut self.page);
             }
         }
-        self.page.on_sync(commands);
         self.poll_tick(now);
     }
 
@@ -210,17 +197,16 @@ mod tests {
     async fn ticks_only_while_shown() {
         let t0 = Instant::now();
         let mut host = Host::<Probe>::default();
-        let mut commands = crate::tui::commands::Commands::default();
-        host.sync(t0 + Duration::from_secs(5), &mut commands);
+        host.sync(t0 + Duration::from_secs(5));
         assert_eq!(host.page().ticks, 0);
 
         host.deliver(&Event::Shown);
-        host.sync(t0, &mut commands);
-        host.sync(t0 + Duration::from_secs(1), &mut commands);
+        host.sync(t0);
+        host.sync(t0 + Duration::from_secs(1));
         assert_eq!(host.page().ticks, 1);
 
         host.deliver(&Event::Hidden);
-        host.sync(t0 + Duration::from_secs(9), &mut commands);
+        host.sync(t0 + Duration::from_secs(9));
         assert_eq!(host.page().ticks, 1);
     }
 
@@ -230,16 +216,15 @@ mod tests {
 
         let now = Instant::now();
         let mut host = Host::<Probe>::default();
-        let mut commands = crate::tui::commands::Commands::default();
         host.deliver(&Event::Shown);
         host.deliver(&Event::Core(CoreEvent::ConnectionsClosed));
         assert_eq!(host.page().broadcasts, 1);
 
-        host.sync(now, &mut commands);
+        host.sync(now);
         host.deliver(&Event::Hidden);
         host.deliver(&Event::Core(CoreEvent::ConnectionsClosed));
         host.deliver(&Event::File(FileEvent::ProfilesChanged));
-        host.sync(now + Duration::from_secs(10), &mut commands);
+        host.sync(now + Duration::from_secs(10));
 
         assert_eq!(host.page().broadcasts, 1);
         assert_eq!(host.page().ticks, 0);
@@ -249,9 +234,8 @@ mod tests {
     async fn event_tasks_delay_ticks_but_action_tasks_do_not() {
         let now = Instant::now();
         let mut host = Host::<Probe>::default();
-        let mut commands = crate::tui::commands::Commands::default();
         host.deliver(&Event::Shown);
-        host.sync(now, &mut commands);
+        host.sync(now);
 
         let (finish, wait) = tokio::sync::oneshot::channel::<()>();
         host.event_tasks.spawn(async move {
@@ -260,22 +244,22 @@ mod tests {
         });
         host.action_tasks.spawn(std::future::pending());
         let completed_at = now + Duration::from_secs(10);
-        host.sync(completed_at, &mut commands);
+        host.sync(completed_at);
         assert_eq!(host.page().ticks, 0);
 
         finish.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             while !host.page().completed {
                 tokio::task::yield_now().await;
-                host.sync(completed_at, &mut commands);
+                host.sync(completed_at);
             }
         })
         .await
         .unwrap();
         assert_eq!(host.page().ticks, 0);
-        host.sync(completed_at + Duration::from_millis(999), &mut commands);
+        host.sync(completed_at + Duration::from_millis(999));
         assert_eq!(host.page().ticks, 0);
-        host.sync(completed_at + Duration::from_secs(1), &mut commands);
+        host.sync(completed_at + Duration::from_secs(1));
         assert_eq!(host.page().ticks, 1);
         assert!(!host.action_tasks.is_empty());
     }

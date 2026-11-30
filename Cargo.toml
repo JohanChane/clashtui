@@ -38,7 +38,6 @@ md5 = "0.8"
 # CLI
 clap = { version = "4.5.17", features = ["derive"] }
 clap_complete = "4.5.26"
-# is-root = "0.1.4"
 self-replace = { version = "1.5.0", default-features = false }
 
 # TUI
@@ -72,7 +71,6 @@ nix = { version = "0", features = ["user", "fs"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
-    "Win32_Security",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",

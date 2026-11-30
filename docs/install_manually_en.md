@@ -104,8 +104,8 @@ mkdir -p ~/.config/clashtui/scripts/coresrvctrl/systemd ~/.config/clashtui/scrip
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/clipboard/copy.sh -o ~/.config/clashtui/scripts/clipboard/copy.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/files/open.sh -o ~/.config/clashtui/scripts/files/open.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/coresrvctrl/systemd/service.sh -o ~/.config/clashtui/scripts/coresrvctrl/systemd/service.sh
-curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/coresrvctrl/systemd/default.json -o /tmp/clashtui-scripts-template.json
-sed 's/"${scope}"/"system"/g' /tmp/clashtui-scripts-template.json > ~/.config/clashtui/scripts.json
+curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/unix.json -o /tmp/clashtui-scripts-template.json
+sed -e 's|[$]{backend}|systemd|g' -e 's|"[$]{scope}"|"system"|g' /tmp/clashtui-scripts-template.json > ~/.config/clashtui/scripts.json
 ```
 
 ## 5. Create Core Configs
@@ -376,8 +376,8 @@ mkdir -p ~/.config/clashtui/scripts/coresrvctrl/systemd ~/.config/clashtui/scrip
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/clipboard/copy.sh -o ~/.config/clashtui/scripts/clipboard/copy.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/files/open.sh -o ~/.config/clashtui/scripts/files/open.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/coresrvctrl/systemd/service.sh -o ~/.config/clashtui/scripts/coresrvctrl/systemd/service.sh
-curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/coresrvctrl/systemd/default.json -o /tmp/clashtui-scripts-template.json
-sed 's/"${scope}"/"user"/g' /tmp/clashtui-scripts-template.json > ~/.config/clashtui/scripts.json
+curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/unix.json -o /tmp/clashtui-scripts-template.json
+sed -e 's|[$]{backend}|systemd|g' -e 's|"[$]{scope}"|"user"|g' /tmp/clashtui-scripts-template.json > ~/.config/clashtui/scripts.json
 ```
 
 ## 5. Create Core Configs

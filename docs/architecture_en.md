@@ -155,14 +155,11 @@ Input handling:
 
 App owns the only mutable pending-chord state. Tab changes, focus changes, and popups do not inherit old candidates. Esc and unmatched second keys are consumed. Help borrows the binding store. Tab labels display fixed one-based positions, independent of key bindings. Which borrows candidates from the original prefix branch and sorts them at display time without persistent copies of descriptions or candidate order. Its title shows the pending prefix; pages need no matching state.
 
-### TuiWidget Trait
+### Popups and Tabs
 
-`TuiWidget` is what popups implement:
+`PopUp` manages stacked modal popups via inherent `render(&mut self, f)` and `sync(&mut self)` methods. Text popups handle raw keys through their own `handle_key_event` methods.
 
-- `render(&mut self, f, area)` — draw UI
-- `sync(&mut self)` — take completed popup work
-
-`TuiTab` is the tab surface: `title`, `input_scope`, `handle_action`, `render`, `deliver`, and `sync(now)`. Page containers receive resolved actions. Text popups handle raw keys through their own `handle_key_event` methods.
+`TuiTab` is the tab surface: `title`, `input_scope`, `handle_action`, `render`, `deliver`, and `sync(now)`. Page containers receive resolved actions.
 
 ### Tab System
 

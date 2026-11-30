@@ -296,7 +296,8 @@ validate_contrib() {
   local directory="$1" selection="$2" scope="$3" backend="$4" templates="$5"
   local resource core extension suffix=
   for resource in default_configs/default_keymap.yaml default_configs/default_theme.yaml \
-    "scripts/coresrvctrl/$backend/service.sh" "scripts/coresrvctrl/$backend/default.json" \
+    default_configs/template_proxy_providers.yaml \
+    "scripts/coresrvctrl/$backend/service.sh" scripts/unix.json \
     scripts/clipboard/copy.sh scripts/files/open.sh; do
     [ -s "$directory/$resource" ] || die "Missing contrib resource: $resource"
   done
@@ -430,27 +431,6 @@ EOF
   printf 'timeout: null\n'
 }
 
-render_provider_example() {
-  cat <<'EOF'
-# Define proxy-provider subscription URLs here, organized by group.
-# In templates use ${PPG.<group>} to reference all providers in a group,
-# or ${PPG.<group>.<provider>} for a specific one.
-#
-# Format:
-#   <group-name>:
-#     <provider-name>: "<subscription-url>"
-#
-# Clashtui's built-in templates only use the group level
-# (e.g. ${PPG.pvd}, not ${PPG.pvd.pvd0}). Provider names
-# (pvd0, pvd1, ...) are freely defined by the user.
-#
-# Example (following clashtui convention):
-#   pvd:
-#     pvd0: "https://example.com/sub1.yaml"
-#     pvd1: "https://example.com/sub2.yaml"
-EOF
-}
-
 install_user_config() {
   local contrib="$1" scope="$2" backend="$3" work="$4" config directory resource
   config=$(user_config_dir)
@@ -463,13 +443,14 @@ install_user_config() {
   for resource in clipboard/copy.sh files/open.sh; do
     publish_file "$contrib/scripts/$resource" "$config/scripts/$resource" 755 user
   done
-  sed 's/"${scope}"/"'"$scope"'"/g' "$contrib/scripts/coresrvctrl/$backend/default.json" > "$work/scripts.json"
+  sed -e "s|[\$]{backend}|$backend|g" -e "s|\"[\$]{scope}\"|\"$scope\"|g" \
+    "$contrib/scripts/unix.json" > "$work/scripts.json"
   publish_file "$work/scripts.json" "$config/scripts.json" 644 user
   publish_file "$work/config.yaml" "$config/config.yaml" 644 user
 }
 
 install_core_config() {
-  local core="$1" scope="$2" backend="$3" contrib="$4" work="$5"
+  local core="$1" scope="$2" backend="$3" contrib="$4"
   local directory config extension override
   directory="$(installation_dir "$scope" "$backend")/$core/config"
   config="$(user_config_dir)/$core"
@@ -480,8 +461,7 @@ install_core_config() {
   publish_file "$contrib/default_configs/$core/$override" "$directory/config.$extension" 664 "$scope"
   publish_file "$contrib/default_configs/$core/$override" "$config/core_override_config.$extension" 644 user
   if [ ! -e "$config/template_proxy_providers.yaml" ]; then
-    render_provider_example > "$work/template_proxy_providers.yaml"
-    publish_file "$work/template_proxy_providers.yaml" "$config/template_proxy_providers.yaml" 644 user
+    publish_file "$contrib/default_configs/template_proxy_providers.yaml" "$config/template_proxy_providers.yaml" 644 user
   fi
 }
 
@@ -792,7 +772,7 @@ install_project() {
     if [ "$scope" = system ] && [ "$backend" != launchd ]; then create_system_account "$core"; fi
     binary=$(cat "$work/$core.source")
     install_binary "$binary" "$directory/$core/$core" "$scope"
-    install_core_config "$core" "$scope" "$backend" "$contrib" "$work"
+    install_core_config "$core" "$scope" "$backend" "$contrib"
     if [ "$templates" = yes ]; then install_templates "$core" "$contrib"; fi
     if [ "$core" = mihomo ] && [ "$rules_dat" = yes ]; then
       for file in geoip.metadb GeoSite.dat; do
@@ -836,10 +816,7 @@ uninstall_project() {
   done
   for core in $(selected_cores "$selection"); do
     # Preserve core configs and backups so uninstall does not discard profiles.
-    as_scope "$scope" rm -f "$directory/$core/$core" "$directory/$core/$(service_name "$core").service"
-    if [ "$scope" = system ] && [ "$core" = sing-box ]; then
-      remove_owned_link /usr/bin/sing-box "$directory/sing-box/sing-box" system
-    fi
+    as_scope "$scope" rm -f "$directory/$core/$core"
   done
   if [ "$scope" = system ]; then remove_owned_link /usr/local/bin/clashtui "$directory/bin/clashtui" system; fi
   as_scope "$scope" rm -f "$directory/bin/clashtui"

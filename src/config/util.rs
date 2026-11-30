@@ -14,6 +14,67 @@ pub mod defs {
     pub const PROXY_PROVIDERS_DIR: &str = "proxy-providers";
 }
 
+/// Atomically replace `path` with `content`, resolving symlinks and preserving existing permissions.
+pub fn atomic_write(path: &std::path::Path, content: &[u8]) -> Result<()> {
+    use std::io::Write;
+
+    let resolved;
+    let target = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        resolved = std::fs::canonicalize(path)
+            .with_context(|| format!("Failed to resolve {}", path.display()))?;
+        resolved.as_path()
+    } else {
+        path
+    };
+
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+    }
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("clashtui");
+    let mut created = None;
+    for _ in 0..8 {
+        let candidate = target.with_file_name(format!(".{file_name}.{}.tmp", fastrand::u64(..)));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Failed to create {}", candidate.display()));
+            }
+        }
+    }
+    let (temp, mut file) = created.ok_or_else(|| {
+        anyhow::anyhow!("Failed to allocate temporary file for {}", target.display())
+    })?;
+    let result = (|| -> Result<()> {
+        if let Ok(metadata) = std::fs::metadata(target) {
+            file.set_permissions(metadata.permissions())?;
+        }
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.with_context(|| format!("Failed to write {}", target.display()))
+}
+
 pub(super) fn load_home_dir() -> Result<std::path::PathBuf> {
     use std::{env, path};
     let data_dir = env::current_exe()
@@ -43,14 +104,14 @@ pub(super) fn load_home_dir() -> Result<std::path::PathBuf> {
 
 #[cfg(target_family = "unix")]
 pub fn check_startup_perms() {
-    use std::io::Write;
+    use std::io::{IsTerminal, Write};
 
-    let dirs_to_check = [
-        &crate::config::CONFIG.cfg_file.mihomo.core.config_dir,
-        &crate::config::CONFIG.cfg_file.singbox.core.config_dir,
-    ];
+    if !std::io::stdin().is_terminal() {
+        return;
+    }
 
-    for dir_str in &dirs_to_check {
+    for core in crate::config::CoreType::ALL {
+        let dir_str = &crate::config::CONFIG.cfg_file.section(core).core.config_dir;
         if dir_str.is_empty() {
             continue;
         }

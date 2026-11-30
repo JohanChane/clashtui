@@ -363,9 +363,10 @@ function Test-ValidContrib {
     $requiredFiles = @(
         "default_configs/default_keymap.yaml",
         "default_configs/default_theme.yaml",
+        "default_configs/template_proxy_providers.yaml",
         "scripts/coresrvctrl/windows/service.ps1",
         "scripts/coresrvctrl/windows/sysproxy.ps1",
-        "scripts/coresrvctrl/windows/system.json",
+        "scripts/windows.json",
         "scripts/clipboard/copy.ps1",
         "scripts/files/open.ps1"
     )
@@ -536,21 +537,12 @@ function Copy-Contrib {
 }
 
 # --- Backup ---
-function Backup-Dir {
-    param([string]$Path)
-    if (-not (Test-Path $Path)) { return }
-    $i = 1
-    while (Test-Path "${Path}_$i") { $i++ }
-    Copy-Item -Recurse $Path "${Path}_$i"
-    Write-Info "Backed up directory: $Path -> ${Path}_$i"
-}
-
 function Backup-File {
     param([string]$Path)
-    if (-not (Test-Path $Path)) { return }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
     $i = 1
-    while (Test-Path "${Path}_$i") { $i++ }
-    Move-Item $Path "${Path}_$i" -Force
+    while (Test-Path -LiteralPath "${Path}_$i") { $i++ }
+    Move-Item -LiteralPath $Path -Destination "${Path}_$i" -Force
     Write-Info "Backed up: $Path -> ${Path}_$i"
 }
 
@@ -595,214 +587,82 @@ function Find-AssetUrl {
     return $null
 }
 
-function Install-Mihomo {
-    $destDir = $INSTALL_DIR_MIHOMO
-    $destExe = Join-Path $destDir "mihomo.exe"
-    Write-Info "Installing mihomo..."
-
-    # Already installed at destination — skip
-    if (Test-Path $destExe) {
-        Write-Info "mihomo already exists at $destExe, skipping"
-        return
-    }
-
-    # Found in PATH — copy
-    $existing = Resolve-BinaryPath "mihomo.exe"
-    if ($existing) {
-        Write-Info "Found mihomo in PATH: $existing, copying..."
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-        Copy-Item $existing $destExe -Force
-        Write-Info "Copied mihomo to: $destExe"
-        return
-    }
-
-    # Not found — download
-    $arch = Get-Architecture
-    $os = Get-OS
-
-    if ($arch -eq "unsupported" -or $os -eq "unsupported") {
-        Write-ErrorLog "Unsupported architecture or OS"
-        exit 1
-    }
-
-    $release = Get-LatestGithubRelease $MIHOMO_UPSTREAM
-    $version = $release.tag_name
-    $assetUrl = Find-AssetUrl $release @(
-        "*windows*amd64*compatible*",
-        "*windows*amd64*",
-        "*windows*x86_64*"
+function Install-Binary {
+    param(
+        [string]$Name,
+        [string]$DestDir,
+        [string]$UpstreamRepo,
+        [bool]$PreferCompatible = $false
     )
 
-    if (-not $assetUrl) {
-        Write-ErrorLog "Could not find mihomo release asset for Windows amd64"
-        exit 1
-    }
+    $exeName = "${Name}.exe"
+    $destExe = Join-Path $DestDir $exeName
+    Write-Info "Installing ${Name}..."
 
-    Write-Info "Detected: OS=$os, Arch=$arch, Version=$version"
-    Write-Info "Downloading: $assetUrl"
-
-    $tempDir = Join-Path $env:TEMP "clashtui_mihomo_$(Get-Random)"
-    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-    $zipPath = Join-Path $tempDir "mihomo.zip"
-
-    try {
-        Invoke-WebRequest -Uri $assetUrl -OutFile $zipPath -UseBasicParsing
-        Expand-Archive -Path $zipPath -DestinationPath $tempDir -Force
-
-        $binary = Get-ChildItem -Path $tempDir -Recurse -Filter "*mihomo*.exe" -Name | Select-Object -First 1
-        if (-not $binary) {
-            Write-ErrorLog "Could not find mihomo.exe in the downloaded archive"
-            exit 1
-        }
-        $binaryPath = Join-Path $tempDir $binary
-
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-        Copy-Item $binaryPath $destExe -Force
-        Write-Info "Successfully installed mihomo to: $destExe"
-    } finally {
-        Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function Install-SingBox {
-    $destDir = $INSTALL_DIR_SINGBOX
-    $destExe = Join-Path $destDir "sing-box.exe"
-    Write-Info "Installing sing-box..."
-
-    # Already installed at destination — skip
-    if (Test-Path $destExe) {
-        Write-Info "sing-box already exists at $destExe, skipping"
+    if (Test-Path -LiteralPath $destExe) {
+        Write-Info "$Name already exists at $destExe, skipping"
         return
     }
 
-    # Found in PATH — copy
-    $existing = Resolve-BinaryPath "sing-box.exe"
+    $existing = Resolve-BinaryPath $exeName
     if ($existing) {
-        Write-Info "Found sing-box in PATH: $existing, copying..."
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-        Copy-Item $existing $destExe -Force
-        Write-Info "Copied sing-box to: $destExe"
+        Write-Info "Found $Name in PATH: $existing, copying..."
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+        Copy-Item -LiteralPath $existing -Destination $destExe -Force
+        Write-Info "Copied $Name to: $destExe"
         return
     }
 
-    # Not found — download
     $arch = Get-Architecture
     $os = Get-OS
-
     if ($arch -eq "unsupported" -or $os -eq "unsupported") {
         Write-ErrorLog "Unsupported architecture or OS"
         exit 1
     }
 
-    $release = Get-LatestGithubRelease $SINGBOX_UPSTREAM
-    $version = $release.tag_name
-    $assetUrl = Find-AssetUrl $release @(
-        "*windows*amd64*",
-        "*windows*x86_64*"
-    )
+    $patterns = if ($arch -eq "amd64") {
+        if ($PreferCompatible) {
+            @("*windows*amd64*compatible*", "*windows*amd64*", "*windows*x86_64*")
+        } else {
+            @("*windows*amd64*", "*windows*x86_64*")
+        }
+    } else {
+        @("*windows*arm64*", "*windows*aarch64*")
+    }
 
+    $release = Get-LatestGithubRelease $UpstreamRepo
+    $version = $release.tag_name
+    $assetUrl = Find-AssetUrl $release $patterns
     if (-not $assetUrl) {
-        Write-ErrorLog "Could not find sing-box release asset for Windows amd64"
+        Write-ErrorLog "Could not find $Name release asset for Windows $arch"
         exit 1
     }
 
     Write-Info "Detected: OS=$os, Arch=$arch, Version=$version"
     Write-Info "Downloading: $assetUrl"
 
-    $tempDir = Join-Path $env:TEMP "clashtui_singbox_$(Get-Random)"
+    $tempDir = Join-Path $env:TEMP "clashtui_${Name}_$(Get-Random)"
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-    $zipPath = Join-Path $tempDir "sing-box.zip"
+    $zipPath = Join-Path $tempDir "${Name}.zip"
 
     try {
         Invoke-WebRequest -Uri $assetUrl -OutFile $zipPath -UseBasicParsing
         Expand-Archive -Path $zipPath -DestinationPath $tempDir -Force
 
-        $binary = Get-ChildItem -Path $tempDir -Recurse -Filter "*sing-box*.exe" -Name | Select-Object -First 1
+        $binary = Get-ChildItem -Path $tempDir -Recurse -Filter "*${Name}*.exe" -Name | Select-Object -First 1
         if (-not $binary) {
-            Write-ErrorLog "Could not find sing-box.exe in the downloaded archive"
+            Write-ErrorLog "Could not find $exeName in the downloaded archive"
             exit 1
         }
-        $binaryPath = Join-Path $tempDir $binary
-
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-        Copy-Item $binaryPath $destExe -Force
-        Write-Info "Successfully installed sing-box to: $destExe"
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $tempDir $binary) -Destination $destExe -Force
+        Write-Info "Successfully installed $Name to: $destExe"
     } finally {
-        Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
-function Install-ClashTui {
-    param([string]$CoreType)
-    $destDir = $INSTALL_BIN
-    $destExe = Join-Path $destDir "clashtui.exe"
-    Write-Info "Installing clashtui..."
-
-    # Already installed at destination — skip
-    if (Test-Path $destExe) {
-        Write-Info "clashtui already exists at $destExe, skipping"
-        New-ClashTuiConfig $CoreType
-        return
-    }
-
-    # Found in PATH — copy
-    $existing = Resolve-BinaryPath "clashtui.exe"
-    if ($existing) {
-        Write-Info "Found clashtui in PATH: $existing, copying..."
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-        Copy-Item $existing $destExe -Force
-        Write-Info "Copied clashtui to: $destExe"
-        New-ClashTuiConfig $CoreType
-        return
-    }
-
-    # Not found — download
-    $arch = Get-Architecture
-    $os = Get-OS
-
-    if ($arch -eq "unsupported" -or $os -eq "unsupported") {
-        Write-ErrorLog "Unsupported architecture or OS"
-        exit 1
-    }
-
-    $release = Get-LatestGithubRelease $Repo
-    $version = $release.tag_name
-    $assetUrl = Find-AssetUrl $release @("*windows*amd64*", "*windows*x86_64*")
-
-    if (-not $assetUrl) {
-        Write-ErrorLog "Could not find clashtui release asset for Windows amd64"
-        exit 1
-    }
-
-    Write-Info "Detected: OS=$os, Arch=$arch, Version=$version"
-    Write-Info "Downloading: $assetUrl"
-
-    $tempDir = Join-Path $env:TEMP "clashtui_$(Get-Random)"
-    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-    $zipPath = Join-Path $tempDir "clashtui.zip"
-
-    try {
-        Invoke-WebRequest -Uri $assetUrl -OutFile $zipPath -UseBasicParsing
-        Expand-Archive -Path $zipPath -DestinationPath $tempDir -Force
-
-        $binary = Get-ChildItem -Path $tempDir -Recurse -Filter "*clashtui*.exe" -Name | Select-Object -First 1
-        if (-not $binary) {
-            Write-ErrorLog "Could not find clashtui.exe in the downloaded archive"
-            exit 1
-        }
-        $binaryPath = Join-Path $tempDir $binary
-
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-        Copy-Item $binaryPath $destExe -Force
-        Write-Info "Successfully installed clashtui to: $destExe"
-    } finally {
-        Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-
-    New-ClashTuiConfig $CoreType
-}
-
-# --- Service commands: Windows uses the system-scope NSSM template ---
+# --- Service commands: Windows uses scripts/windows.json ---
 function New-ServiceScripts {
     $stage = Join-Path $CLASHTUI_CONFIG_DIR (".service-scripts." + [guid]::NewGuid())
     $target = Join-Path $CLASHTUI_CONFIG_DIR "scripts/coresrvctrl/windows"
@@ -811,7 +671,7 @@ function New-ServiceScripts {
         # Download all inputs before publishing the configuration.
         Copy-Contrib "scripts/coresrvctrl/windows/service.ps1" (Join-Path $stage "service.ps1")
         Copy-Contrib "scripts/coresrvctrl/windows/sysproxy.ps1" (Join-Path $stage "sysproxy.ps1")
-        Copy-Contrib "scripts/coresrvctrl/windows/system.json" (Join-Path $stage "scripts.json")
+        Copy-Contrib "scripts/windows.json" (Join-Path $stage "scripts.json")
         Copy-Contrib "scripts/clipboard/copy.ps1" (Join-Path $stage "copy.ps1")
         Copy-Contrib "scripts/files/open.ps1" (Join-Path $stage "open.ps1")
         New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -823,11 +683,13 @@ function New-ServiceScripts {
         Move-Item (Join-Path $stage "sysproxy.ps1") (Join-Path $target "sysproxy.ps1") -Force
         Move-Item (Join-Path $stage "copy.ps1") (Join-Path $clipboardDir "copy.ps1") -Force
         Move-Item (Join-Path $stage "open.ps1") (Join-Path $filesDir "open.ps1") -Force
-        Move-Item (Join-Path $stage "scripts.json") (Join-Path $CLASHTUI_CONFIG_DIR "scripts.json") -Force
+        $scriptsDest = Join-Path $CLASHTUI_CONFIG_DIR "scripts.json"
+        Backup-File $scriptsDest
+        Move-Item (Join-Path $stage "scripts.json") $scriptsDest -Force
     } finally {
         Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-Info "Service scripts installed: $CLASHTUI_CONFIG_DIR/scripts.json (windows/system)"
+    Write-Info "Service scripts installed: $CLASHTUI_CONFIG_DIR/scripts.json (windows)"
 }
 
 # --- Config generation ---
@@ -835,7 +697,6 @@ function New-ClashTuiConfig {
     param([string]$CoreType)
     Write-Info "Creating clashtui config..."
 
-    Backup-Dir $CLASHTUI_CONFIG_DIR
     New-Item -ItemType Directory -Path $CLASHTUI_CONFIG_DIR -Force | Out-Null
 
     # Copy default configs
@@ -845,6 +706,7 @@ function New-ClashTuiConfig {
 
     # Generate config.yaml
     $configPath = Join-Path $CLASHTUI_CONFIG_DIR "config.yaml"
+    Backup-File $configPath
 
     $mihomoBinDir = ($INSTALL_DIR_MIHOMO -replace '\\', '/')
     $singboxBinDir = ($INSTALL_DIR_SINGBOX -replace '\\', '/')
@@ -875,44 +737,17 @@ timeout:
     New-ServiceScripts
 
     # Create directories and template_proxy_providers.yaml
-    $tppContent = @'
-# Define proxy-provider subscription URLs here, organized by group.
-# In templates use ${PPG.<group>} to reference all providers in a group,
-# or ${PPG.<group>.<provider>} for a specific one.
-#
-# Format:
-#   <group-name>:
-#     <provider-name>: "<subscription-url>"
-#
-# Clashtui's built-in templates only use the group level
-# (e.g. ${PPG.pvd}, not ${PPG.pvd.pvd0}). Provider names
-# (pvd0, pvd1, ...) are freely defined by the user.
-#
-# Example (following clashtui convention):
-#   pvd:
-#     pvd0: "https://example.com/sub1.yaml"
-#     pvd1: "https://example.com/sub2.yaml"
-'@
+    $userDirs = @()
+    if ($CoreType -eq "mihomo" -or $CoreType -eq "all") { $userDirs += $MIHOMO_USER_CONFIG_DIR }
+    if ($CoreType -eq "sing-box" -or $CoreType -eq "all") { $userDirs += $SINGBOX_USER_CONFIG_DIR }
+    foreach ($dir in $userDirs) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $dir "profiles") -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $dir "templates") -Force | Out-Null
 
-    if ($CoreType -eq "mihomo" -or $CoreType -eq "all") {
-        New-Item -ItemType Directory -Path $MIHOMO_USER_CONFIG_DIR -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $MIHOMO_USER_CONFIG_DIR "profiles") -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $MIHOMO_USER_CONFIG_DIR "templates") -Force | Out-Null
-
-        $tppPath = Join-Path $MIHOMO_USER_CONFIG_DIR "template_proxy_providers.yaml"
-        if (-not (Test-Path $tppPath)) {
-            [System.IO.File]::WriteAllText($tppPath, $tppContent, $utf8NoBom)
-        }
-    }
-
-    if ($CoreType -eq "sing-box" -or $CoreType -eq "all") {
-        New-Item -ItemType Directory -Path $SINGBOX_USER_CONFIG_DIR -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $SINGBOX_USER_CONFIG_DIR "profiles") -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $SINGBOX_USER_CONFIG_DIR "templates") -Force | Out-Null
-
-        $tppPath = Join-Path $SINGBOX_USER_CONFIG_DIR "template_proxy_providers.yaml"
-        if (-not (Test-Path $tppPath)) {
-            [System.IO.File]::WriteAllText($tppPath, $tppContent, $utf8NoBom)
+        $tppPath = Join-Path $dir "template_proxy_providers.yaml"
+        if (-not (Test-Path -LiteralPath $tppPath)) {
+            Copy-Contrib "default_configs/template_proxy_providers.yaml" $tppPath
         }
     }
 }
@@ -1077,14 +912,16 @@ function Main {
     New-Item -ItemType Directory -Path $CLASHTUI_CONFIG_DIR -Force | Out-Null
 
     # Install cores
-    switch ($Core) {
-        "mihomo"   { Install-Mihomo }
-        "sing-box" { Install-SingBox }
-        "all"      { Install-Mihomo; Install-SingBox }
+    if ($Core -eq "mihomo" -or $Core -eq "all") {
+        Install-Binary -Name "mihomo" -DestDir $INSTALL_DIR_MIHOMO -UpstreamRepo $MIHOMO_UPSTREAM -PreferCompatible $true
+    }
+    if ($Core -eq "sing-box" -or $Core -eq "all") {
+        Install-Binary -Name "sing-box" -DestDir $INSTALL_DIR_SINGBOX -UpstreamRepo $SINGBOX_UPSTREAM
     }
 
     # Install clashtui (binary + config)
-    Install-ClashTui $Core
+    Install-Binary -Name "clashtui" -DestDir $INSTALL_BIN -UpstreamRepo $Repo
+    New-ClashTuiConfig $Core
 
     # Create core configs
     New-CoreConfigs $Core

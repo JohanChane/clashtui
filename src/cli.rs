@@ -269,14 +269,3 @@ mod tests {
         assert!(!help.contains("singbox-darwin-run"));
     }
 }
-
-// use crate::backend::Mode;
-// impl From<ModeCommand> for Mode {
-//     fn from(value: ModeCommand) -> Self {
-//         match value {
-//             ModeCommand::Rule => Mode::Rule,
-//             ModeCommand::Direct => Mode::Direct,
-//             ModeCommand::Global => Mode::Global,
-//         }
-//     }
-// }

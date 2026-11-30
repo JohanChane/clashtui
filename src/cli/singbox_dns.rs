@@ -248,7 +248,7 @@ fn parse_tun_dns_spec(root: &Value) -> ParseOutcome {
 
     let mut inet4_prefixes = Vec::new();
     let mut inet6_prefixes = Vec::new();
-    for raw in string_list(tun.get("address")) {
+    for raw in crate::config::singbox::tun_addresses(tun) {
         if let Some((ip, prefix)) = parse_cidr(raw) {
             match ip {
                 IpAddr::V4(v4) => inet4_prefixes.push((v4, prefix)),
@@ -264,7 +264,7 @@ fn parse_tun_dns_spec(root: &Value) -> ParseOutcome {
         return ParseOutcome::MissingUpstreamDns;
     }
 
-    let explicit_dns: Vec<IpAddr> = string_list(tun.get("dns_address"))
+    let explicit_dns: Vec<IpAddr> = crate::config::singbox::string_values(tun.get("dns_address"))
         .into_iter()
         .filter_map(|s| s.parse::<IpAddr>().ok())
         .collect();
@@ -321,14 +321,6 @@ fn has_upstream_dns(root: &Value) -> bool {
             false
         }
     })
-}
-
-fn string_list(value: Option<&Value>) -> Vec<&str> {
-    match value {
-        Some(Value::String(s)) => vec![s.as_str()],
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
-        _ => Vec::new(),
-    }
 }
 
 fn parse_cidr(raw: &str) -> Option<(IpAddr, u8)> {

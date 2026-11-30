@@ -38,7 +38,6 @@ pub(in crate::tui) enum Action {
     Switch,
     MoveUp,
     MoveDown,
-    Select,
     GoTop,
     GoEnd,
 
@@ -54,7 +53,6 @@ impl Document for Action {
             Self::Switch => "Switch panel",
             Self::MoveUp => MOVE_UP,
             Self::MoveDown => MOVE_DOWN,
-            Self::Select => "Select",
             Self::GoTop => GO_TOP,
             Self::GoEnd => GO_BOTTOM,
             Self::Operation(Operation::Generate) => "Generate",
@@ -135,8 +133,6 @@ impl Page for Template {
             Action::MoveUp => state.select_previous(),
             Action::GoTop => state.select_first(),
             Action::GoEnd => state.select_last(),
-
-            Action::Select => todo!(),
 
             Action::Operation(action) => {
                 log::debug!("Template::Operation: {action:?}");
@@ -279,8 +275,18 @@ mod actions {
         })
     }
 
-    async fn preview(_name: String) -> CB {
-        todo!()
+    async fn preview(name: String) -> CB {
+        let path = crate::functions::file::TEMPLATE_PATH.join(&name);
+        let content = tri!(std::fs::read_to_string(&path));
+        let prompt = if content.is_empty() {
+            "Template file is empty.".to_owned()
+        } else {
+            content
+        };
+        Confirm::title(format!("Preview: {name}"))
+            .with_prompt(prompt)
+            .build_and_send();
+        do_nothing()
     }
 
     async fn search() -> CB {

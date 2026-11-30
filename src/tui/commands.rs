@@ -1,7 +1,8 @@
 //! One command task, including cleanup and result consumption, at a time.
 use crate::{
     command::{self, CommandResult, CommandSpec, ProcessOutput, ProcessOutputMode},
-    config::CoreType,
+    config::{CoreType, database::Profile},
+    functions::service::CoreReloadOutcome,
     scripts::{self, ActionRequest, ActionResult, OutputMode, StatusReport},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -21,11 +22,6 @@ pub struct ProfileTarget {
     pub core: CoreType,
     pub name: String,
     pub path: PathBuf,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckPurpose {
-    Inspect,
-    Apply,
 }
 #[derive(Debug)]
 pub struct ScriptTarget {
@@ -55,7 +51,6 @@ pub enum CommandEvent {
     Checked {
         task: TaskId,
         target: ProfileTarget,
-        purpose: CheckPurpose,
         result: Result<()>,
     },
     CoreSwitched {
@@ -64,10 +59,11 @@ pub enum CommandEvent {
         dst: CoreType,
         result: Result<()>,
     },
-    SingboxProfileApplied {
+    ProfileApplied {
         task: TaskId,
+        core: CoreType,
         saved: bool,
-        result: Result<crate::functions::service::SingboxReloadOutcome>,
+        result: Result<CoreReloadOutcome>,
     },
     Failed {
         task: TaskId,
@@ -82,7 +78,7 @@ impl CommandEvent {
             | Self::Tested { task, .. }
             | Self::Checked { task, .. }
             | Self::CoreSwitched { task, .. }
-            | Self::SingboxProfileApplied { task, .. }
+            | Self::ProfileApplied { task, .. }
             | Self::Failed { task, .. } => *task,
         }
     }
@@ -90,10 +86,12 @@ impl CommandEvent {
 enum Job {
     Script(CoreType, ActionRequest),
     Test(ProfileTarget, bool),
-    Check(ProfileTarget, CheckPurpose),
+    Check(ProfileTarget),
     SwitchCore(CoreType, CoreType),
-    SelectSingboxProfile(crate::config::database::Profile),
-    ReloadSingbox,
+    ApplyProfile {
+        profile: Profile,
+        require_check: bool,
+    },
 }
 impl Job {
     fn is_query(&self) -> bool {
@@ -102,7 +100,12 @@ impl Job {
     fn is_copy(&self) -> bool {
         matches!(self, Self::Script(_, ActionRequest::Copy(_)))
     }
-    fn execute(self, task: TaskId, cancel: &AtomicBool) -> CommandEvent {
+    fn execute(
+        self,
+        task: TaskId,
+        cancel: &AtomicBool,
+        runtime: Option<&tokio::runtime::Handle>,
+    ) -> CommandEvent {
         match self {
             Self::SwitchCore(src, dst) => {
                 let result = scripts::get().and_then(|config| {
@@ -159,54 +162,58 @@ impl Job {
                     result,
                 }
             }
-            Self::Check(target, purpose) => {
+            Self::Check(target) => {
                 let result =
                     crate::functions::command::check_config(target.core, &target.path, cancel);
                 CommandEvent::Checked {
                     task,
                     target,
-                    purpose,
                     result,
                 }
             }
-            Self::SelectSingboxProfile(profile) => {
-                if let Err(error) =
-                    crate::functions::file::profile::save_singbox_selection_with_check(
+            Self::ApplyProfile {
+                profile,
+                require_check,
+            } => {
+                let fallback_core = crate::functions::file::profile::profile_core(&profile);
+                let (core, out_path) =
+                    match crate::functions::file::profile::save_profile_selection_blocking(
                         profile,
-                        crate::functions::file::profile::SingboxCheckMode::Required,
+                        require_check,
                         cancel,
-                    )
-                {
-                    return CommandEvent::SingboxProfileApplied {
-                        task,
-                        saved: false,
-                        result: Err(error),
+                        runtime,
+                    ) {
+                        Ok(saved) => saved,
+                        Err(error) => {
+                            return CommandEvent::ProfileApplied {
+                                task,
+                                core: fallback_core,
+                                saved: false,
+                                result: Err(error),
+                            };
+                        }
                     };
+                let result = crate::functions::service::reload_core_if_running(
+                    core,
+                    scripts::get(),
+                    cancel,
+                    |config, request| {
+                        config.execute(core, request, cancel, |spec| run(task, spec, cancel))
+                    },
+                    crate::functions::service::core_api_running,
+                    || crate::functions::service::reload_mihomo_api(&out_path),
+                );
+                CommandEvent::ProfileApplied {
+                    task,
+                    core,
+                    saved: true,
+                    result,
                 }
-                reload_singbox_event(task, true, cancel)
             }
-            Self::ReloadSingbox => reload_singbox_event(task, false, cancel),
         }
     }
 }
 
-fn reload_singbox_event(task: TaskId, saved: bool, cancel: &AtomicBool) -> CommandEvent {
-    let result = crate::functions::service::reload_singbox_if_running(
-        scripts::get(),
-        cancel,
-        |config, request| {
-            config.execute(CoreType::Singbox, request, cancel, |spec| {
-                run(task, spec, cancel)
-            })
-        },
-        crate::functions::service::singbox_api_running,
-    );
-    CommandEvent::SingboxProfileApplied {
-        task,
-        saved,
-        result,
-    }
-}
 struct Active {
     id: TaskId,
     query: bool,
@@ -255,17 +262,14 @@ impl Commands {
         );
         self.enqueue(Job::Test(target, geodata))
     }
-    pub fn check_config(&mut self, target: ProfileTarget, purpose: CheckPurpose) -> Result<()> {
-        self.enqueue(Job::Check(target, purpose))
+    pub fn check_config(&mut self, target: ProfileTarget) -> Result<()> {
+        self.enqueue(Job::Check(target))
     }
-    pub fn select_singbox_profile(
-        &mut self,
-        profile: crate::config::database::Profile,
-    ) -> Result<()> {
-        self.enqueue(Job::SelectSingboxProfile(profile))
-    }
-    pub fn reload_singbox(&mut self) -> Result<()> {
-        self.enqueue(Job::ReloadSingbox)
+    pub fn apply_profile(&mut self, profile: Profile, require_check: bool) -> Result<()> {
+        self.enqueue(Job::ApplyProfile {
+            profile,
+            require_check,
+        })
     }
     fn enqueue(&mut self, job: Job) -> Result<()> {
         ensure!(!self.closing, "Commands are shutting down");
@@ -292,12 +296,13 @@ impl Commands {
         self.cancel
             .store(command::shutdown_requested(), Ordering::Release);
         let cancel = self.cancel.clone();
+        let runtime = tokio::runtime::Handle::try_current().ok();
         self.active = Some(Active {
             id,
             query: job.is_query(),
             copy: job.is_copy(),
             discard: false,
-            worker: thread::spawn(move || job.execute(id, &cancel)),
+            worker: thread::spawn(move || job.execute(id, &cancel, runtime.as_ref())),
         });
     }
     pub fn poll(&mut self) -> Option<CommandEvent> {
@@ -366,17 +371,7 @@ fn switch_core(
     let ActionResult::Completed { display, process } = stopped else {
         bail!("Invalid stop_core result");
     };
-    let output = process.context("Failed to stop source core")?;
-    ensure!(
-        output.status.success(),
-        "stop_core failed: {}{}",
-        output.status,
-        if display == OutputMode::Silent {
-            String::new()
-        } else {
-            format!("\n{}", output.captured.diagnostic())
-        }
-    );
+    scripts::check_process_output(display, &process).context("Failed to stop source core")?;
     let report = execute(ActionRequest::Status).context("Failed to verify source core stopped")?;
     let ActionResult::Status(report) = report else {
         bail!("Invalid status_core result");
@@ -427,27 +422,7 @@ pub fn present_action(
     let ActionResult::Completed { display, process } = result else {
         return Ok(None);
     };
-    let output = match process {
-        Ok(output) => output,
-        Err(error) => bail!(
-            "{error}{}",
-            if *display == OutputMode::Silent {
-                String::new()
-            } else {
-                format!("\n{}", error.captured.diagnostic())
-            }
-        ),
-    };
-    ensure!(
-        output.status.success(),
-        "Command exited: {}{}",
-        output.status,
-        if *display == OutputMode::Silent {
-            String::new()
-        } else {
-            format!("\n{}", output.captured.diagnostic())
-        }
-    );
+    let output = scripts::check_process_output(*display, process)?;
     let title = match &target.path {
         Some(path) => format!("{}: {} ({})", target.core.id(), target.id, path.display()),
         None => format!("{}: {}", target.core.id(), target.id),

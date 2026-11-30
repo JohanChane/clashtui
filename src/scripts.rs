@@ -2,7 +2,7 @@
 mod action;
 pub mod config;
 pub(crate) mod variables;
-pub use action::{ActionRequest, ActionResult, ServiceState, StatusReport};
+pub use action::{ActionRequest, ActionResult, ServiceState, StatusReport, check_process_output};
 use anyhow::{Result, anyhow};
 pub use config::{OutputMode, ScriptConfig};
 use std::{path::Path, sync::OnceLock};

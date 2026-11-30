@@ -177,14 +177,9 @@ pub fn read_template_ppg(template_name: &str) -> anyhow::Result<ProxyProviderGro
     }
 }
 
-/// Read proxy-provider groups from the legacy standalone `template_proxy_providers.yaml`.
+/// Read proxy-provider groups from the standalone `template_proxy_providers.yaml`.
 fn read_legacy_template_proxy_providers() -> anyhow::Result<ProxyProviderGroups> {
-    let subdir = match crate::config::CONFIG.core_type() {
-        crate::config::CoreType::Mihomo => "mihomo",
-        crate::config::CoreType::Singbox => "sing-box",
-    };
-    let path = crate::config::config_dir_path()
-        .join(subdir)
+    let path = crate::config::core_data_dir(crate::config::CONFIG.core_type())
         .join("template_proxy_providers.yaml");
     if !path.exists() {
         return Ok(ProxyProviderGroups::new());
@@ -261,33 +256,6 @@ pub fn read_profile_ppg(profile_name: &str) -> anyhow::Result<ProxyProviderGroup
         })?
         .unwrap_or_default();
     Ok(groups)
-}
-
-/// Write or update `clashtui.proxy_provider_groups` in a template file.
-/// Other keys in the file are preserved unchanged.
-pub fn write_template_ppg(template_name: &str, groups: &ProxyProviderGroups) -> anyhow::Result<()> {
-    let path = TEMPLATE_PATH.join(template_name);
-    let content = std::fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read template: {}", path.display()))?;
-    let mut value: serde_yml::Value = serde_yml::from_str(&content)
-        .with_context(|| format!("Failed to parse template YAML: {}", path.display()))?;
-
-    let clashtui = value
-        .as_mapping_mut()
-        .ok_or_else(|| anyhow::anyhow!("Template is not a YAML mapping: {}", path.display()))?
-        .entry("clashtui".into())
-        .or_insert_with(|| serde_yml::Value::Mapping(serde_yml::Mapping::new()));
-
-    clashtui
-        .as_mapping_mut()
-        .ok_or_else(|| anyhow::anyhow!("clashtui key is not a mapping in: {}", path.display()))?
-        .insert("proxy_provider_groups".into(), serde_yml::to_value(groups)?);
-
-    // atomic write
-    let tmp_path = path.with_extension("yaml.tmp");
-    serde_yml::to_writer(std::fs::File::create(&tmp_path)?, &value)?;
-    std::fs::rename(&tmp_path, &path)?;
-    Ok(())
 }
 
 /// Verify that all proxy-provider files for a template profile exist.
@@ -706,85 +674,14 @@ pub async fn fetch_net_resource_statuses(
     yaml: &serde_yml::Mapping,
     with_proxy: bool,
 ) -> Vec<crate::functions::file::net_resource::NetResourceUpdate> {
-    use crate::functions::file::net_resource::{
-        ExtractNetResources, NetResourceUpdate, ResourceSection,
-    };
+    use crate::functions::file::net_resource::{ExtractNetResources, ResourceSection};
 
     let resources = yaml.extract(&[
         ResourceSection::ProxyProvider,
         ResourceSection::RuleProvider,
     ]);
-
-    if resources.is_empty() {
-        return Vec::new();
-    }
-
-    let mut handles = Vec::with_capacity(resources.len());
-    for resource in resources {
-        let url = resource.url;
-        let name = resource.name;
-        let path = std::path::PathBuf::from(&crate::config::CONFIG.cfg_file.mihomo.core.config_dir)
-            .join(&resource.path);
-        let section = resource.section;
-        handles.push(tokio::task::spawn_blocking(move || {
-            match crate::functions::restful::download::profile(&url, with_proxy) {
-                Ok(mut rdr) => {
-                    let mut buf = Vec::new();
-                    if let Err(e) = std::io::Read::read_to_end(&mut rdr, &mut buf) {
-                        return (name, url, path, section, false, Some(e.to_string()));
-                    }
-                    if let Some(parent) = path.parent()
-                        && let Err(e) = std::fs::create_dir_all(parent)
-                    {
-                        return (name, url, path, section, false, Some(e.to_string()));
-                    }
-                    if serde_yml::from_slice::<serde_yml::Mapping>(&buf).is_err() {
-                        return (
-                            name,
-                            url,
-                            path,
-                            section,
-                            false,
-                            Some("Invalid YAML format".to_string()),
-                        );
-                    }
-                    match std::fs::write(&path, &buf) {
-                        Ok(()) => (name, url, path, section, true, None),
-                        Err(e) => (name, url, path, section, false, Some(e.to_string())),
-                    }
-                }
-                Err(e) => (name, url, path, section, false, Some(e.to_string())),
-            }
-        }));
-    }
-
-    let mut statuses = Vec::with_capacity(handles.len());
-    for handle in handles {
-        let (name, url, path, section, ok, error) = match handle.await {
-            Ok(v) => v,
-            Err(e) => {
-                statuses.push(NetResourceUpdate {
-                    name: String::new(),
-                    url: String::new(),
-                    path: String::new(),
-                    section: ResourceSection::ProxyProvider,
-                    ok: false,
-                    error: Some(e.to_string()),
-                });
-                continue;
-            }
-        };
-        statuses.push(NetResourceUpdate {
-            path: path.display().to_string(),
-            name,
-            url,
-            section,
-            ok,
-            error,
-        });
-    }
-
-    statuses
+    let base_dir = std::path::Path::new(&crate::config::CONFIG.cfg_file.mihomo.core.config_dir);
+    fetch_net_resource_statuses_from_resources(&resources, base_dir, with_proxy).await
 }
 
 pub async fn fetch_net_resource_statuses_from_resources(

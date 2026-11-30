@@ -1,5 +1,5 @@
 {
-  "root": "scripts/coresrvctrl",
+  "root": "scripts",
   "actions": [
     {
       "id": "start_core",
@@ -7,7 +7,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${root}/systemd/service.sh",
+          "${root}/coresrvctrl/${backend}/service.sh",
           "start",
           "${scope}",
           "${service_name}"
@@ -20,7 +20,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${root}/systemd/service.sh",
+          "${root}/coresrvctrl/${backend}/service.sh",
           "stop",
           "${scope}",
           "${service_name}"
@@ -32,7 +32,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${root}/systemd/service.sh",
+          "${root}/coresrvctrl/${backend}/service.sh",
           "restart",
           "${scope}",
           "${service_name}"
@@ -47,7 +47,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${root}/systemd/service.sh",
+          "${root}/coresrvctrl/${backend}/service.sh",
           "reload",
           "${scope}",
           "${service_name}"
@@ -59,13 +59,12 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${root}/systemd/service.sh",
+          "${root}/coresrvctrl/${backend}/service.sh",
           "status",
           "${scope}",
           "${service_name}"
         ],
         "interactive": false,
-        "output": "silent",
         "timeout_secs": 5
       }
     },
@@ -75,7 +74,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${root}/systemd/service.sh",
+          "${root}/coresrvctrl/${backend}/service.sh",
           "enable-autostart",
           "${scope}",
           "${service_name}"
@@ -88,7 +87,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${root}/systemd/service.sh",
+          "${root}/coresrvctrl/${backend}/service.sh",
           "disable-autostart",
           "${scope}",
           "${service_name}"
@@ -100,7 +99,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${config_root}/scripts/clipboard/copy.sh",
+          "${root}/clipboard/copy.sh",
           "auto"
         ],
         "interactive": false,
@@ -114,7 +113,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${config_root}/scripts/files/open.sh",
+          "${root}/files/open.sh",
           "${path}"
         ],
         "interactive": false,
@@ -127,7 +126,7 @@
       "cmd": {
         "program": "/bin/sh",
         "args": [
-          "${config_root}/scripts/files/open.sh",
+          "${root}/files/open.sh",
           "${path}"
         ],
         "interactive": false,
