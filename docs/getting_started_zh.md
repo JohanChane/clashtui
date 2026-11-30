@@ -55,8 +55,8 @@ clashtui --config-dir /my/config/path
 | `Tab` / `Shift-Tab` | 下一个 / 上一个标签页 |
 | `q` 或 `Ctrl-c` | 退出 |
 | `?` | 显示快捷键帮助 |
-| `Ctrl-g` 再按 `c` | 打开 ClashTui 核心目录（profiles/templates） |
-| `Ctrl-g` 再按 `m` | 打开核心目录（可执行文件与 config） |
+| `Ctrl-g` 再按 `c` | 打开 ClashTui 核心目录（`~/.config/clashtui/{mihomo,sing-box}`） |
+| `Ctrl-g` 再按 `m` | 打开核心配置目录（`config.yaml` 中的 `config_dir`） |
 | `Ctrl-g` 再按 `f` | 启动/重启核心服务 |
 | `Ctrl-g` 再按 `t` | 关闭所有连接 |
 
@@ -124,7 +124,7 @@ logs:
 | `f` | 启动/重启当前核心服务 |
 | `t` | 关闭当前核心的所有连接 |
 
-编辑文件和打开目录分别使用 `scripts.json` 的 `edit_file`、`open_dir`，默认调用系统关联程序。见[文件动作](service_scripts_zh.md#文件动作)。全局与页面双键可以共享首键：例如 `app` 的 `gp` 与页面的 `gg` 同时有效，Which 面板合并显示双方候选，第二键决定执行哪个动作。应用会为每个页面和文件面板预先合成有效绑定表；执行、Which 和帮助都使用这份表。标签栏始终显示位置序号（1、2、3……），修改或取消切页快捷键不会改变序号。冲突配置在启动时拒绝，不会静默覆盖。等待第二键期间，不会再启动新的双键；Esc 或无匹配键取消双方候选，并消费该次输入。输入框和确认弹窗仍优先处理输入。
+编辑文件和打开目录分别使用 `scripts.json` 的 `edit_file`、`open_dir`，默认调用系统关联程序；配置 `nvim`、`yazi` 等终端工具见[自定义文件编辑器与目录浏览器（`scripts.json`）](#自定义文件编辑器与目录浏览器scriptsjson)，完整规范见[文件动作](service_scripts_zh.md#文件动作)。全局与页面双键可以共享首键：例如 `app` 的 `gp` 与页面的 `gg` 同时有效，Which 面板合并显示双方候选，第二键决定执行哪个动作。应用会为每个页面和文件面板预先合成有效绑定表；执行、Which 和帮助都使用这份表。标签栏始终显示位置序号（1、2、3……），修改或取消切页快捷键不会改变序号。冲突配置在启动时拒绝，不会静默覆盖。等待第二键期间，不会再启动新的双键；Esc 或无匹配键取消双方候选，并消费该次输入。输入框和确认弹窗仍优先处理输入。
 
 帮助面板中可启动全局双键，此时只使用全局候选。帮助内容超出屏幕时，使用 ↑/↓ 或 `j`/`k` 滚动，PageUp/PageDown 翻页，Home/End 跳到首尾；Esc 或其他非滚动按键关闭面板。窄终端使用单列显示。
 
@@ -319,6 +319,41 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 - 数组：整体替换（你写了哪些，最终就是哪些）
 - 数字/字符串：直接覆盖
 
+### 自定义文件编辑器与目录浏览器（`scripts.json`）
+
+文件页的编辑操作（`e` / `E`）和全局打开目录快捷键（`<C-g> c` / `<C-g> m`）对应 `CONFIG_ROOT/scripts.json` 中的 `edit_file` 和 `open_dir` 动作（默认路径：Linux/macOS 为 `~/.config/clashtui/scripts.json`，Windows 为 `%APPDATA%\clashtui\scripts.json`），默认调用系统关联的桌面程序。
+
+如果想改用 `nvim` 编辑文件、用 `yazi` 打开目录（在无桌面环境的 SSH 终端下同样可用），保留 `"root"` 及其他动作不变，将 `actions` 数组中的 `edit_file` 和 `open_dir` 替换为：
+
+```json
+{
+  "id": "edit_file",
+  "cmd": {
+    "program": "nvim",
+    "args": [
+      "${path}"
+    ],
+    "interactive": true
+  }
+},
+{
+  "id": "open_dir",
+  "cmd": {
+    "program": "yazi",
+    "args": [
+      "${path}"
+    ],
+    "interactive": true
+  }
+}
+```
+
+- 必须设置 `"interactive": true`，Clashtui 才会把当前终端交接给 `nvim` / `yazi`，退出后自动回到 TUI。
+- 确保 `nvim` 和 `yazi` 在 `PATH` 中，或在 `"program"` 中填写绝对路径。
+- `scripts.json` 仅在启动时读取一次，修改后需重启 Clashtui 生效。
+
+关于 GUI 程序配置、路径传递规则与完整字段说明，见[文件动作](service_scripts_zh.md#文件动作)。
+
 ### 配置目录完整结构
 
 ```
@@ -326,6 +361,8 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 ├── clashtui.db                     # 数据库：保存订阅列表、当前选择等
 ├── clashtui.log                    # 日志文件
 ├── config.yaml                     # 主配置
+├── scripts.json                    # 服务、剪贴板、编辑器与目录打开命令
+├── scripts/                        # 附带脚本目录
 ├── keymap.yaml                     # 自定义按键（可选）
 ├── theme.yaml                      # 自定义主题（可选）
 ├── mihomo/
@@ -346,7 +383,7 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 
 ### 核心服务动作
 
-CoreSrvCtl（按 `7`）从 `CONFIG_ROOT/scripts.json` 列出当前核心的启停、重启、自启及自定义动作，见[服务脚本](service_scripts_zh.md)。本版不提供 Switch Core／Stop All。当前核心由 `clashtui.db` 的 `core_type` 决定，修改后重启 Clashtui。
+CoreSrvCtl（按 `7`）从 `CONFIG_ROOT/scripts.json` 列出当前核心的启停、重启、自启及自定义动作，并提供 `Switch Core` 用于停止当前核心并切换 `clashtui.db` 中的 `core_type`，见[服务脚本](service_scripts_zh.md)。切换核心后重启 Clashtui 即可使用新核心。
 
 Clashtui 会自动检测当前运行的核心类型是否与设置匹配。如果不匹配，会弹窗提示并阻止显示错误数据。
 

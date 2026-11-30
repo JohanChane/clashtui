@@ -55,8 +55,8 @@ After entering the TUI, a row of tabs appears at the top, with a hint bar at the
 | `Tab` / `Shift-Tab` | Next / previous tab |
 | `q` or `Ctrl-c` | Quit |
 | `?` | Show shortcut help |
-| `Ctrl-g` then `c` | Open ClashTui core directory (profiles/templates) |
-| `Ctrl-g` then `m` | Open core directory (binary & config) |
+| `Ctrl-g` then `c` | Open ClashTui core directory (`~/.config/clashtui/{mihomo,sing-box}`) |
+| `Ctrl-g` then `m` | Open core config directory (`config_dir` from `config.yaml`) |
 | `Ctrl-g` then `f` | Start/restart core service |
 | `Ctrl-g` then `t` | Close all connections |
 
@@ -124,7 +124,7 @@ The default global `<C-g>` shortcuts work on every page. Press Ctrl+g to show th
 | `f` | Start/restart the active core service |
 | `t` | Close all connections on the active core |
 
-File editing and directory actions use `scripts.json` actions `edit_file` and `open_dir`, defaulting to the system associated application. See [file actions](service_scripts_en.md#file-actions). Global and page chords can share a first key: for example, `gp` in `app` and `gg` on a page both remain available. The Which panel combines their candidates, and the second key selects the action. An effective binding map is compiled for each page and file pane. Dispatch, Which, and help all use that map. Tab labels always show their positions (1, 2, 3, ...), even when tab shortcuts are rebound or unbound. Conflicting configurations are rejected at startup instead of silently shadowing a binding. A pending second key cannot start another chord. Esc or an unmatched key cancels both scopes and consumes that input. Input and confirmation popups retain priority.
+File editing and directory actions use `scripts.json` actions `edit_file` and `open_dir`, defaulting to the system associated application. See [Custom File Editor and Directory Opener (`scripts.json`)](#custom-file-editor-and-directory-opener-scriptsjson) for terminal tools like `nvim` and `yazi`, or [file actions](service_scripts_en.md#file-actions) for the full specification. Global and page chords can share a first key: for example, `gp` in `app` and `gg` on a page both remain available. The Which panel combines their candidates, and the second key selects the action. An effective binding map is compiled for each page and file pane. Dispatch, Which, and help all use that map. Tab labels always show their positions (1, 2, 3, ...), even when tab shortcuts are rebound or unbound. Conflicting configurations are rejected at startup instead of silently shadowing a binding. A pending second key cannot start another chord. Esc or an unmatched key cancels both scopes and consumes that input. Input and confirmation popups retain priority.
 
 Global chords also work from the help panel, using only global candidates in that context. When help exceeds the screen height, scroll with Up/Down or `j`/`k`, use PageUp/PageDown to move a page, or Home/End to reach the beginning or end. Esc or another non-scrolling key closes help. Narrow terminals use a single column.
 
@@ -319,6 +319,41 @@ Override rules:
 - Arrays: full replacement (what you write is exactly what you get)
 - Numbers/Strings: direct override
 
+### Custom File Editor and Directory Opener (`scripts.json`)
+
+File editing (`e` / `E` in Files) and global directory shortcuts (`<C-g> c` / `<C-g> m`) run the `edit_file` and `open_dir` actions in `CONFIG_ROOT/scripts.json` (default: `~/.config/clashtui/scripts.json` on Linux/macOS, `%APPDATA%\clashtui\scripts.json` on Windows). By default, they open the system's associated desktop application.
+
+To use terminal tools such as `nvim` and `yazi` instead (also works over SSH without a desktop session), replace the `edit_file` and `open_dir` entries inside `actions` while keeping `"root"` and the other actions unchanged:
+
+```json
+{
+  "id": "edit_file",
+  "cmd": {
+    "program": "nvim",
+    "args": [
+      "${path}"
+    ],
+    "interactive": true
+  }
+},
+{
+  "id": "open_dir",
+  "cmd": {
+    "program": "yazi",
+    "args": [
+      "${path}"
+    ],
+    "interactive": true
+  }
+}
+```
+
+- Set `"interactive": true` so Clashtui hands over the current terminal and returns to the TUI after `nvim` or `yazi` exits.
+- Make sure `nvim` and `yazi` are in `PATH`, or specify absolute paths in `"program"`.
+- Restart Clashtui after editing `scripts.json` (it is loaded once at startup).
+
+For GUI tools, path quoting, and full action options, see [file actions](service_scripts_en.md#file-actions).
+
 ### Config Directory Full Structure
 
 ```
@@ -326,6 +361,8 @@ Override rules:
 ├── clashtui.db                     # Database: saves profile list, current selection, etc.
 ├── clashtui.log                    # Log file
 ├── config.yaml                     # Main config
+├── scripts.json                    # Service, clipboard, editor, and directory commands
+├── scripts/                        # Bundled helper scripts
 ├── keymap.yaml                     # Custom key bindings (optional)
 ├── theme.yaml                      # Custom theme (optional)
 ├── mihomo/
@@ -346,7 +383,7 @@ Override rules:
 
 ### Core service actions
 
-CoreSrvCtl (press `7`) lists actions for the configured core from `CONFIG_ROOT/scripts.json`: start, stop, restart, autostart and custom actions. See [service scripts](service_scripts_en.md). Switch Core and Stop All are not provided. The selected core is `core_type` in `clashtui.db`; restart Clashtui after changing it.
+CoreSrvCtl (press `7`) lists actions for the configured core from `CONFIG_ROOT/scripts.json` (start, stop, restart, autostart, and custom actions), plus `Switch Core` to stop the current core and switch `core_type` in `clashtui.db`. See [service scripts](service_scripts_en.md). After switching cores, restart Clashtui to use the new core.
 
 Clashtui automatically detects whether the currently running core type matches the configured one. If there's a mismatch, a popup will warn you and prevent displaying incorrect data.
 
