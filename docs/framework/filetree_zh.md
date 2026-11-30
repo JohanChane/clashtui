@@ -2,6 +2,7 @@
 
 框架图索引（Excalidraw）：
 - [overview_zh.excalidraw](overview_zh.excalidraw) — 全局分层、启动分流与 TUI 核心骨架总览
+- [action_zh.excalidraw](action_zh.excalidraw) — TUI 按键优先级消费路由、跨线程异步回流通道与统一重绘
 - [event_zh.excalidraw](event_zh.excalidraw) — TUI 页面生命周期、定时 `Tick` 与广播事件闭环
 - [script_zh.excalidraw](script_zh.excalidraw) — 命令与外部脚本三层封装（TUI / CLI / `scripts` / `command`）
 - [terminal_zh.excalidraw](terminal_zh.excalidraw) — 交互命令切出 TUI 的终端交接与四线程协调时序
