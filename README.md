@@ -16,26 +16,20 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 
 ## Features
 
-- **Dual Core Support** — Compatible with both Mihomo and sing-box; switch anytime in the UI
-- **Subscription Management** — Supports File, URL, and Template (ClashTui template) profile types
-- **Proxy Switching** — Switch by group or by node, with latency testing
-- **Connection Monitoring** — View all active connections in real time; close individual or all connections
-- **Service Control** — Manage core start, stop, and restart via systemd
-- **Log Viewing** — View core logs in real time within the interface
-- **CLI Mode** — Supports `profile`, `mode`, `service`, `update` subcommands for scripting and automation
-- **Config Override** — Override final config via `core_override_config` without modifying original subscription files
+- **Dual Core Support** — Supports both Mihomo and sing-box cores
+- **Multi-Platform Support**:
+  - Linux
+  - macOS
+  - Windows
+- **RESTful Dashboard** — Group/node switching with latency testing, real-time connection monitoring and closing, live core logs, traffic stats, and mode settings
+- **Subscription & Service Management** — Import and update File, URL, and Template profiles with non-destructive `core_override_config` overrides; control cross-platform core services and customize actions via `scripts.json`
 - **Template System** — Auto-generate config files using templates + proxy node groups, with variable expansion (recommended for sing-box to avoid configuration version issues)
+- **CLI Mode** — Supports `profile`, `mode`, `service`, `update` subcommands for scripting and automation
+- **SSH Friendly** — Runs purely in the terminal with no desktop environment required, ideal for headless servers or routers over SSH (supports `nvim`, `yazi`, and OSC 52 clipboard via `scripts.json`)
 - **Custom Key Bindings** — Customize shortcuts for each tab via `keymap.yaml`
-- **Clipboard** — Copy subscription URLs with `y s` and file paths with `y p` in File; supports custom scripts and OSC 52 over SSH. See [script guide (中文)](docs/script/files_clipboard_zh.md).
-- **Custom themes** - user-definable via theme.yaml
-- **which panel** - convenient for user operations
-- **Supports fzf** - users can use fzf for selection
-
-## Supported Platforms
-
--   [x] Linux
--   [x] macOs
--   [x] Windows
+- **Custom Themes** — User-definable via `theme.yaml`
+- **which panel** — Convenient shortcut hints for user operations
+- **Supports fzf** — Use `fzf` for fuzzy selection
 
 ## Installation
 
