@@ -1,5 +1,6 @@
 use super::*;
 use crate::functions::file::template::*;
+use crate::tui::widget::footer::Footer;
 use ratatui::style::Style;
 use std::cell::Cell;
 
@@ -174,19 +175,15 @@ impl Page for Template {
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 
-        let block = Block::bordered()
-            .border_style(if is_focused {
-                section.border
-            } else {
-                unfocused_border
-            })
-            .title(Self::TITLE);
-
-        let block = if let Some(filter) = self.filter.as_ref() {
-            block.title_bottom(Line::raw(format!(" {filter} ")).right_aligned().reversed())
-        } else {
-            block
-        };
+        let block = Footer::new().filter(self.filter.as_deref()).apply(
+            Block::bordered()
+                .border_style(if is_focused {
+                    section.border
+                } else {
+                    unfocused_border
+                })
+                .title(Self::TITLE),
+        );
 
         let iter = self
             .items
@@ -344,5 +341,33 @@ mod tests {
             .draw(|frame| content.render(frame, frame.area(), &mut state, true))
             .unwrap();
         assert_eq!(state.selected(), Some(1));
+    }
+
+    #[test]
+    fn filter_badge_uses_slash_prefix_and_outer_padding() {
+        use ratatui::style::Modifier;
+
+        let content = Template {
+            items: vec!["my-tpl".into()],
+            filter: Some(" tpl".into()),
+            ..Template::default()
+        };
+        let mut state = ListState::default();
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..60).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(bottom.ends_with("─  /  tpl  ┘"), "bottom: {bottom:?}");
+        let start = bottom[..bottom.find(" /  tpl ").unwrap()].chars().count();
+        let end = start + " /  tpl ".chars().count();
+        assert!(
+            !buf[((start - 1) as u16, 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(buf[(start as u16, 9)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(end as u16, 9)].modifier.contains(Modifier::REVERSED));
     }
 }

@@ -2,6 +2,7 @@ use super::super::dev::*;
 use super::content::Proxies;
 use super::tree::{NodeType, SortMode};
 use crate::tui::theme::Theme;
+use crate::tui::widget::footer::Footer;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem};
 
@@ -30,7 +31,7 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
         let spinner = ['|', '/', '-', '\\'];
         let c = spinner[(elapsed / 100) % 4];
         let msg = content.error.as_deref().unwrap_or("Testing...");
-        format!(" {c} {msg}")
+        format!("{c} {msg}")
     });
 
     if content.tree.is_empty() {
@@ -76,43 +77,35 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
         }
     };
 
-    // Build footer
-    let mut footer_parts: Vec<String> = Vec::new();
-
     // Sort indicator
-    if current < all_nodes.len() {
+    let sort_label = if current < all_nodes.len() {
         let node = &all_nodes[current];
         let group_resolved: Option<&str> = match node.node_type {
             NodeType::Folder => Some(node.name.as_str()),
             NodeType::Link | NodeType::File => node.parent.as_deref(),
         };
-        if let Some(gname) = group_resolved
-            && let Some(idx) = content.tree.find_folder_index(gname)
-        {
-            match content.tree.nodes[idx].sort_mode {
-                SortMode::ByDelay => footer_parts.push("delay ".to_owned()),
-                SortMode::ByName => footer_parts.push("name ".to_owned()),
-                SortMode::None => {}
-            }
-        }
-    }
-
-    // Filter indicator
-    if let Some(ref f) = content.filter {
-        footer_parts.push(format!("/ {f} "));
-    }
-
-    let footer = footer_parts.join("");
-
-    let block = if let Some(ref s) = spinner_str {
-        block.title_bottom(Line::raw(s.as_str()))
-    } else if let Some(ref error) = content.error {
-        block.title_bottom(Line::raw(error.as_str()))
-    } else if !footer.is_empty() {
-        block.title_bottom(Line::raw(footer).right_aligned().reversed())
+        group_resolved
+            .and_then(|gname| content.tree.find_folder_index(gname))
+            .map(|idx| match content.tree.nodes[idx].sort_mode {
+                SortMode::ByDelay => "delay",
+                SortMode::ByName => "name",
+                SortMode::None => "",
+            })
+            .unwrap_or("")
     } else {
-        block
+        ""
     };
+
+    let left = spinner_str
+        .as_deref()
+        .or(content.error.as_deref())
+        .unwrap_or("");
+
+    let block = Footer::new()
+        .left(left)
+        .filter(content.filter.as_deref())
+        .status(sort_label)
+        .apply(block);
 
     let items: Vec<ListItem> = filtered_indices
         .iter()
@@ -257,5 +250,62 @@ mod tests {
             .collect();
         assert!(screen.contains("test the parent group instead"));
         assert!(screen.contains("Select"));
+    }
+
+    #[test]
+    fn left_status_coexists_with_filter_and_sort_and_yields_to_notice() {
+        use crate::tui::widget::footer::{render_notice, with_notice_guard};
+        use ratatui::style::{Modifier, Style};
+
+        let catalog: ProxyCatalog = serde_json::from_str(include_str!(
+            "../../../../tests/apidata/mihomo/provider-groups.json"
+        ))
+        .unwrap();
+        let mut tree = ProxyTree::build(catalog.clone());
+        let folder = tree.find_folder_index("Select").unwrap();
+        tree.nodes[folder].sort_mode = SortMode::ByDelay;
+        let content = Proxies {
+            tree,
+            proxies: catalog,
+            error: Some("Multiple proxies named node; test the parent group instead".into()),
+            filter: Some("hk".into()),
+            testing_since: None,
+            ..Default::default()
+        };
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        let mut state = ListState::default().with_selected(Some(folder));
+        terminal
+            .draw(|frame| render(&content, frame, frame.area(), &mut state))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row: String = (0..100).map(|x| buf[(x, 11)].symbol()).collect();
+        assert!(
+            row.starts_with("└ Multiple proxies named node; test the parent group instead ─"),
+            "row: {row:?}"
+        );
+        assert!(row.ends_with("─  / hk  delay ┘"), "row: {row:?}");
+
+        let filter_start = row[..row.find(" / hk ").unwrap()].chars().count() as u16;
+        let delay_start = row[..row.find("delay").unwrap()].chars().count() as u16;
+        assert!(
+            buf[(filter_start, 11)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(!buf[(delay_start, 11)].modifier.contains(Modifier::REVERSED));
+
+        // Short global notice suppresses the long left error, preventing trailing residue.
+        terminal
+            .draw(|frame| {
+                with_notice_guard(true, || render(&content, frame, frame.area(), &mut state));
+                render_notice(frame, frame.area(), "Copied", Style::default());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row: String = (0..100).map(|x| buf[(x, 11)].symbol()).collect();
+        assert!(row.starts_with("└ Copied ─"), "row: {row:?}");
+        assert!(!row.contains("Multiple proxies"), "row: {row:?}");
+        assert!(row.ends_with("─  / hk  delay ┘"), "row: {row:?}");
     }
 }

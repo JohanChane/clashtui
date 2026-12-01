@@ -1,6 +1,6 @@
 use super::dev::*;
 use crate::functions::restful::connection::{self, Conn};
-use ratatui::text::Line;
+use crate::tui::widget::footer::Footer;
 use ratatui::widgets::{Cell, Row, Table};
 use std::cell::Cell as SelectionCell;
 use std::collections::HashMap;
@@ -419,23 +419,13 @@ impl Page for Connections {
             .border_style(section.border)
             .title(Self::TITLE);
 
-        let mut title = if let Some(filter) = self.filter.as_ref() {
-            format!(" / {filter} ")
-        } else {
-            String::new()
-        };
-        if self.paused {
-            title.push_str(" [PAUSED]");
-        }
-        let block = if title.is_empty() {
-            block
-        } else {
-            block.title_bottom(Line::raw(title).right_aligned().reversed())
-        };
+        let footer = Footer::new()
+            .filter(self.filter.as_deref())
+            .paused(self.paused);
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.display_rows.is_empty() {
-            let widget =
-                ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or("")).block(block);
+            let widget = ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or(""))
+                .block(footer.apply(block));
             f.render_widget(widget, area);
             return;
         }
@@ -537,7 +527,7 @@ impl Page for Connections {
         let highlight_style = section.highlight;
         let table = Table::new(rows, widths)
             .header(header)
-            .block(block.title_bottom(Line::raw(count_text).right_aligned()))
+            .block(footer.status(count_text).apply(block))
             .row_highlight_style(highlight_style);
 
         if let Some(selected) = self.row.get() {
@@ -727,5 +717,64 @@ mod tests {
         content.display_rows.pop();
         content.apply_finder_target();
         assert_eq!(content.row.get(), None);
+    }
+
+    #[test]
+    fn footer_separates_reversed_badges_from_plain_count_and_handles_empty_error() {
+        use ratatui::{Terminal, backend::TestBackend, style::Modifier};
+
+        let content = Connections {
+            display_rows: vec![row("1"), row("2")],
+            filter: Some("same".into()),
+            paused: true,
+            sort_state: SortState {
+                column: Some(SortColumn::DlSpeed),
+                direction: SortDirection::Descending,
+            },
+            ..Connections::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|f| content.render(f, f.area(), &mut (), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..80).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(
+            bottom.ends_with("─  / same   PAUSED  2/2 conns (DL ▼) ┘"),
+            "bottom: {bottom:?}"
+        );
+        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            buf[(col(" / same "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            buf[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            !buf[(col("2/2 conns"), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+
+        let err_content = Connections {
+            error: Some("Core is not running".into()),
+            filter: Some("api".into()),
+            paused: true,
+            ..Connections::default()
+        };
+        terminal
+            .draw(|f| err_content.render(f, f.area(), &mut (), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..80).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(
+            bottom.ends_with("─  / api   PAUSED  ┘"),
+            "bottom: {bottom:?}"
+        );
+        assert!(!bottom.contains("conns"), "bottom: {bottom:?}");
     }
 }

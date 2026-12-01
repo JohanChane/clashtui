@@ -1,4 +1,4 @@
-use crate::tui::{key::ChordView, theme::Theme};
+use crate::tui::{key::ChordView, theme::Theme, widget::footer::Footer};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -38,13 +38,13 @@ fn render_panel(f: &mut Frame, area: Rect, hints: &ChordView<'_>, accent: Style)
     };
     let hidden = hints.bindings().len().saturating_sub(rows * cols);
     let footer = if hidden == 0 {
-        " Esc cancel ".to_owned()
+        "Esc cancel".to_owned()
     } else {
-        format!(" Esc cancel | +{hidden} more ")
+        format!("Esc cancel | +{hidden} more")
     };
-    let block = Block::bordered()
-        .title(format!(" Which? {} ", hints.prefix))
-        .title_bottom(Line::raw(footer).right_aligned());
+    let block = Footer::new()
+        .status(footer)
+        .apply(Block::bordered().title(format!(" Which? {} ", hints.prefix)));
     let inner = block.inner(popup);
     f.render_widget(Clear, popup);
     f.render_widget(block, popup);
@@ -110,7 +110,7 @@ mod tests {
         assert!(text.contains("Which? g"));
         assert!(text.contains("0  Custom action 0"));
         assert!(text.contains("1  Custom action 1"));
-        assert!(text.contains("Esc cancel"));
+        assert!(text.contains("─ Esc cancel ┘"));
     }
 
     #[test]

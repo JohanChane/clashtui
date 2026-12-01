@@ -1,6 +1,7 @@
 use super::dev::*;
 use crate::config::CONFIG;
 use crate::functions::restful::api_log::{self, LogEntry};
+use crate::tui::widget::footer::Footer;
 use ratatui::text::Line;
 use ratatui::widgets::{List, ListItem};
 use std::cell::Cell;
@@ -364,23 +365,16 @@ impl Page for Logs {
         {
             self.scroll.set(index);
         }
-        let block = Block::bordered()
-            .border_style(Theme::get().section("logs").border)
-            .title(Self::TITLE);
-
-        let mut title_parts = Vec::new();
-        title_parts.push(self.subscription_level.lock().unwrap().clone());
-        if let Some(ref filter) = self.filter {
-            title_parts.push(format!(" / {filter} "));
-        }
-        if self.paused.load(Ordering::Relaxed) {
-            title_parts.push(" [PAUSED]".to_owned());
-        }
-        let block = if !title_parts.is_empty() {
-            block.title_bottom(Line::raw(title_parts.join(" ")).right_aligned().reversed())
-        } else {
-            block
-        };
+        let level = self.subscription_level.lock().unwrap().clone();
+        let block = Footer::new()
+            .filter(self.filter.as_deref())
+            .paused(self.paused.load(Ordering::Relaxed))
+            .status(level)
+            .apply(
+                Block::bordered()
+                    .border_style(Theme::get().section("logs").border)
+                    .title(Self::TITLE),
+            );
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.buffer.is_empty() {
             let widget =
@@ -552,8 +546,63 @@ mod tests {
         let footer: String = (0..60)
             .map(|x| terminal.backend().buffer()[(x, 9)].symbol())
             .collect();
-        assert!(footer.contains("debug"));
+        assert!(footer.ends_with("─  PAUSED  debug ┘"), "footer: {footer:?}");
         assert!(!footer.contains("silent"));
+        let col = |needle: &str| footer[..footer.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            !terminal.backend().buffer()[(col("debug"), 9)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+        assert!(
+            terminal.backend().buffer()[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+    }
+
+    #[test]
+    fn footer_separates_filter_and_paused_badges_from_plain_level() {
+        use ratatui::style::Modifier;
+
+        let mut logs = Logs {
+            filter: Some("tun".into()),
+            ..Logs::default()
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| logs.render(frame, frame.area(), &mut (), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..60).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(
+            bottom.ends_with("─  / tun   PAUSED  info ┘"),
+            "bottom: {bottom:?}"
+        );
+        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            buf[(col(" / tun "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            buf[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(!buf[(col("info"), 9)].modifier.contains(Modifier::REVERSED));
+
+        logs.filter = None;
+        logs.paused.store(false, Ordering::Relaxed);
+        terminal
+            .draw(|frame| logs.render(frame, frame.area(), &mut (), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..60).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(bottom.ends_with("─ info ┘"), "bottom: {bottom:?}");
+        let info_x = bottom[..bottom.find("info").unwrap()].chars().count() as u16;
+        assert!(!buf[(info_x, 9)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]

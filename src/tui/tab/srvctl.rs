@@ -2,6 +2,7 @@ use super::dev::*;
 use crate::{
     config::CoreType,
     scripts::{ActionDefinition, ActionRequest, ScriptConfig, ServiceState},
+    tui::widget::footer::Footer,
 };
 use ratatui::widgets::ListItem;
 use std::sync::Arc;
@@ -116,10 +117,7 @@ impl Page for SrvCtlContent {
         }
     }
     fn render(&self, frame: &mut Frame, area: Rect, state: &mut Self::State, _: bool) {
-        use ratatui::{
-            text::{Line, Span},
-            widgets::Paragraph,
-        };
+        use ratatui::{text::Span, widgets::Paragraph};
         if state.selected().is_none() {
             state.select(Some(0));
         }
@@ -147,10 +145,11 @@ impl Page for SrvCtlContent {
                 text
             });
         }
-        let block = Block::bordered()
-            .border_style(section.border)
-            .title(format!("{} — {}", Self::TITLE, self.core))
-            .title_bottom(Line::from(status).right_aligned());
+        let block = Footer::new().spans(status).apply(
+            Block::bordered()
+                .border_style(section.border)
+                .title(format!("{} — {}", Self::TITLE, self.core)),
+        );
         if let Some(error) = &self.error {
             frame.render_widget(
                 Paragraph::new(error.as_str())
@@ -175,5 +174,30 @@ impl Page for SrvCtlContent {
             inner,
             state,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend, style::Modifier};
+
+    #[test]
+    fn footer_pads_dual_core_status_between_border_and_corner() {
+        let content = SrvCtlContent::default();
+        let mut state = ListState::default();
+        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..60).map(|x| buf[(x, 7)].symbol()).collect();
+        assert!(
+            bottom.ends_with("─ ► mihomo: ...   sing-box: ... ┘"),
+            "bottom: {bottom:?}"
+        );
+        for x in 0..60 {
+            assert!(!buf[(x, 7)].modifier.contains(Modifier::REVERSED));
+        }
     }
 }

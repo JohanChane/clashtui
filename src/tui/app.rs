@@ -184,20 +184,19 @@ impl App {
         let shown = self.hub.shown_index() as u8;
         render_tabbar(tab_titles(self.hub.titles()), shown, f, chunks[0]);
 
-        self.hub.shown().render(f, chunks[1]);
+        let now = std::time::Instant::now();
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|(message, until)| *until > now && !message.trim().is_empty())
+            .map(|(message, _)| message.as_str());
 
-        if let Some((message, until)) = &self.notice
-            && *until > std::time::Instant::now()
-        {
-            let area = f.area();
-            let notice =
-                ratatui::layout::Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
-            f.render_widget(ratatui::widgets::Clear, notice);
-            f.render_widget(
-                ratatui::widgets::Paragraph::new(message.as_str())
-                    .style(theme::Theme::get().popup.text),
-                notice,
-            );
+        widget::footer::with_notice_guard(notice.is_some(), || {
+            self.hub.shown().render(f, chunks[1]);
+        });
+
+        if let Some(message) = notice {
+            widget::footer::render_notice(f, chunks[1], message, theme::Theme::get().popup.text);
         }
 
         if let Some(hints) = hints {

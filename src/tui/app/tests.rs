@@ -123,18 +123,40 @@ fn offline_profile_apply_shows_bottom_notice_without_popup() {
 
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
     terminal.draw(|f| app.render(f)).unwrap();
-    let bottom_row: String = (0..80)
-        .map(|x| terminal.backend().buffer()[(x, 9)].symbol())
-        .collect();
-    assert!(bottom_row.contains(expected), "bottom row: {bottom_row:?}");
+    let bottom_row = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>| -> String {
+        (0..80)
+            .map(|x| terminal.backend().buffer()[(x, 9)].symbol())
+            .collect()
+    };
+    let row = bottom_row(&terminal);
+    assert!(
+        row.starts_with(&format!("└ {expected} ─")),
+        "bottom row: {row:?}"
+    );
+    assert!(row.ends_with('┘'), "bottom row: {row:?}");
 
-    // Expired notice is cleared during sync.
+    // Switch to Logs tab: notice stays embedded bottom-left without erasing right-aligned state.
+    app.switch_tab(TabTarget::Logs as u8);
+    terminal.draw(|f| app.render(f)).unwrap();
+    let row = bottom_row(&terminal);
+    assert!(
+        row.starts_with(&format!("└ {expected} ─")),
+        "bottom row: {row:?}"
+    );
+    assert!(row.ends_with("─  PAUSED  info ┘"), "bottom row: {row:?}");
+
+    // Expired notice is cleared during sync and restores the bottom border.
     app.notice = Some((
         expected.into(),
         std::time::Instant::now() - std::time::Duration::from_secs(1),
     ));
     app.sync();
     assert!(app.notice.is_none());
+    terminal.draw(|f| app.render(f)).unwrap();
+    let row = bottom_row(&terminal);
+    assert!(row.starts_with("└─"), "bottom row: {row:?}");
+    assert!(!row.contains(expected), "bottom row: {row:?}");
+    assert!(row.ends_with("─  PAUSED  info ┘"), "bottom row: {row:?}");
 
     std::fs::remove_dir_all(root).unwrap();
 }
