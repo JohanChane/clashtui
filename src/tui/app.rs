@@ -14,6 +14,7 @@ use widget::help::HelpPanel;
 
 // 50fps
 const TICK_RATE: std::time::Duration = std::time::Duration::from_millis(20);
+const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(4);
 pub(super) static FULL_RENDER: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub(super) static SPINNER_FRAME: AtomicU8 = AtomicU8::new(0);
 pub(crate) static QUIT: AtomicBool = AtomicBool::new(false);
@@ -24,7 +25,7 @@ pub struct App {
     pending_apply: Option<crate::config::database::Profile>,
     status_due: [std::time::Instant; 2],
     next_status: usize,
-    copy_notice: Option<(&'static str, std::time::Instant)>,
+    notice: Option<(String, std::time::Instant)>,
     popup: PopUp,
     help: HelpPanel,
     input: key::Matcher<'static>,
@@ -46,7 +47,7 @@ impl App {
             pending_apply: None,
             status_due: [std::time::Instant::now(); 2],
             next_status: crate::config::CONFIG.core_type().index(),
-            copy_notice: None,
+            notice: None,
             popup: PopUp::default(),
             help: HelpPanel::default(),
             input: key::Matcher::new(key::keymaps()),
@@ -185,14 +186,18 @@ impl App {
 
         self.hub.shown().render(f, chunks[1]);
 
-        if let Some((message, until)) = self.copy_notice
-            && until > std::time::Instant::now()
+        if let Some((message, until)) = &self.notice
+            && *until > std::time::Instant::now()
         {
             let area = f.area();
             let notice =
                 ratatui::layout::Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
             f.render_widget(ratatui::widgets::Clear, notice);
-            f.render_widget(ratatui::widgets::Paragraph::new(message), notice);
+            f.render_widget(
+                ratatui::widgets::Paragraph::new(message.as_str())
+                    .style(theme::Theme::get().popup.text),
+                notice,
+            );
         }
 
         if let Some(hints) = hints {
@@ -263,6 +268,10 @@ impl App {
         event::emit(event::CoreEvent::ServiceCommandDone);
     }
 
+    fn show_notice(&mut self, message: impl Into<String>) {
+        self.notice = Some((message.into(), std::time::Instant::now() + NOTICE_DURATION));
+    }
+
     fn finish_script_action(
         &mut self,
         target: &commands::ScriptTarget,
@@ -272,17 +281,58 @@ impl App {
             self.invalidate_service_status(target.core);
         }
         if let Some(message) = commands::present(target, result)? {
-            self.copy_notice = Some((
-                message,
-                std::time::Instant::now() + std::time::Duration::from_secs(3),
-            ));
+            self.show_notice(message);
         }
         Ok(())
+    }
+
+    fn profile_applied(
+        &mut self,
+        core: crate::config::CoreType,
+        saved: bool,
+        result: &anyhow::Result<crate::functions::service::CoreReloadOutcome>,
+    ) {
+        if saved {
+            event::emit(event::FileEvent::ProfilesChanged);
+        }
+        match result {
+            Ok(crate::functions::service::CoreReloadOutcome::Saved) => {
+                self.show_notice(format!("Profile saved ({core} service is not running)"));
+            }
+            Ok(crate::functions::service::CoreReloadOutcome::ReloadedApi) => {
+                event::emit(event::CoreEvent::ConfigChanged);
+            }
+            Ok(crate::functions::service::CoreReloadOutcome::ReloadedScript(action_result)) => {
+                self.invalidate_service_status(core);
+                let target = commands::ScriptTarget {
+                    core,
+                    id: crate::scripts::id::RELOAD_CORE.into(),
+                    path: None,
+                    copy: false,
+                    changes_service: true,
+                };
+                match commands::present_action(&target, action_result) {
+                    Ok(_) => event::emit(event::CoreEvent::ConfigChanged),
+                    Err(error) => Confirm::err(format!(
+                        "Config saved, but {} reload_core failed: {error:#}",
+                        core.id()
+                    )),
+                }
+            }
+            Err(error) => Confirm::err(commands::error_text(error)),
+        }
     }
 
     fn sync(&mut self) {
         if self.switched_core.is_some() {
             return;
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, until)| *until <= std::time::Instant::now())
+        {
+            self.notice = None;
         }
         SPINNER_FRAME.fetch_add(1, Ordering::Relaxed);
         while let Some(event) = self.commands.poll() {
@@ -296,37 +346,7 @@ impl App {
                     saved,
                     result,
                     ..
-                } => {
-                    if *saved {
-                        event::emit(event::FileEvent::ProfilesChanged);
-                    }
-                    match result {
-                        Ok(crate::functions::service::CoreReloadOutcome::Saved) => (),
-                        Ok(crate::functions::service::CoreReloadOutcome::ReloadedApi) => {
-                            event::emit(event::CoreEvent::ConfigChanged);
-                        }
-                        Ok(crate::functions::service::CoreReloadOutcome::ReloadedScript(
-                            action_result,
-                        )) => {
-                            self.invalidate_service_status(*core);
-                            let target = commands::ScriptTarget {
-                                core: *core,
-                                id: crate::scripts::id::RELOAD_CORE.into(),
-                                path: None,
-                                copy: false,
-                                changes_service: true,
-                            };
-                            match commands::present_action(&target, action_result) {
-                                Ok(_) => event::emit(event::CoreEvent::ConfigChanged),
-                                Err(error) => Confirm::err(format!(
-                                    "Config saved, but {} reload_core failed: {error:#}",
-                                    core.id()
-                                )),
-                            }
-                        }
-                        Err(error) => Confirm::err(commands::error_text(error)),
-                    }
-                }
+                } => self.profile_applied(*core, *saved, result),
                 CommandEvent::Script { target, result, .. } => {
                     if let Err(error) = self.finish_script_action(target, result) {
                         Confirm::err(format!("{error:#}"));

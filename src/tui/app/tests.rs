@@ -80,6 +80,66 @@ fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
 }
 
 #[test]
+fn offline_profile_apply_shows_bottom_notice_without_popup() {
+    use crate::config::CoreType;
+    use crate::functions::service::CoreReloadOutcome;
+    const CHILD: &str = "CLASHTUI_TEST_PROFILE_SAVED_NOTICE";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tui::app::tests::offline_profile_apply_shows_bottom_notice_without_popup",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("clashtui-saved-notice-{}", fastrand::u64(..)));
+    crate::config::init(Some(root.clone())).unwrap();
+    key::load().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let mut app = App::new();
+
+    app.profile_applied(CoreType::Singbox, true, &Ok(CoreReloadOutcome::ReloadedApi));
+    assert!(app.notice.is_none());
+
+    app.profile_applied(CoreType::Singbox, true, &Ok(CoreReloadOutcome::Saved));
+    let expected = "Profile saved (sing-box service is not running)";
+    assert_eq!(app.notice.as_ref().map(|(m, _)| m.as_str()), Some(expected));
+    app.popup.sync();
+    assert!(!app.popup.check());
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+    terminal.draw(|f| app.render(f)).unwrap();
+    let bottom_row: String = (0..80)
+        .map(|x| terminal.backend().buffer()[(x, 9)].symbol())
+        .collect();
+    assert!(bottom_row.contains(expected), "bottom row: {bottom_row:?}");
+
+    // Expired notice is cleared during sync.
+    app.notice = Some((
+        expected.into(),
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    ));
+    app.sync();
+    assert!(app.notice.is_none());
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn default_global_chords_execute_and_clear_pending_state() {
     let (map, docs) = compile_globals("[]").unwrap();
     let mut input = Matcher::new(&map);
