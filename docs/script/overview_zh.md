@@ -31,6 +31,8 @@ CONFIG_ROOT/
 ├── config.yaml                 # 主配置（只存服务名和核心路径，不存脚本设置）
 ├── scripts.json                # 动作配置文件（你主要改这个文件）
 └── scripts/                    # 自带脚本所在文件夹
+    ├── lib/                    # 公共 Shell 库（Linux / macOS）
+    │   └── clashtui.sh
     ├── coresrvctrl/            # 核心服务控制脚本（按系统安装其中一种）
     │   ├── systemd/service.sh
     │   ├── openrc/service.sh
@@ -70,6 +72,7 @@ CONFIG_ROOT/
 如果你没有用安装脚本，而是手动复制二进制文件部署，请从源码仓库的 `contrib/scripts/` 目录按下面两步复制文件：
 
 1. **复制脚本文件到 `CONFIG_ROOT/scripts/` 对应子目录**：
+   - 公共库（Linux / macOS）：复制 `contrib/scripts/lib/clashtui.sh` 到 `CONFIG_ROOT/scripts/lib/`
    - 服务脚本：从 `contrib/scripts/coresrvctrl/` 复制当前系统对应的文件夹（如 `systemd/service.sh`，Windows 复制 `windows/service.ps1` 和 `windows/sysproxy.ps1`）
    - 剪贴板脚本：复制 `contrib/scripts/clipboard/copy.sh`（Unix）或 `copy.ps1`（Windows）到 `CONFIG_ROOT/scripts/clipboard/`
    - 文件打开脚本：复制 `contrib/scripts/files/open.sh`（Unix）或 `open.ps1`（Windows）到 `CONFIG_ROOT/scripts/files/`

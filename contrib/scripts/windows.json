@@ -8,6 +8,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -16,7 +17,9 @@
           "start",
           "-ServiceName",
           "${service_name}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -26,6 +29,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -34,7 +38,9 @@
           "stop",
           "-ServiceName",
           "${service_name}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -43,6 +49,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -51,7 +58,9 @@
           "restart",
           "-ServiceName",
           "${service_name}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -63,6 +72,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -71,7 +81,9 @@
           "reload",
           "-ServiceName",
           "${service_name}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -100,6 +112,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -108,7 +121,9 @@
           "enable-autostart",
           "-ServiceName",
           "${service_name}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -118,6 +133,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -126,7 +142,9 @@
           "disable-autostart",
           "-ServiceName",
           "${service_name}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -136,6 +154,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -152,7 +171,9 @@
           "${core_config_dir}",
           "-ConfigPath",
           "${core_config_path}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -162,6 +183,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -170,7 +192,9 @@
           "uninstall",
           "-ServiceName",
           "${service_name}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -180,6 +204,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -188,7 +213,9 @@
           "enable",
           "-Port",
           "${proxy_port}"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {
@@ -198,13 +225,16 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
           "${root}/coresrvctrl/windows/sysproxy.ps1",
           "-Operation",
           "disable"
-        ]
+        ],
+        "interactive": false,
+        "output": "error_only"
       }
     },
     {

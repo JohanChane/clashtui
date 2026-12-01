@@ -1,10 +1,7 @@
 #!/bin/sh
 # Usage: service.sh OP system|user SERVICE
 
-fail() {
-    printf '%s\n' "$*" >&2
-    exit 1
-}
+. "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/../..}/lib/clashtui.sh"
 
 parse_arguments() {
     [ "$#" -eq 3 ] || fail 'Expected OP SCOPE SERVICE'
@@ -34,14 +31,6 @@ check_environment() {
             *--user*) ;;
             *) fail 'This OpenRC version does not support user services' ;;
         esac
-    fi
-}
-
-run_privileged() {
-    if [ "$(id -u)" -eq 0 ]; then
-        "$@"
-    else
-        sudo -- "$@"
     fi
 }
 

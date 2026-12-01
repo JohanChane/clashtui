@@ -12,19 +12,21 @@
 
 - **固定协议 ID 与自定义动作共存**：内置协议 ID（`stop_core`、`restart_core`、`reload_core`、`status_core`、`copy`、`edit_file`、`open_dir`）供内部流程按契约调用（如 `status_core` 解析标准输出状态字）；凡声明 `label` 的动作（含用户自定义项）按当前 `core` 过滤后直接渲染进 `CoreSrvCtl` 菜单。
 - **`program` + 参数数组（不拼命令行字符串）**：动作定义为独立可执行文件与 `args` 数组，由 Rust 替换 `${root}`、`${service_name}`、`${target_path}` 等变量后逐项传参，从根源上规避 `%s` shell 字符串拼接引发的空格断裂与引号二次转义问题。
-- **双执行模式与单槽抢占**：
-  - `Capture`：后台运行并捕获输出（`stdin` 接 `null`），用于状态查询、剪贴板与非交互启停，不阻塞界面。
-  - `Interactive`：挂起 TUI 让出终端控制权（用于交互式 `sudo`、`vim`、`yazi` 等），子进程退出后恢复 TUI。
+- **三态交互模式、错误优先展示与单槽抢占**：
+  - `false`（`Capture`）：后台运行并捕获输出（`stdin` 接 `null`，`copy` 例外接输入管道），用于状态查询、剪贴板、文件打开与 Windows 服务/系统代理，不阻塞界面。
+  - `true`（`Interactive`）：挂起 TUI 让出终端控制权（用于 `vim`、`yazi`、交互日志等），子进程退出后等待回车并恢复 TUI。
+  - `"auto"`（按需交互）：先以 `Capture` 模式后台运行；仅当子进程退出码为 `77`（需要交互认证）且标准输入为终端时，才借用终端以 `Interactive` 模式重跑一次，且成功退出 `0` 时免等回车直接恢复 TUI（非零退出仍等待回车保留现场）。配合 `"output": "error_only"`，成功时静默不弹窗、失败时保留并展示转义诊断。
   - TUI 仅设单个任务槽：用户触发动作时自动取消在途的后台状态轮询，优先响应用户操作。
+- **公共 Shell 库与环境变量注入**：执行所有脚本动作时无条件向子进程注入 `CLASHTUI_SCRIPT_DIR`（值与 `${root}` 一致）。Unix 提供同进程加载的 POSIX 库 `scripts/lib/clashtui.sh`（导出 `run_privileged`、`fail` 与退出码 `77`），无终端输入时执行 `LC_ALL=C sudo -n`，缺认证直接 `exit 77`，避免后台进程碰触 `/dev/tty` 挂起。
 - **安全与容错**：拒绝经符号链接路径加载 `scripts.json`；`scripts.json` 缺失或语法错误时仅停用脚本动作，其余页面与配置语法检查仍正常工作；运行时只读不写，绝不覆盖用户修改。
 
 ## 各平台默认脚本分工
 
 | 平台 / 后端 | 服务控制脚本 | 系统代理 / 文件打开 / 剪贴板 |
 |---|---|---|
-| Linux（`systemd` / `openrc`） | `coresrvctrl/{systemd,openrc}/service.sh`（接收字面 `system`/`user` scope；写操作按需 `sudo`，状态查询不提权） | `files/open.sh`、`clipboard/copy.sh` |
-| macOS（`launchd`） | `coresrvctrl/launchd/service.sh`（操作 `LaunchDaemons` / `LaunchAgents`，调用 `launchctl load/unload/print`） | `files/open.sh`、`clipboard/copy.sh` |
-| Windows（PowerShell + `nssm`） | `coresrvctrl/windows/service.ps1`（封装管理员提权与 `nssm` 启停/状态/安装卸载） | `coresrvctrl/windows/sysproxy.ps1`、`files/open.ps1`（`Invoke-Item -LiteralPath`）、`clipboard/copy.ps1` |
+| Linux（`systemd` / `openrc`） | `coresrvctrl/{systemd,openrc}/service.sh` + `lib/clashtui.sh`（默认 `"interactive": "auto"` + `"output": "error_only"`；写操作按需 `sudo`，状态查询不提权） | `files/open.sh`、`clipboard/copy.sh` |
+| macOS（`launchd`） | `coresrvctrl/launchd/service.sh` + `lib/clashtui.sh`（操作 `LaunchDaemons` / `LaunchAgents`，默认 `"interactive": "auto"` + `"output": "error_only"`） | `files/open.sh`、`clipboard/copy.sh` |
+| Windows（PowerShell + `nssm`） | `coresrvctrl/windows/service.ps1`（默认 `"interactive": false` + `"output": "error_only"`，需提权时弹独立 UAC 窗口） | `coresrvctrl/windows/sysproxy.ps1`（`false` + `error_only`）、`files/open.ps1`（`Invoke-Item -LiteralPath`）、`clipboard/copy.ps1` |
 
 ## 保留在 Rust 内的两处例外
 

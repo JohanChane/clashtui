@@ -31,13 +31,71 @@ pub struct ActionDefinition {
     pub cmd: CommandTemplate,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InteractiveMode {
+    False,
+    #[default]
+    True,
+    Auto,
+}
+
+impl<'de> Deserialize<'de> for InteractiveMode {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct InteractiveModeVisitor;
+
+        impl serde::de::Visitor<'_> for InteractiveModeVisitor {
+            type Value = InteractiveMode;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a boolean (true or false) or \"auto\"")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E> {
+                Ok(if value {
+                    InteractiveMode::True
+                } else {
+                    InteractiveMode::False
+                })
+            }
+
+            fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "auto" => Ok(InteractiveMode::Auto),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(value), &self)),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(InteractiveModeVisitor)
+    }
+}
+
+impl Serialize for InteractiveMode {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::False => serializer.serialize_bool(false),
+            Self::True => serializer.serialize_bool(true),
+            Self::Auto => serializer.serialize_str("auto"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandTemplate {
     pub program: String,
     pub args: Vec<String>,
-    #[serde(default = "default_interactive")]
-    pub interactive: bool,
+    #[serde(default)]
+    pub interactive: InteractiveMode,
     #[serde(default)]
     pub output: OutputMode,
     #[serde(default)]
@@ -46,16 +104,13 @@ pub struct CommandTemplate {
     pub timeout_secs: Option<u64>,
 }
 
-const fn default_interactive() -> bool {
-    true
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputMode {
     #[default]
     Popup,
     Silent,
+    ErrorOnly,
     Terminal,
 }
 
@@ -64,7 +119,7 @@ impl Default for CommandTemplate {
         Self {
             program: String::new(),
             args: Vec::new(),
-            interactive: true,
+            interactive: InteractiveMode::True,
             output: OutputMode::Popup,
             keep_children_on_success: false,
             timeout_secs: None,
@@ -187,12 +242,18 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
                 "{field}.label: status_core must not define a menu label"
             );
             ensure!(
-                !action.cmd.interactive,
+                action.cmd.interactive == InteractiveMode::False,
                 "{field}.cmd.interactive: status_core must set interactive: false"
             );
             ensure!(
                 !action.cmd.keep_children_on_success,
                 "{field}.cmd.keep_children_on_success: status_core must not retain children"
+            );
+        }
+        if action.id == super::id::COPY {
+            ensure!(
+                action.cmd.interactive != InteractiveMode::Auto,
+                "{field}.cmd.interactive: copy does not support interactive: \"auto\""
             );
         }
         validate_template(&action.cmd.program).with_context(|| format!("{field}.cmd.program"))?;
@@ -281,11 +342,18 @@ mod tests {
             serde_json::json!({"program":"tool","args":["${root"]}),
             serde_json::json!({"program":"tool","args":[],"timeout_secs":0}),
             serde_json::json!({"program":"tool","args":[],"output":"bad"}),
+            serde_json::json!({"program":"tool","args":[],"interactive":"true"}),
+            serde_json::json!({"program":"tool","args":[],"interactive":"false"}),
+            serde_json::json!({"program":"tool","args":[],"interactive":"AUTO"}),
+            serde_json::json!({"program":"tool","args":[],"interactive":1}),
+            serde_json::json!({"program":"tool","args":[],"interactive":null}),
         ] {
             assert!(manifest(serde_json::json!([{"id":"test","cmd":cmd}])).is_err());
         }
         for invalid_status in [
             serde_json::json!({"program":"tool","args":[]}),
+            serde_json::json!({"program":"tool","args":[],"interactive":true}),
+            serde_json::json!({"program":"tool","args":[],"interactive":"auto"}),
             serde_json::json!({"program":"tool","args":[],"interactive":false,"keep_children_on_success":true}),
         ] {
             assert!(
@@ -295,6 +363,45 @@ mod tests {
         assert!(
             manifest(serde_json::json!([{"id":"status_core","label":"Status","cmd":{"program":"tool","args":[],"interactive":false}}]))
                 .is_err()
+        );
+        assert!(
+            manifest(serde_json::json!([{"id":"copy","cmd":{"program":"tool","args":[],"interactive":"auto"}}]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn interactive_and_output_modes_parse_and_serialize_cleanly() {
+        let config = manifest(serde_json::json!([
+            {"id":"default_mode","cmd":{"program":"tool","args":[]}},
+            {"id":"bg","cmd":{"program":"tool","args":[],"interactive":false,"output":"error_only"}},
+            {"id":"fg","cmd":{"program":"tool","args":[],"interactive":true,"output":"popup"}},
+            {"id":"auto_mode","cmd":{"program":"tool","args":[],"interactive":"auto","output":"error_only"}}
+        ]))
+        .unwrap();
+        assert_eq!(config.actions[0].cmd.interactive, InteractiveMode::True);
+        assert_eq!(config.actions[0].cmd.output, OutputMode::Popup);
+        assert_eq!(config.actions[1].cmd.interactive, InteractiveMode::False);
+        assert_eq!(config.actions[1].cmd.output, OutputMode::ErrorOnly);
+        assert_eq!(config.actions[2].cmd.interactive, InteractiveMode::True);
+        assert_eq!(config.actions[3].cmd.interactive, InteractiveMode::Auto);
+        assert_eq!(config.actions[3].cmd.output, OutputMode::ErrorOnly);
+
+        assert_eq!(
+            serde_json::to_value(InteractiveMode::False).unwrap(),
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            serde_json::to_value(InteractiveMode::True).unwrap(),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            serde_json::to_value(InteractiveMode::Auto).unwrap(),
+            serde_json::json!("auto")
+        );
+        assert_eq!(
+            serde_json::to_value(OutputMode::ErrorOnly).unwrap(),
+            serde_json::json!("error_only")
         );
     }
 
@@ -348,6 +455,58 @@ mod tests {
                 reload.label.is_none(),
                 "{label} reload_core should be hidden"
             );
+
+            if label == "windows.json" {
+                for id in [
+                    "start_core",
+                    "stop_core",
+                    "restart_core",
+                    "reload_core",
+                    "enable_autostart_core",
+                    "disable_autostart_core",
+                    "install_core",
+                    "uninstall_core",
+                    "enable_system_proxy",
+                    "disable_system_proxy",
+                ] {
+                    let action = config
+                        .actions
+                        .iter()
+                        .find(|action| action.id == id)
+                        .unwrap_or_else(|| panic!("{label} missing {id}"));
+                    assert_eq!(
+                        action.cmd.interactive,
+                        InteractiveMode::False,
+                        "{label} {id}"
+                    );
+                    assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
+                    assert!(
+                        action.cmd.args.iter().any(|arg| arg == "-NonInteractive"),
+                        "{label} {id} should pass -NonInteractive"
+                    );
+                }
+            } else {
+                for id in [
+                    "start_core",
+                    "stop_core",
+                    "restart_core",
+                    "reload_core",
+                    "enable_autostart_core",
+                    "disable_autostart_core",
+                ] {
+                    let action = config
+                        .actions
+                        .iter()
+                        .find(|action| action.id == id)
+                        .unwrap_or_else(|| panic!("{label} missing {id}"));
+                    assert_eq!(
+                        action.cmd.interactive,
+                        InteractiveMode::Auto,
+                        "{label} {id}"
+                    );
+                    assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
+                }
+            }
         }
     }
 }

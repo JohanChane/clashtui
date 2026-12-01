@@ -297,6 +297,7 @@ validate_contrib() {
   local resource core extension suffix=
   for resource in default_configs/default_keymap.yaml default_configs/default_theme.yaml \
     default_configs/template_proxy_providers.yaml \
+    scripts/lib/clashtui.sh \
     "scripts/coresrvctrl/$backend/service.sh" scripts/unix.json \
     scripts/clipboard/copy.sh scripts/files/open.sh; do
     [ -s "$directory/$resource" ] || die "Missing contrib resource: $resource"
@@ -439,6 +440,7 @@ install_user_config() {
   for resource in default_keymap.yaml default_theme.yaml; do
     publish_file "$contrib/default_configs/$resource" "$config/$resource" 644 user
   done
+  publish_file "$contrib/scripts/lib/clashtui.sh" "$config/scripts/lib/clashtui.sh" 644 user
   publish_file "$contrib/scripts/coresrvctrl/$backend/service.sh" "$config/scripts/coresrvctrl/$backend/service.sh" 755 user
   for resource in clipboard/copy.sh files/open.sh; do
     publish_file "$contrib/scripts/$resource" "$config/scripts/$resource" 755 user

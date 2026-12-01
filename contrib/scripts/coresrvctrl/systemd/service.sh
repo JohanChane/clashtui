@@ -1,10 +1,7 @@
 #!/bin/sh
 # Usage: service.sh OP system|user SERVICE
 
-fail() {
-    printf '%s\n' "$*" >&2
-    exit 1
-}
+. "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/../..}/lib/clashtui.sh"
 
 parse_arguments() {
     [ "$#" -eq 3 ] || fail 'Expected OP SCOPE SERVICE'
@@ -27,14 +24,6 @@ parse_arguments() {
 
 check_environment() {
     command -v systemctl >/dev/null 2>&1 || fail 'systemctl is not available'
-}
-
-run_privileged() {
-    if [ "$(id -u)" -eq 0 ]; then
-        "$@"
-    else
-        sudo -- "$@"
-    fi
 }
 
 run_systemctl() {

@@ -17,8 +17,8 @@
       "cmd": {
         "program": "/bin/sh",
         "args": ["${root}/coresrvctrl/systemd/service.sh", "start", "system", "${service_name}"],
-        "interactive": true,
-        "output": "popup",
+        "interactive": "auto",
+        "output": "error_only",
         "keep_children_on_success": false,
         "timeout_secs": null
       }
@@ -46,8 +46,8 @@
 | --- | --- | --- |
 | `program` | （必填） | 要运行的程序名或路径，不能为空。 |
 | `args` | （必填） | 传给程序的参数数组；没有参数时请写 `[]`。 |
-| `interactive` | `true` | `true` 时暂时切出 Clashtui 界面，把终端屏幕和键盘交给命令；`false` 时留在界面内后台执行并收集输出。 |
-| `output` | `"popup"` | 仅在 `interactive: false` 时生效（交互模式下忽略）：<br>• `"popup"`：把命令输出作为文字弹窗显示<br>• `"silent"`：隐藏输出，仅在命令失败时提示退出状态<br>• `"terminal"`：命令成功时把标准输出原样发给终端（如发送 OSC 52 控制序列），标准错误单独弹窗提示；失败时不向终端发送任何输出 |
+| `interactive` | `true` | 可选 `true`、`false` 或 `"auto"`（区分类型，不接受 `"true"` / `"false"` 字符串）：<br>• `true`：暂时切出 Clashtui 界面，把终端屏幕和键盘交给命令<br>• `false`：留在界面内后台执行并收集输出<br>• `"auto"`：先在后台以非交互模式运行；仅当子进程退出码为 `77` 且当前标准输入为终端时，才切出界面重跑一次（`status_core` 必须为 `false`，`copy` 禁止设为 `"auto"`） |
+| `output` | `"popup"` | 在非交互完成时生效（含 `interactive: false`，以及 `"auto"` 在第一阶段直接结束；真正切出终端的交互执行忽略此项）：<br>• `"popup"`：把命令输出作为文字弹窗显示<br>• `"error_only"`：退出码为 `0` 时静默不弹窗；失败或非 `0` 退出时展示捕获的输出诊断<br>• `"silent"`：隐藏输出，仅在命令失败时提示退出状态<br>• `"terminal"`：命令成功时把标准输出原样发给终端（如发送 OSC 52 控制序列），标准错误单独弹窗提示；失败时不向终端发送任何输出 |
 | `keep_children_on_success` | `false` | 默认命令一结束就清理它启动的全部子进程。设为 `true` 时，仅当命令**成功退出**才允许它拉起的后台进程继续运行（用于桌面编辑器窗口，或 Linux 下驻留后台提供剪贴板数据的 `wl-copy` / `xclip`）。命令失败、超时或取消时仍会清理所有受管子进程。 |
 | `timeout_secs` | `null` | 最长运行秒数（正整数，不能填 `0`，与 `config.yaml` 的网络超时无关）。省略或 `null` 表示不限时；无论交互还是非交互模式都生效（含写入输入数据的时间）。默认 `copy` 和 `status_core` 设为 `5`，文件打开动作不设超时。 |
 
@@ -96,12 +96,20 @@ Clashtui **直接启动目标程序，不会通过系统命令行（shell）二�
 
 ## 自写脚本的输入、输出与返回值约定
 
-### 1. 普通动作
+### 1. 普通动作与按需交互（`interactive: "auto"`）
 - **退出码**：返回 `0` 代表成功（Shell 脚本写 `exit 0`），返回非 `0` 代表失败。
+- **退出码 `77`（按需升级协议）**：当动作设为 `"interactive": "auto"` 时，第一阶段以关闭 `stdin` 的捕获模式运行。子进程返回退出码 `77` 表示需要交互式认证：若当前标准输入为终端，Clashtui 会切出界面并继承终端以相同参数重跑一次；若标准输入不是终端（如管道或无 TTY 自动化环境），则不再重跑并直接报错（保留第一阶段输出诊断）。
+- **幂等要求**：设为 `"interactive": "auto"` 的脚本，在可能返回 `77` 的提权点之前不得产生不可逆副作用，或在第二阶段重跑时须保持幂等。
+- **环境变量 `CLASHTUI_SCRIPT_DIR` 与公共库 `lib/clashtui.sh`**：Clashtui 执行所有脚本动作时都会注入环境变量 `CLASHTUI_SCRIPT_DIR`，其值与 `${root}` 完全一致。Unix 自定义脚本可直接加载内置 POSIX Shell 库复用提权逻辑：
+  ```sh
+  . "$CLASHTUI_SCRIPT_DIR/lib/clashtui.sh"
+  run_privileged systemctl reload "$service"
+  ```
+  库中提供常量 `CLASHTUI_AUTH_REQUIRED_EXIT_CODE=77`、报错退出函数 `fail` 与 `run_privileged`：当前为 `root` 时直接执行；`stdin` 为终端时调用 `sudo --`；非交互阶段则运行 `LC_ALL=C sudo -n --`，遇到需要密码/交互认证的提示时在当前 Shell 进程内直接 `exit 77`（绝不触碰 `/dev/tty`，且不会被 `|| fail` 吞掉退出码），其余真实报错则原样写回 `stderr` 并返回原退出码。
 - **输出长度上限**：非交互模式下，标准输出（`stdout`）和标准错误（`stderr`）各自最多保留 `64 KiB`，超出部分会标记截断；当设为 `"output": "terminal"` 时，标准输出上限放宽到 `2 MiB`（用于容纳编码后的剪贴板序列），一旦超过 `2 MiB` 会直接判为失败且不向终端输出半截数据。
 
 ### 2. 剪贴板脚本（`copy`）
-- **输入方式**：要复制的文本（最大 `1 MiB`，UTF-8 编码，保留原始换行）始终通过**标准输入（`stdin`）**完整传给脚本，不会拼在命令行参数里；脚本继承 Clashtui 当前环境变量，不会额外注入复制来源或格式信息。即使将 `copy` 设为 `"interactive": true`，`stdin` 依然只传待复制文本（若脚本还需要读取键盘输入，须自行读取控制终端）。
+- **输入方式**：要复制的文本（最大 `1 MiB`，UTF-8 编码，保留原始换行）始终通过**标准输入（`stdin`）**完整传给脚本，不会拼在命令行参数里；脚本继承 Clashtui 当前环境变量并自动注入 `CLASHTUI_SCRIPT_DIR`，不会额外注入复制来源或格式信息。`copy` 禁止设为 `"interactive": "auto"`；即使设为 `"interactive": true`，`stdin` 依然只传待复制文本（若脚本还需要读取键盘输入，须自行读取控制终端）。
 - **输出约定**：调用本地剪贴板工具时保持标准输出为空；走终端控制序列（如 OSC 52）时将完整控制序列写到标准输出，配合 `"output": "terminal"` 由 Clashtui 原样转发给终端，报错信息写到标准错误。
 - **Shell 编写提示**：自定义脚本请直接用管道把标准输入传给剪贴板工具（如 `exec pbcopy`），避免写 `text=$(cat)`——命令替换会自动吞掉文本末尾的换行符。
 

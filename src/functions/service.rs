@@ -1,14 +1,15 @@
 //! Service script helpers shared between synchronous CLI commands and TUI jobs.
 use crate::{
-    command::{self, CommandError, CommandResult, CommandSpec, ProcessOutput, ProcessOutputMode},
+    command::{self, CommandError, CommandResult, CommandSpec, ProcessOutput},
     config::{self, CONFIG, CoreType},
     scripts::{
-        self, ActionRequest, ActionResult, OutputMode, ScriptConfig, ScriptEnv, ServiceState,
+        self, ActionRequest, ActionResult, OutputMode, RunMode, ScriptConfig, ScriptEnv,
+        ServiceState,
     },
 };
 use anyhow::{Context, Result, bail};
 use std::{
-    io::Write,
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -31,13 +32,20 @@ pub fn execute_script(
     core: CoreType,
     request: ActionRequest,
     cancel: &AtomicBool,
-    run: impl FnOnce(CommandSpec) -> CommandResult<ProcessOutput>,
+    run: impl FnMut(RunMode, CommandSpec) -> CommandResult<ProcessOutput>,
 ) -> Result<ActionResult> {
     let env = ScriptEnv {
         core,
         section: CONFIG.cfg_file.section(core),
     };
-    config.execute(env, request, cancel, || resolve_core_proxy_port(core), run)
+    config.execute(
+        env,
+        request,
+        cancel,
+        std::io::stdin().is_terminal(),
+        || resolve_core_proxy_port(core),
+        run,
+    )
 }
 
 pub fn resolve_core_proxy_port(core: CoreType) -> Result<u16> {
@@ -174,13 +182,15 @@ pub fn reload_core_if_running(
 fn run_cli_spec(
     core: CoreType,
     id: &str,
+    mode: RunMode,
     spec: CommandSpec,
     cancel: &Arc<AtomicBool>,
 ) -> CommandResult<ProcessOutput> {
     let _signals = command::signal_scope(cancel.clone()).map_err(command::CommandError::io)?;
-    let interactive = matches!(spec.output, ProcessOutputMode::Inherit);
+    let interactive = matches!(mode, RunMode::Interactive { .. });
     if interactive {
         println!("{}: {id}", core.id());
+        let _ = std::io::stdout().flush();
     }
     let result = command::run(spec, cancel);
     if interactive && let Ok(output) = &result {
@@ -193,7 +203,7 @@ fn present_cli_result(core: CoreType, id: &str, result: ActionResult) -> Result<
     if let ActionResult::Completed { display, process } = result {
         let output = scripts::check_process_output(display, &process)?;
         match display {
-            OutputMode::Silent => (),
+            OutputMode::Silent | OutputMode::ErrorOnly => (),
             OutputMode::Popup => {
                 print!("{}", output.captured.diagnostic());
                 std::io::stdout().flush()?;
@@ -220,7 +230,7 @@ pub fn execute_current(id: &str) -> Result<String> {
         core,
         ActionRequest::Run(id.into()),
         &cancel,
-        |spec| run_cli_spec(core, id, spec, &cancel),
+        |mode, spec| run_cli_spec(core, id, mode, spec, &cancel),
     )?;
     present_cli_result(core, id, result)
 }
@@ -236,8 +246,8 @@ pub fn reload_core_cli(core: CoreType, out_path: &Path) -> Result<bool> {
         &cancel,
         |config, request| {
             let id = request.id().to_owned();
-            execute_script(config, core, request, &cancel, |spec| {
-                run_cli_spec(core, &id, spec, &cancel)
+            execute_script(config, core, request, &cancel, |mode, spec| {
+                run_cli_spec(core, &id, mode, spec, &cancel)
             })
         },
         core_api_running,
@@ -551,5 +561,59 @@ mod tests {
             error.downcast_ref::<CommandError>().unwrap().kind,
             CommandErrorKind::Cancelled
         );
+    }
+
+    #[test]
+    fn present_cli_result_handles_error_only_success_and_failure() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        let status = |code: i32| {
+            #[cfg(unix)]
+            let raw = code << 8;
+            #[cfg(windows)]
+            let raw = code as u32;
+            std::process::ExitStatus::from_raw(raw)
+        };
+
+        let ok = ActionResult::Completed {
+            display: OutputMode::ErrorOnly,
+            process: Ok(ProcessOutput {
+                status: status(0),
+                captured: CapturedOutput {
+                    stdout: b"ok output".to_vec(),
+                    stderr: b"ok warning".to_vec(),
+                    ..Default::default()
+                },
+            }),
+        };
+        assert_eq!(
+            present_cli_result(CoreType::Singbox, scripts::id::RELOAD_CORE, ok).unwrap(),
+            "singbox reload_core: OK"
+        );
+
+        for display in [OutputMode::ErrorOnly, OutputMode::Silent] {
+            let failed = ActionResult::Completed {
+                display,
+                process: Ok(ProcessOutput {
+                    status: status(1),
+                    captured: CapturedOutput {
+                        stdout: b"out\x1b[31m".to_vec(),
+                        stderr: b"service failed".to_vec(),
+                        ..Default::default()
+                    },
+                }),
+            };
+            let text = present_cli_result(CoreType::Singbox, scripts::id::RESTART_CORE, failed)
+                .unwrap_err()
+                .to_string();
+            assert!(!text.contains('\x1b'));
+            assert_eq!(
+                text.contains("service failed"),
+                display != OutputMode::Silent
+            );
+            assert_eq!(text.contains("out"), display != OutputMode::Silent);
+        }
     }
 }

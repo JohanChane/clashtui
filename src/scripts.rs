@@ -15,6 +15,12 @@ pub mod id {
     pub const OPEN_DIR: &str = "open_dir";
 }
 
-pub use action::{ActionRequest, ActionResult, ServiceState, StatusReport, check_process_output};
+#[allow(unused_imports)]
+pub use action::{AUTH_REQUIRED_EXIT_CODE, SCRIPT_DIR_ENV};
+pub use action::{
+    ActionRequest, ActionResult, RunMode, ServiceState, StatusReport, check_process_output,
+};
+#[allow(unused_imports)]
+pub use config::InteractiveMode;
 pub use config::{ActionDefinition, OutputMode, ScriptConfig};
 pub use variables::ScriptEnv;

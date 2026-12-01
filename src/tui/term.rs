@@ -302,9 +302,25 @@ async fn wait_cancel(cancel: &AtomicBool) {
     }
 }
 
+fn should_pause<T>(
+    result: &CommandResult<T>,
+    pause_on_ok: impl FnOnce(&T) -> bool,
+    cancelled: bool,
+    shutdown: bool,
+) -> bool {
+    if cancelled || shutdown {
+        return false;
+    }
+    match result {
+        Ok(value) => pause_on_ok(value),
+        Err(_) => true,
+    }
+}
+
 pub fn with_terminal<T>(
     task: TaskId,
     cancel: &AtomicBool,
+    pause_on_ok: impl FnOnce(&T) -> bool,
     job: impl FnOnce() -> CommandResult<T>,
 ) -> CommandResult<T> {
     let lease = TerminalLease::acquire(task, cancel)?;
@@ -321,7 +337,12 @@ pub fn with_terminal<T>(
     if let Err(error) = &result {
         eprintln!("{error}");
     }
-    if !cancel.load(Ordering::Acquire) && !crate::command::shutdown_requested() {
+    if should_pause(
+        &result,
+        pause_on_ok,
+        cancel.load(Ordering::Acquire),
+        crate::command::shutdown_requested(),
+    ) {
         println!("Press Enter to return to clashtui...");
         let _ = std::io::stdout().flush();
         if let Err(error) = wait_for_enter(cancel) {
@@ -457,9 +478,12 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = cancel.clone();
         let worker = std::thread::spawn(move || {
-            with_terminal(42, &task_cancel, || -> CommandResult<()> {
-                panic!("cancelled job started")
-            })
+            with_terminal(
+                42,
+                &task_cancel,
+                |_| true,
+                || -> CommandResult<()> { panic!("cancelled job started") },
+            )
         });
         let request = coordinator.requests.blocking_recv().unwrap();
         assert_eq!(request.task, 42);
@@ -476,9 +500,12 @@ mod tests {
         let _serial = SERIAL.lock().unwrap();
         let mut coordinator = Coordinator::register().unwrap();
         let worker = std::thread::spawn(|| {
-            with_terminal(43, &AtomicBool::new(false), || -> CommandResult<()> {
-                panic!("closed coordinator started job")
-            })
+            with_terminal(
+                43,
+                &AtomicBool::new(false),
+                |_| true,
+                || -> CommandResult<()> { panic!("closed coordinator started job") },
+            )
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while coordinator.requests.is_empty() {
@@ -490,5 +517,38 @@ mod tests {
             worker.join().unwrap().unwrap_err().kind,
             crate::command::CommandErrorKind::Cancelled
         );
+    }
+
+    #[test]
+    fn pause_policy_skips_enter_only_for_escalated_success_or_abort() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        let status = |code: i32| {
+            #[cfg(unix)]
+            let raw = code << 8;
+            #[cfg(windows)]
+            let raw = code as u32;
+            std::process::ExitStatus::from_raw(raw)
+        };
+        let ok_zero: CommandResult<std::process::ExitStatus> = Ok(status(0));
+        let ok_fail: CommandResult<std::process::ExitStatus> = Ok(status(1));
+        let err_io: CommandResult<std::process::ExitStatus> =
+            Err(CommandError::io(anyhow::anyhow!("boom")));
+
+        // interactive: true (escalated = false) pauses on both success and failure.
+        assert!(should_pause(&ok_zero, |_| true, false, false));
+        assert!(should_pause(&ok_fail, |_| true, false, false));
+        assert!(should_pause(&err_io, |_| true, false, false));
+
+        // interactive: "auto" escalated skips pause on exit 0, keeps pause on nonzero/error.
+        assert!(!should_pause(&ok_zero, |s| !s.success(), false, false));
+        assert!(should_pause(&ok_fail, |s| !s.success(), false, false));
+        assert!(should_pause(&err_io, |s| !s.success(), false, false));
+
+        // Cancellation and shutdown always skip waiting for Enter.
+        assert!(!should_pause(&ok_fail, |_| true, true, false));
+        assert!(!should_pause(&err_io, |_| true, false, true));
     }
 }

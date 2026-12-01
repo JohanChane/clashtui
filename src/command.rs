@@ -32,6 +32,7 @@ pub struct CommandSpec {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
+    pub envs: Vec<(OsString, OsString)>,
     pub stdin: Input,
     pub output: ProcessOutputMode,
     pub timeout: Option<Duration>,
@@ -147,6 +148,7 @@ pub fn capture(
             program: program.into(),
             args: args.into(),
             cwd: None,
+            envs: Vec::new(),
             stdin: Input::Closed,
             output: ProcessOutputMode::Capture {
                 stdout_limit: OUTPUT_LIMIT,
@@ -171,6 +173,7 @@ pub fn inherit(
             program: program.into(),
             args: args.into(),
             cwd: None,
+            envs: Vec::new(),
             stdin: Input::Inherit,
             output: ProcessOutputMode::Inherit,
             timeout: None,
@@ -192,6 +195,7 @@ impl ManagedChild {
         if let Some(cwd) = &spec.cwd {
             builder.current_dir(cwd);
         }
+        builder.envs(spec.envs.iter().map(|(k, v)| (k, v)));
         builder.stdin(match spec.stdin {
             Input::Inherit => Stdio::inherit(),
             Input::Closed => Stdio::null(),
@@ -595,6 +599,7 @@ mod tests {
             program: program.into(),
             args,
             cwd: Some(std::env::temp_dir()),
+            envs: Vec::new(),
             stdin: Input::Closed,
             output: ProcessOutputMode::Capture {
                 stdout_limit: OUTPUT_LIMIT,
@@ -839,5 +844,32 @@ mod tests {
         drop(reader);
         worker.join().unwrap();
         assert!(finished, "writer waited for unmanaged reader to close");
+    }
+    #[test]
+    fn envs_inject_and_override_child_environment_without_mutating_parent() {
+        #[cfg(unix)]
+        let script = "printf '%s|%s' \"$CLASHTUI_TEST_ENV_VAR\" \"$PATH\"";
+        #[cfg(windows)]
+        let script = "[Console]::Out.Write(\"$env:CLASHTUI_TEST_ENV_VAR|$env:PATH\")";
+        let mut spec = command(script);
+        spec.envs = vec![
+            ("CLASHTUI_TEST_ENV_VAR".into(), "injected-value".into()),
+            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+        ];
+        let output = execute(spec).unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.captured.stdout).unwrap();
+        assert!(stdout.starts_with("injected-value|"));
+        assert!(std::env::var_os("CLASHTUI_TEST_ENV_VAR").is_none());
+
+        // Override an inherited parent environment variable without mutating the parent process.
+        #[cfg(unix)]
+        if let Some(parent_home) = std::env::var_os("HOME") {
+            let mut spec = command("printf '%s' \"$HOME\"");
+            spec.envs = vec![("HOME".into(), "/clashtui-override-home".into())];
+            let output = execute(spec).unwrap();
+            assert_eq!(output.captured.stdout, b"/clashtui-override-home");
+            assert_eq!(std::env::var_os("HOME"), Some(parent_home));
+        }
     }
 }

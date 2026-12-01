@@ -11,7 +11,9 @@
           "start",
           "${scope}",
           "${service_name}"
-        ]
+        ],
+        "interactive": "auto",
+        "output": "error_only"
       }
     },
     {
@@ -24,7 +26,9 @@
           "stop",
           "${scope}",
           "${service_name}"
-        ]
+        ],
+        "interactive": "auto",
+        "output": "error_only"
       }
     },
     {
@@ -36,7 +40,9 @@
           "restart",
           "${scope}",
           "${service_name}"
-        ]
+        ],
+        "interactive": "auto",
+        "output": "error_only"
       }
     },
     {
@@ -51,7 +57,9 @@
           "reload",
           "${scope}",
           "${service_name}"
-        ]
+        ],
+        "interactive": "auto",
+        "output": "error_only"
       }
     },
     {
@@ -78,7 +86,9 @@
           "enable-autostart",
           "${scope}",
           "${service_name}"
-        ]
+        ],
+        "interactive": "auto",
+        "output": "error_only"
       }
     },
     {
@@ -91,7 +101,9 @@
           "disable-autostart",
           "${scope}",
           "${service_name}"
-        ]
+        ],
+        "interactive": "auto",
+        "output": "error_only"
       }
     },
     {

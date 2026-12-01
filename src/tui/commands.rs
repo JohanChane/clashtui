@@ -1,9 +1,9 @@
 //! One command task, including cleanup and result consumption, at a time.
 use crate::{
-    command::{self, CommandResult, CommandSpec, ProcessOutput, ProcessOutputMode},
+    command::{self, CommandResult, CommandSpec, ProcessOutput},
     config::{CoreType, database::Profile},
     functions::service::{self, CoreReloadOutcome},
-    scripts::{self, ActionRequest, ActionResult, OutputMode, ScriptConfig, StatusReport},
+    scripts::{self, ActionRequest, ActionResult, OutputMode, RunMode, ScriptConfig, StatusReport},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -105,8 +105,9 @@ impl Job {
                     switch_core(
                         cancel,
                         |request| {
-                            service::execute_script(config, src, request, cancel, |spec| {
-                                run(task, spec, cancel)
+                            let action_id = request.id().to_owned();
+                            service::execute_script(config, src, request, cancel, |mode, spec| {
+                                run(task, src, &action_id, mode, spec, cancel)
                             })
                         },
                         || crate::config::CONFIG.data.lock().unwrap().switch_core(dst),
@@ -129,8 +130,8 @@ impl Job {
                     changes_service: matches!(request, ActionRequest::Run(_)),
                 };
                 let result = scripts_ref().and_then(|config| {
-                    service::execute_script(config, core, request, cancel, |spec| {
-                        run(task, spec, cancel)
+                    service::execute_script(config, core, request, cancel, |mode, spec| {
+                        run(task, core, &target.id, mode, spec, cancel)
                     })
                 });
                 if query {
@@ -183,8 +184,9 @@ impl Job {
                     scripts_ref(),
                     cancel,
                     |config, request| {
-                        service::execute_script(config, core, request, cancel, |spec| {
-                            run(task, spec, cancel)
+                        let action_id = request.id().to_owned();
+                        service::execute_script(config, core, request, cancel, |mode, spec| {
+                            run(task, core, &action_id, mode, spec, cancel)
                         })
                     },
                     service::core_api_running,
@@ -376,17 +378,34 @@ fn switch_core(
     persist().context("Failed to save destination core")
 }
 
-fn run(task: TaskId, spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutput> {
-    if matches!(spec.output, ProcessOutputMode::Inherit) {
-        super::term::with_terminal(task, cancel, || {
-            let result = command::run(spec, cancel);
-            if let Ok(output) = &result {
-                println!("Command exited: {}", output.status);
-            }
-            result
-        })
-    } else {
-        command::run(spec, cancel)
+fn run(
+    task: TaskId,
+    core: CoreType,
+    id: &str,
+    mode: RunMode,
+    spec: CommandSpec,
+    cancel: &AtomicBool,
+) -> CommandResult<ProcessOutput> {
+    match mode {
+        RunMode::Capture => command::run(spec, cancel),
+        RunMode::Interactive { escalated } => super::term::with_terminal(
+            task,
+            cancel,
+            |output: &ProcessOutput| !escalated || !output.status.success(),
+            || {
+                if escalated {
+                    println!("{}: {id}", core.id());
+                    let _ = std::io::stdout().flush();
+                }
+                let result = command::run(spec, cancel);
+                if let Ok(output) = &result
+                    && (!escalated || !output.status.success())
+                {
+                    println!("Command exited: {}", output.status);
+                }
+                result
+            },
+        ),
     }
 }
 
@@ -414,7 +433,7 @@ pub fn present_action(
         None => format!("{}: {}", target.core.id(), target.id),
     };
     let diagnostic = match display {
-        OutputMode::Silent => return Ok(None),
+        OutputMode::Silent | OutputMode::ErrorOnly => return Ok(None),
         OutputMode::Popup => {
             let text = output.captured.diagnostic();
             if text.is_empty() {
@@ -683,7 +702,12 @@ mod tests {
             copy: true,
             changes_service: false,
         };
-        for display in [OutputMode::Popup, OutputMode::Silent, OutputMode::Terminal] {
+        for display in [
+            OutputMode::Popup,
+            OutputMode::Silent,
+            OutputMode::ErrorOnly,
+            OutputMode::Terminal,
+        ] {
             let result = Ok(ActionResult::Completed {
                 display,
                 process: Ok(ProcessOutput {
@@ -700,5 +724,32 @@ mod tests {
             assert_eq!(text.contains("diagnostic"), display != OutputMode::Silent);
             assert_eq!(text.contains("private"), display != OutputMode::Silent);
         }
+    }
+
+    #[test]
+    fn error_only_success_is_silent_in_tui() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        let target = ScriptTarget {
+            core: CoreType::Singbox,
+            id: "reload_core".into(),
+            path: None,
+            copy: false,
+            changes_service: true,
+        };
+        let result = Ok(ActionResult::Completed {
+            display: OutputMode::ErrorOnly,
+            process: Ok(ProcessOutput {
+                status: std::process::ExitStatus::from_raw(0),
+                captured: command::CapturedOutput {
+                    stdout: b"reloaded".to_vec(),
+                    stderr: b"info".to_vec(),
+                    ..Default::default()
+                },
+            }),
+        });
+        assert_eq!(present(&target, &result).unwrap(), None);
     }
 }
