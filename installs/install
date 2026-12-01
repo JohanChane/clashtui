@@ -562,7 +562,7 @@ EOF_SYSTEMD
 }
 
 render_launchd() {
-  local core="$1" scope="$2" install_dir="$3" log_dir="$4" name config_dir
+  local core="$1" scope="$2" install_dir="$3" name config_dir
   name=$(service_name "$core") || return 1
   config_dir="$install_dir/$core/config"
   cat <<EOF_PLIST
@@ -605,8 +605,6 @@ EOF_PLIST
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
     <key>WorkingDirectory</key><string>$(service_xml_text "$config_dir")</string>
-    <key>StandardOutPath</key><string>$(service_xml_text "$log_dir/$name.log")</string>
-    <key>StandardErrorPath</key><string>$(service_xml_text "$log_dir/$name.log")</string>
 </dict>
 </plist>
 EOF_PLIST
@@ -661,13 +659,13 @@ EOF_OPENRC
 
 # Pure rendering: only stdout changes. The caller publishes the returned content.
 render_service() {
-  local backend="$1" core="$2" scope="$3" install_dir="$4" log_dir="$5"
+  local backend="$1" core="$2" scope="$3" install_dir="$4"
   case "$core" in mihomo|sing-box) ;; *) return 1 ;; esac
   case "$scope" in user|system) ;; *) return 1 ;; esac
-  case "$install_dir$log_dir" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  case "$install_dir" in *$'\n'*|*$'\r'*) return 1 ;; esac
   case "$backend" in
     systemd) render_systemd "$core" "$scope" "$install_dir" ;;
-    launchd) render_launchd "$core" "$scope" "$install_dir" "$log_dir" ;;
+    launchd) render_launchd "$core" "$scope" "$install_dir" ;;
     openrc) render_openrc "$core" "$scope" "$install_dir" ;;
     *) return 1 ;;
   esac
@@ -730,12 +728,9 @@ EOF_MEMBERSHIP
 }
 
 create_service() {
-  local core="$1" scope="$2" backend="$3" work="$4" log_dir file
-  log_dir=/usr/local/var/log
-  if [ "$scope" = user ]; then log_dir="$HOME/Library/Logs"; fi
+  local core="$1" scope="$2" backend="$3" work="$4" file
   file=$(service_filename "$backend" "$core")
-  render_service "$backend" "$core" "$scope" "$(installation_dir "$scope" "$backend")" "$log_dir" > "$work/$file"
-  if [ "$backend" = launchd ]; then as_scope "$scope" mkdir -p "$log_dir"; fi
+  render_service "$backend" "$core" "$scope" "$(installation_dir "$scope" "$backend")" > "$work/$file"
   local mode=644
   if [ "$backend" = openrc ]; then mode=755; fi
   publish_file "$work/$file" "$(service_dir "$scope" "$backend")/$file" "$mode" "$scope"

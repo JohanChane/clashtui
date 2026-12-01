@@ -28,6 +28,7 @@ Service operations run via `scripts/coresrvctrl/launchd/service.sh` (see [script
 - **Coupled load and start**: Plists set `RunAtLoad=true` and `KeepAlive=true`. `launchctl load <plist>` starts the service immediately, `load -w` also persists boot auto-start, `unload` stops and unloads it, and `unload -w` marks it disabled across boots. Status queries use `launchctl print gui/$UID/<name>` (User) or `launchctl print system/<name>` (System) without elevation.
 - **Logout behavior and TUN privileges**: `LaunchAgents` stop on user logout; `LaunchDaemons` start at boot and run as `root`. Because macOS has no `setcap` equivalent, TUN (`utun`) requires System mode running as `root`.
 - **Unix group difference from Linux**: macOS shares the SGID group permission check and repair flow with Linux (see [layout_and_config_en.md](layout_and_config_en.md)). Unlike Linux's dedicated service groups (`mihomo` / `sing-box`), macOS System mode Core directories are owned by `root:admin`, and desktop users belong to `admin` by default, so no manual group membership step is needed.
+- **No core log files**: Plists omit `StandardOutPath` and `StandardErrorPath`, so `launchd` implicitly redirects stdout/stderr to `/dev/null` and prevents unbounded log file growth on disk; view live core logs in ClashTui's Logs tab.
 
 ## `sing-box` TUN DNS Wrapper (`singbox-darwin-run`)
 
@@ -49,7 +50,7 @@ In System mode, `clashtui_singbox.plist` launches `sing-box` under the hidden su
 
 ## Launchd Plist Examples
 
-Standard service plist (System mode `/Library/LaunchDaemons/clashtui_mihomo.plist`; User mode substitutes `~/Library/LaunchAgents/`, `~/.local/clashtui`, and `~/Library/Logs/`):
+Standard service plist (System mode `/Library/LaunchDaemons/clashtui_mihomo.plist`; User mode substitutes `~/Library/LaunchAgents/` and `~/.local/clashtui`):
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -69,10 +70,6 @@ Standard service plist (System mode `/Library/LaunchDaemons/clashtui_mihomo.plis
     <true/>
     <key>KeepAlive</key>
     <true/>
-    <key>StandardOutPath</key>
-    <string>/usr/local/var/log/clashtui_mihomo.log</string>
-    <key>StandardErrorPath</key>
-    <string>/usr/local/var/log/clashtui_mihomo.log</string>
     <key>WorkingDirectory</key>
     <string>/usr/local/opt/clashtui/mihomo/config</string>
 </dict>

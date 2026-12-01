@@ -116,7 +116,7 @@ load_service() {
         attempts=$((attempts + 1))
         query_status
     done
-    [ "$state" = active ] || fail 'Service did not start; check its plist and core logs'
+    [ "$state" = active ] || fail 'Service did not start; check its plist and core config'
 }
 
 start_service() {
