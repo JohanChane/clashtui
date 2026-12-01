@@ -29,7 +29,7 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 - **Custom Key Bindings** — Customize shortcuts for each tab via `keymap.yaml`
 - **Custom Themes** — User-definable via `theme.yaml`
 - **which panel** — Convenient shortcut hints for user operations
-- **Supports fzf** — Use `fzf` for fuzzy selection
+- **Built-in Fuzzy Search** — Search proxies, profiles, templates, connections, and logs directly in the TUI without external tools
 
 ## Installation
 
@@ -37,7 +37,6 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 
 Linux and macOS:
 -   sudo
--   fzf
 
 Windows:
 -   nssm

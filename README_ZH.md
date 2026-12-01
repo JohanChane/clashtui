@@ -29,7 +29,7 @@ ClashTui 是一个终端用户界面（TUI）代理管理工具，支持 **Mihom
 - **自定义按键** — 每个标签页的快捷键都可以通过 `keymap.yaml` 自行定义
 - **自定义主题** — 通过 `theme.yaml` 自行定义
 - **which panel** — 方便用户操作
-- **支持 fzf** — 用户可以使用 fzf 进行选择
+- **内置模糊搜索** — 在界面内直接模糊搜索节点、订阅、模板、连接与日志，无需安装外部工具
 
 ## 安装
 
@@ -37,7 +37,6 @@ ClashTui 是一个终端用户界面（TUI）代理管理工具，支持 **Mihom
 
 Linux and macOS:
 -   sudo
--   fzf
 
 Windows:
 -   nssm
