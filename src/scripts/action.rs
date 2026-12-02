@@ -62,6 +62,15 @@ pub enum ActionResult {
     Status(StatusReport),
 }
 
+impl ActionResult {
+    pub fn into_status(self) -> Result<StatusReport> {
+        match self {
+            Self::Status(report) => Ok(report),
+            Self::Completed { .. } => bail!("Invalid status_core result"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceState {
     Active,
@@ -85,6 +94,14 @@ impl ServiceState {
 pub struct StatusReport {
     pub state: ServiceState,
     pub diagnostic: Option<String>,
+}
+
+impl StatusReport {
+    pub fn log_diagnostic(&self, core: CoreType) {
+        if let Some(diagnostic) = &self.diagnostic {
+            log::warn!("{core}: status_core: {diagnostic}");
+        }
+    }
 }
 
 /// Validate that a completed process ran and exited with status 0, formatting diagnostics
@@ -557,9 +574,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let ActionResult::Status(report) = result else {
-            panic!()
-        };
+        let report = result.into_status().unwrap();
         assert_eq!(report.state, ServiceState::Active);
         assert_eq!(
             report.diagnostic.as_deref(),
@@ -618,13 +633,10 @@ mod tests {
                 |_, _| panic!(),
             )
             .unwrap();
-        assert!(matches!(
-            result,
-            ActionResult::Status(StatusReport {
-                state: ServiceState::Unsupported,
-                ..
-            })
-        ));
+        assert_eq!(
+            result.into_status().unwrap().state,
+            ServiceState::Unsupported
+        );
     }
 
     #[test]

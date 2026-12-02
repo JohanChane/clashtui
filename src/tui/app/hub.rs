@@ -3,7 +3,6 @@ use std::time::Instant;
 
 use crate::scripts::ScriptConfig;
 use crate::tui::event::Event;
-use crate::tui::monitor::CoreMonitor;
 use crate::tui::tab::TuiTab;
 use crate::tui::tab::prelude::*;
 
@@ -11,7 +10,6 @@ pub(in crate::tui::app) struct Hub {
     /// Order matches TabTarget::ALL.
     tabs: Vec<Tab>,
     shown: usize,
-    monitor: CoreMonitor,
 }
 
 impl Hub {
@@ -27,7 +25,6 @@ impl Hub {
                 CoreSrvCtlTab::new(scripts).into(),
             ],
             shown: 0,
-            monitor: CoreMonitor::start(),
         }
     }
 
@@ -49,15 +46,10 @@ impl Hub {
         self.tabs[self.shown].deliver(&Event::Shown);
     }
 
-    /// Broadcast to CoreMonitor first, then the visible tab. Hidden tabs reload on Shown.
+    /// Deliver a broadcast to the visible tab. Hidden tabs reload on Shown.
     pub fn dispatch(&mut self, event: &Event) {
         debug_assert!(matches!(event, Event::Core(_) | Event::File(_)));
-        self.monitor.on_event(event);
         self.tabs[self.shown].deliver(event);
-    }
-
-    pub fn notify_service_status(&self) {
-        self.monitor.on_service_status();
     }
 
     /// Each frame, all tabs apply callbacks and visible pages check Tick.

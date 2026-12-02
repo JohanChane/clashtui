@@ -21,10 +21,9 @@ pub(crate) static QUIT: AtomicBool = AtomicBool::new(false);
 
 pub struct App {
     hub: Hub,
+    monitor: monitor::CoreMonitor,
     commands: commands::Commands,
     pending_apply: Option<crate::config::database::Profile>,
-    status_due: [std::time::Instant; 2],
-    next_status: usize,
     notice: Option<(String, std::time::Instant)>,
     popup: PopUp,
     help: HelpPanel,
@@ -43,10 +42,9 @@ impl App {
         }
         Self {
             hub: Hub::new(std::sync::Arc::clone(&scripts)),
+            monitor: monitor::CoreMonitor::start(),
             commands: commands::Commands::new(scripts),
             pending_apply: None,
-            status_due: [std::time::Instant::now(); 2],
-            next_status: crate::config::CONFIG.core_type().index(),
             notice: None,
             popup: PopUp::default(),
             help: HelpPanel::default(),
@@ -235,6 +233,7 @@ impl App {
             }
             return;
         }
+        self.monitor.on_event(&event);
         self.hub.dispatch(&event);
     }
 
@@ -266,18 +265,6 @@ impl App {
         self.hub.shown_index() == actions::TabTarget::CoreSrvCtl as usize
     }
 
-    fn should_poll_status(&self, core: crate::config::CoreType) -> bool {
-        self.is_srvctl_shown()
-            || (core == crate::config::CONFIG.core_type() && monitor::is_api_unreachable())
-    }
-
-    fn invalidate_service_status(&mut self, core: crate::config::CoreType) {
-        self.status_due[core.index()] = std::time::Instant::now();
-        monitor::set_service_status(core, None);
-        monitor::clear_api_unreachable();
-        event::emit(event::CoreEvent::ServiceCommandDone);
-    }
-
     fn show_notice(&mut self, message: impl Into<String>) {
         self.notice = Some((message.into(), std::time::Instant::now() + NOTICE_DURATION));
     }
@@ -288,7 +275,7 @@ impl App {
         result: &anyhow::Result<crate::scripts::ActionResult>,
     ) -> anyhow::Result<()> {
         if target.changes_service {
-            self.invalidate_service_status(target.core);
+            self.monitor.invalidate(target.core);
         }
         if let Some(message) = commands::present(target, result)? {
             self.show_notice(message);
@@ -313,7 +300,7 @@ impl App {
                 event::emit(event::CoreEvent::ConfigChanged);
             }
             Ok(crate::functions::service::CoreReloadOutcome::ReloadedScript(action_result)) => {
-                self.invalidate_service_status(core);
+                self.monitor.invalidate(core);
                 let target = commands::ScriptTarget {
                     core,
                     id: crate::scripts::id::RELOAD_CORE.into(),
@@ -372,26 +359,8 @@ impl App {
                 },
                 CommandEvent::Failed { error, .. } => Confirm::err(error.clone()),
                 CommandEvent::Status { core, result, .. } => {
-                    match result {
-                        Ok(report) => {
-                            if let Some(diagnostic) = &report.diagnostic {
-                                log::warn!("{core}: status_core: {diagnostic}");
-                            }
-                        }
-                        Err(error) => {
-                            log::warn!("{core}: status_core: {}", commands::error_text(error));
-                        }
-                    }
-                    if self.should_poll_status(*core) {
-                        let status =
-                            Some(result.as_ref().map(|report| report.state).map_err(|_| ()));
-                        if monitor::set_service_status(*core, status)
-                            && *core == crate::config::CONFIG.core_type()
-                            && monitor::is_api_unreachable()
-                        {
-                            self.hub.notify_service_status();
-                        }
-                    }
+                    self.monitor
+                        .record_status(*core, self.is_srvctl_shown(), result);
                 }
             }
             self.commands.acknowledge(event.task());
@@ -400,32 +369,19 @@ impl App {
             return;
         }
         let now = std::time::Instant::now();
-        if !self.is_srvctl_shown() {
-            self.next_status = crate::config::CONFIG.core_type().index();
-        }
-        for core in crate::config::CoreType::ALL {
-            if !self.should_poll_status(core) {
-                monitor::set_service_status(core, None);
-                self.status_due[core.index()] = now;
-            }
-        }
+        let srvctl_shown = self.is_srvctl_shown();
+        self.monitor.sync_cache(now, srvctl_shown);
         if !self.commands.is_busy() {
             if let Some(profile) = self.pending_apply.take() {
                 if let Err(error) = self.commands.apply_profile(profile, false) {
                     Confirm::err(format!("Apply failed: {error:#}"));
                 }
-            } else if let Some(core) = (0..2)
-                .map(|offset| crate::config::CoreType::ALL[(self.next_status + offset) % 2])
-                .find(|core| self.should_poll_status(*core) && self.status_due[core.index()] <= now)
-            {
-                self.next_status = (core.index() + 1) % 2;
-                self.status_due[core.index()] = now + std::time::Duration::from_secs(5);
-                if let Err(error) = self
+            } else if let Some(core) = self.monitor.next_due_poll(now, srvctl_shown)
+                && let Err(error) = self
                     .commands
                     .submit(core, crate::scripts::ActionRequest::Status)
-                {
-                    log::warn!("{error:#}");
-                }
+            {
+                log::warn!("{error:#}");
             }
         }
         self.popup.sync();
@@ -441,7 +397,7 @@ impl App {
         dst: crate::config::CoreType,
         result: &anyhow::Result<()>,
     ) {
-        self.invalidate_service_status(src);
+        self.monitor.invalidate(src);
         match result {
             Ok(()) => {
                 self.switched_core = Some(dst);

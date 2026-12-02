@@ -2,10 +2,10 @@ use crate::config::CONFIG;
 use minreq::Method;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub mod core_detect;
-pub mod types;
 #[macro_use]
 mod utils;
+pub mod core_detect;
+pub mod types;
 
 use utils::*;
 

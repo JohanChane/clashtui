@@ -28,10 +28,6 @@ pub enum Event {
 pub enum CoreEvent {
     /// Core availability changed. Only CoreMonitor emits this, and only when the status changes.
     StatusChanged(CoreStatus),
-    /// clashtui completed a service command (start, stop, restart, install, or uninstall), successfully or not.
-    /// This is not a status: CoreMonitor rechecks CoreStatus and CoreSrvCtl refreshes its service display.
-    /// Other pages do not handle it.
-    ServiceCommandDone,
     /// Runtime configuration was reloaded (profile selection or current-profile update) or changed (Settings).
     ConfigChanged,
     /// All connections were closed outside the Connections page.

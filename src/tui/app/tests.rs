@@ -537,8 +537,8 @@ fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
     let before = std::time::Instant::now();
     app.sync();
     assert!(app.commands.is_busy());
-    assert!(app.status_due[current.index()] > before);
-    assert!(app.status_due[other.index()] <= std::time::Instant::now());
+    assert!(app.monitor.status_due(current) > before);
+    assert!(app.monitor.status_due(other) <= std::time::Instant::now());
     drain_commands(&mut app);
     assert_eq!(
         monitor::service_status(current),
@@ -547,8 +547,8 @@ fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
     assert_eq!(monitor::service_status(other), None);
     assert!(!app.commands.is_busy());
 
-    // 3. invalidate_service_status clears SERVICE_STATUS and API_UNREACHABLE so sync waits for probe.
-    app.invalidate_service_status(current);
+    // 3. monitor.invalidate clears SERVICE_STATUS and API_UNREACHABLE so sync waits for probe.
+    app.monitor.invalidate(current);
     assert!(!monitor::is_api_unreachable());
     assert_eq!(monitor::service_status(current), None);
     app.sync();
@@ -559,9 +559,9 @@ fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
     let before = std::time::Instant::now();
     app.sync();
     assert!(app.commands.is_busy());
-    assert_eq!(app.next_status, other.index());
-    assert!(app.status_due[current.index()] > before);
-    assert!(app.status_due[other.index()] <= std::time::Instant::now());
+    assert_eq!(app.monitor.next_status_core(), other);
+    assert!(app.monitor.status_due(current) > before);
+    assert!(app.monitor.status_due(other) <= std::time::Instant::now());
 
     // Wait for current core to finish; the same sync immediately dispatches other core.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -588,11 +588,14 @@ fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
     // and discards the in-flight Status result when it finishes.
     monitor::set_service_status(current, Some(Ok(ServiceState::Active)));
     monitor::set_service_status(other, Some(Ok(ServiceState::Inactive)));
-    app.next_status = current.index();
-    app.status_due[current.index()] = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    app.monitor.set_next_status_core(current);
+    app.monitor.set_status_due(
+        current,
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    );
     app.sync();
     assert!(app.commands.is_busy());
-    assert_eq!(app.next_status, other.index());
+    assert_eq!(app.monitor.next_status_core(), other);
 
     app.switch_tab(TabTarget::Status as u8);
     // Let the in-flight Status worker finish before sync polls it, ensuring CommandEvent::Status is filtered.
@@ -601,9 +604,9 @@ fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
     drain_commands(&mut app);
     assert_eq!(monitor::service_status(current), None);
     assert_eq!(monitor::service_status(other), None);
-    assert_eq!(app.next_status, current.index());
-    assert!(app.status_due[current.index()] <= std::time::Instant::now());
-    assert!(app.status_due[other.index()] <= std::time::Instant::now());
+    assert_eq!(app.monitor.next_status_core(), current);
+    assert!(app.monitor.status_due(current) <= std::time::Instant::now());
+    assert!(app.monitor.status_due(other) <= std::time::Instant::now());
 
     // 6. Recovering API on non-CoreSrvCtl tab clears stale SERVICE_STATUS cache.
     monitor::set_api_unreachable(true);

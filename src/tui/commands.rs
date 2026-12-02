@@ -103,6 +103,7 @@ impl Job {
             Self::SwitchCore(src, dst) => {
                 let result = scripts_ref().and_then(|config| {
                     switch_core(
+                        src,
                         cancel,
                         |request| {
                             let action_id = request.id().to_owned();
@@ -138,10 +139,7 @@ impl Job {
                     CommandEvent::Status {
                         task,
                         core,
-                        result: result.and_then(|result| match result {
-                            ActionResult::Status(report) => Ok(report),
-                            _ => bail!("Invalid status result"),
-                        }),
+                        result: result.and_then(ActionResult::into_status),
                     }
                 } else {
                     CommandEvent::Script {
@@ -349,6 +347,7 @@ impl Drop for Commands {
     }
 }
 fn switch_core(
+    src: CoreType,
     cancel: &AtomicBool,
     mut execute: impl FnMut(ActionRequest) -> Result<ActionResult>,
     persist: impl FnOnce() -> Result<()>,
@@ -360,10 +359,10 @@ fn switch_core(
         bail!("Invalid stop_core result");
     };
     scripts::check_process_output(display, &process).context("Failed to stop source core")?;
-    let report = execute(ActionRequest::Status).context("Failed to verify source core stopped")?;
-    let ActionResult::Status(report) = report else {
-        bail!("Invalid status_core result");
-    };
+    let report = execute(ActionRequest::Status)
+        .context("Failed to verify source core stopped")?
+        .into_status()?;
+    report.log_diagnostic(src);
     ensure!(
         matches!(
             report.state,
@@ -516,6 +515,7 @@ mod tests {
         ] {
             let calls = std::cell::RefCell::new(Vec::new());
             switch_core(
+                CoreType::Mihomo,
                 &AtomicBool::new(false),
                 |request| {
                     calls.borrow_mut().push(request.id().to_owned());
@@ -557,6 +557,7 @@ mod tests {
             let mut results = results.into_iter();
             assert!(
                 switch_core(
+                    CoreType::Mihomo,
                     &AtomicBool::new(false),
                     |_| results.next().unwrap(),
                     || panic!("must not persist")
@@ -568,6 +569,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         assert!(
             switch_core(
+                CoreType::Mihomo,
                 &cancel,
                 |request| {
                     Ok(if matches!(request, ActionRequest::Status) {
@@ -585,6 +587,7 @@ mod tests {
     #[test]
     fn switch_core_reports_persistence_failure() {
         let error = switch_core(
+            CoreType::Mihomo,
             &AtomicBool::new(false),
             |request| {
                 Ok(if matches!(request, ActionRequest::Status) {

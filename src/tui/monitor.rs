@@ -8,27 +8,22 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::config::{CONFIG, CoreType};
 use crate::functions::restful::core_detect;
-use crate::scripts::ServiceState;
+use crate::scripts::{ServiceState, StatusReport};
 use crate::tui::event::{CoreEvent, CoreStatus, Event, emit};
 
 static SERVICE_STATUS: RwLock<[Option<Result<ServiceState, ()>>; 2]> = RwLock::new([None; 2]);
 static API_UNREACHABLE: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn is_api_unreachable() -> bool {
+fn api_unreachable() -> bool {
     API_UNREACHABLE.load(Ordering::Acquire)
 }
 
-pub(super) fn clear_api_unreachable() {
+fn clear_api_unreachable() {
     API_UNREACHABLE.store(false, Ordering::Release);
 }
 
-#[cfg(test)]
-pub(super) fn set_api_unreachable(unreachable: bool) {
-    API_UNREACHABLE.store(unreachable, Ordering::Release);
-}
-
 /// Update cached service status; write and return true only when the value changed.
-pub(super) fn set_service_status(core: CoreType, status: Option<Result<ServiceState, ()>>) -> bool {
+fn update_service_status(core: CoreType, status: Option<Result<ServiceState, ()>>) -> bool {
     if SERVICE_STATUS.read().unwrap()[core.index()] == status {
         return false;
     }
@@ -38,11 +33,34 @@ pub(super) fn set_service_status(core: CoreType, status: Option<Result<ServiceSt
     changed
 }
 
+fn should_poll(core: CoreType, srvctl_shown: bool) -> bool {
+    srvctl_shown || (core == CONFIG.core_type() && api_unreachable())
+}
+
+#[cfg(test)]
+pub(in crate::tui) fn is_api_unreachable() -> bool {
+    api_unreachable()
+}
+
+#[cfg(test)]
+pub(in crate::tui) fn set_api_unreachable(unreachable: bool) {
+    API_UNREACHABLE.store(unreachable, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(in crate::tui) fn set_service_status(
+    core: CoreType,
+    status: Option<Result<ServiceState, ()>>,
+) -> bool {
+    update_service_status(core, status)
+}
+
 pub(in crate::tui) fn service_status(core: CoreType) -> Option<Result<ServiceState, ()>> {
     SERVICE_STATUS.read().unwrap()[core.index()]
 }
 
 const PERIOD: Duration = Duration::from_secs(2);
+const STATUS_POLL_PERIOD: Duration = Duration::from_secs(5);
 /// Confirmation window after a service command: probe rapidly without treating Unreachable as final.
 const SETTLE: Duration = Duration::from_secs(3);
 const SETTLE_PERIOD: Duration = Duration::from_millis(300);
@@ -65,30 +83,106 @@ enum Wake {
     Status,
 }
 
-/// Foreground handle for CoreMonitor, owned by Hub. The run task probes in the background.
+/// Foreground handle for CoreMonitor, owned by App. The run task probes in the background.
 pub(in crate::tui) struct CoreMonitor {
     wake: UnboundedSender<Wake>,
+    status_due: [Instant; 2],
+    next_status: usize,
 }
 
 impl CoreMonitor {
     pub fn start() -> Self {
         let (wake, woken) = unbounded_channel();
         tokio::spawn(run(woken));
-        Self { wake }
+        Self {
+            wake,
+            status_due: [Instant::now(); 2],
+            next_status: CONFIG.core_type().index(),
+        }
     }
 
-    /// Hub forwards every broadcast here. Only the run task writes status, avoiding races with active probes.
+    /// App forwards broadcast events here. Only the run task writes STATUS.
     pub fn on_event(&self, event: &Event) {
-        let reason = match event {
-            Event::Core(CoreEvent::ServiceCommandDone) => Wake::Service,
-            Event::Core(CoreEvent::ConfigChanged) => Wake::Config,
-            _ => return,
-        };
-        let _ = self.wake.send(reason);
+        if matches!(event, Event::Core(CoreEvent::ConfigChanged)) {
+            let _ = self.wake.send(Wake::Config);
+        }
     }
 
-    pub fn on_service_status(&self) {
-        let _ = self.wake.send(Wake::Status);
+    /// Invalidate cached status after a service-mutating command and wake the probe loop.
+    pub fn invalidate(&mut self, core: CoreType) {
+        self.status_due[core.index()] = Instant::now();
+        update_service_status(core, None);
+        clear_api_unreachable();
+        let _ = self.wake.send(Wake::Service);
+    }
+
+    pub fn record_status(
+        &self,
+        core: CoreType,
+        srvctl_shown: bool,
+        result: &anyhow::Result<StatusReport>,
+    ) {
+        match result {
+            Ok(report) => report.log_diagnostic(core),
+            Err(error) => {
+                log::warn!(
+                    "{core}: status_core: {}",
+                    crate::tui::commands::error_text(error)
+                );
+            }
+        }
+        if should_poll(core, srvctl_shown) {
+            let status = Some(result.as_ref().map(|report| report.state).map_err(|_| ()));
+            if update_service_status(core, status)
+                && core == CONFIG.core_type()
+                && api_unreachable()
+            {
+                let _ = self.wake.send(Wake::Status);
+            }
+        }
+    }
+
+    pub fn sync_cache(&mut self, now: Instant, srvctl_shown: bool) {
+        if !srvctl_shown {
+            self.next_status = CONFIG.core_type().index();
+        }
+        for core in CoreType::ALL {
+            if !should_poll(core, srvctl_shown) {
+                update_service_status(core, None);
+                self.status_due[core.index()] = now;
+            }
+        }
+    }
+
+    pub fn next_due_poll(&mut self, now: Instant, srvctl_shown: bool) -> Option<CoreType> {
+        let core = (0..2)
+            .map(|offset| CoreType::ALL[(self.next_status + offset) % 2])
+            .find(|core| {
+                should_poll(*core, srvctl_shown) && self.status_due[core.index()] <= now
+            })?;
+        self.next_status = (core.index() + 1) % 2;
+        self.status_due[core.index()] = now + STATUS_POLL_PERIOD;
+        Some(core)
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui) fn status_due(&self, core: CoreType) -> Instant {
+        self.status_due[core.index()]
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui) fn set_status_due(&mut self, core: CoreType, due: Instant) {
+        self.status_due[core.index()] = due;
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui) fn next_status_core(&self) -> CoreType {
+        CoreType::ALL[self.next_status]
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui) fn set_next_status_core(&mut self, core: CoreType) {
+        self.next_status = core.index();
     }
 }
 

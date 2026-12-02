@@ -106,7 +106,7 @@ fn resolve_proxy_port_from_response(
 
 pub fn core_api_running(core: CoreType) -> bool {
     matches!(
-        crate::functions::restful::core_detect::probe(),
+        crate::functions::restful::core_detect::probe_core(core),
         Ok((running, _)) if running == core
     )
 }
@@ -117,6 +117,18 @@ pub fn reload_mihomo_api(out_path: &Path) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+fn query_service_state(
+    core: CoreType,
+    config: &ScriptConfig,
+    mut execute: impl FnMut(&ScriptConfig, ActionRequest) -> Result<ActionResult>,
+) -> Result<ServiceState> {
+    let report = execute(config, ActionRequest::Status)
+        .with_context(|| format!("Config saved, but failed to check {core} service status"))?
+        .into_status()?;
+    report.log_diagnostic(core);
+    Ok(report.state)
+}
+
 pub fn reload_core_if_running(
     core: CoreType,
     scripts_config: Result<&ScriptConfig>,
@@ -125,61 +137,52 @@ pub fn reload_core_if_running(
     mut api_running: impl FnMut(CoreType) -> bool,
     mut reload_api: impl FnMut() -> Result<()>,
 ) -> Result<CoreReloadOutcome> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(CommandError::cancelled().into());
-    }
-    if core == CoreType::Mihomo {
-        let running = api_running(core);
+    let check_cancel = || -> Result<()> {
         if cancel.load(Ordering::Acquire) {
-            return Err(CommandError::cancelled().into());
-        }
-        if running {
-            reload_api()
-                .with_context(|| format!("Config saved, but cannot reload running {core}"))?;
-            return Ok(CoreReloadOutcome::ReloadedApi);
-        }
-    }
-    let active = match &scripts_config {
-        Ok(config) => {
-            let ActionResult::Status(report) = execute(config, ActionRequest::Status)
-                .with_context(|| {
-                    format!("Config saved, but failed to check {core} service status")
-                })?
-            else {
-                bail!("Invalid status_core result");
-            };
-            if let Some(diagnostic) = &report.diagnostic {
-                log::warn!("{core}: status_core: {diagnostic}");
-            }
-            match report.state {
-                ServiceState::Active => true,
-                ServiceState::Inactive | ServiceState::Missing => false,
-                ServiceState::Unsupported => core != CoreType::Mihomo && api_running(core),
-            }
-        }
-        Err(script_error) => {
-            if core == CoreType::Mihomo || !api_running(core) {
-                return Ok(CoreReloadOutcome::Saved);
-            }
-            bail!("Config saved, but cannot reload running {core}: {script_error:#}");
+            Err(CommandError::cancelled().into())
+        } else {
+            Ok(())
         }
     };
-
-    if cancel.load(Ordering::Acquire) {
-        return Err(CommandError::cancelled().into());
-    }
-    if !active {
-        return Ok(CoreReloadOutcome::Saved);
-    }
+    check_cancel()?;
 
     match core {
         CoreType::Mihomo => {
+            let active = if api_running(core) {
+                true
+            } else if let Ok(config) = scripts_config {
+                check_cancel()?;
+                query_service_state(core, config, &mut execute)? == ServiceState::Active
+            } else {
+                false
+            };
+            check_cancel()?;
+            if !active {
+                return Ok(CoreReloadOutcome::Saved);
+            }
             reload_api()
                 .with_context(|| format!("Config saved, but cannot reload running {core}"))?;
             Ok(CoreReloadOutcome::ReloadedApi)
         }
         CoreType::Singbox => {
-            let config = scripts_config.expect("sing-box active requires scripts_config");
+            let config = match scripts_config {
+                Ok(config) => config,
+                Err(script_error) => {
+                    if !api_running(core) {
+                        return Ok(CoreReloadOutcome::Saved);
+                    }
+                    bail!("Config saved, but cannot reload running {core}: {script_error:#}");
+                }
+            };
+            let active = match query_service_state(core, config, &mut execute)? {
+                ServiceState::Active => true,
+                ServiceState::Inactive | ServiceState::Missing => false,
+                ServiceState::Unsupported => api_running(core),
+            };
+            check_cancel()?;
+            if !active {
+                return Ok(CoreReloadOutcome::Saved);
+            }
             let result = execute(config, ActionRequest::Run(scripts::id::RELOAD_CORE.into()))
                 .with_context(|| format!("Config saved, but cannot reload running {core}"))?;
             Ok(CoreReloadOutcome::ReloadedScript(result))
