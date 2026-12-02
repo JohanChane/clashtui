@@ -2,10 +2,10 @@ use anyhow::{Context, Result};
 use std::{
     io::{self, IsTerminal},
     os::unix::process::{CommandExt, ExitStatusExt},
-    process::{Child, Command, ExitStatus},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
 };
 
-pub struct PreparedGroup;
+use super::{CommandSpec, Input, ProcessOutputMode};
 
 pub trait Pipe: io::Read + std::os::fd::AsRawFd {}
 impl<T: io::Read + std::os::fd::AsRawFd> Pipe for T {}
@@ -31,19 +31,86 @@ pub fn pending_bytes(pipe: &impl Pipe) -> io::Result<usize> {
     Ok(count as usize)
 }
 
-pub fn configure(command: &mut Command) -> Result<PreparedGroup> {
-    command.process_group(0);
-    Ok(PreparedGroup)
+pub struct SpawnedProcess {
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    child: Child,
+    group: ProcessGroup,
 }
 
-pub struct ProcessGroup {
+impl SpawnedProcess {
+    pub fn spawn(spec: &CommandSpec) -> Result<Self> {
+        let mut builder = Command::new(&spec.program);
+        builder.args(&spec.args);
+        if let Some(cwd) = &spec.cwd {
+            builder.current_dir(cwd);
+        }
+        builder.envs(spec.envs.iter().map(|(k, v)| (k, v)));
+        builder.stdin(match spec.stdin {
+            Input::Inherit => Stdio::inherit(),
+            Input::Closed => Stdio::null(),
+            Input::Bytes(_) => Stdio::piped(),
+        });
+        let inherited = matches!(spec.output, ProcessOutputMode::Inherit);
+        if inherited {
+            builder.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        } else {
+            builder.stdout(Stdio::piped()).stderr(Stdio::piped());
+        }
+        builder.process_group(0);
+        let mut child = builder
+            .spawn()
+            .with_context(|| format!("Failed to start {:?}", spec.program))?;
+        match ProcessGroup::attach(&child, inherited) {
+            Ok(group) => Ok(Self {
+                stdin: child.stdin.take(),
+                stdout: child.stdout.take(),
+                stderr: child.stderr.take(),
+                child,
+                group,
+            }),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    pub fn terminate_group(&mut self) {
+        self.group.terminate();
+    }
+
+    pub fn keep_children(&mut self) -> Result<()> {
+        self.group.keep_children()
+    }
+
+    pub fn terminate(&mut self) -> Option<ExitStatus> {
+        self.group.terminate();
+        let _ = self.child.kill();
+        self.child.wait().ok()
+    }
+}
+
+impl Drop for SpawnedProcess {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+struct ProcessGroup {
     pid: libc::pid_t,
     previous_foreground: Option<libc::pid_t>,
     terminated: bool,
 }
 
 impl ProcessGroup {
-    pub fn attach(child: &mut Child, foreground: bool, _prepared: PreparedGroup) -> Result<Self> {
+    fn attach(child: &Child, foreground: bool) -> Result<Self> {
         let mut group = Self {
             pid: child.id() as libc::pid_t,
             previous_foreground: None,
@@ -64,7 +131,7 @@ impl ProcessGroup {
         Ok(group)
     }
 
-    pub fn terminate(&mut self) {
+    fn terminate(&mut self) {
         if self.terminated {
             return;
         }
@@ -79,7 +146,7 @@ impl ProcessGroup {
         }
     }
 
-    pub fn keep_children(&mut self) -> Result<()> {
+    fn keep_children(&mut self) -> Result<()> {
         // The command explicitly transfers ownership of its surviving children.
         self.terminated = true;
         Ok(())

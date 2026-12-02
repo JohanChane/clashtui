@@ -5,7 +5,7 @@ use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
     path::PathBuf,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::ExitStatus,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,6 +21,9 @@ mod platform;
 #[cfg(windows)]
 #[path = "command/windows.rs"]
 mod platform;
+#[cfg(any(windows, test))]
+#[path = "command/win_cmdline.rs"]
+mod win_cmdline;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -184,53 +187,7 @@ pub fn inherit(
     .map(|output| output.status)
 }
 
-struct ManagedChild {
-    child: Child,
-    group: platform::ProcessGroup,
-}
-impl ManagedChild {
-    fn spawn(spec: &CommandSpec) -> Result<Self> {
-        let mut builder = Command::new(&spec.program);
-        builder.args(&spec.args);
-        if let Some(cwd) = &spec.cwd {
-            builder.current_dir(cwd);
-        }
-        builder.envs(spec.envs.iter().map(|(k, v)| (k, v)));
-        builder.stdin(match spec.stdin {
-            Input::Inherit => Stdio::inherit(),
-            Input::Closed => Stdio::null(),
-            Input::Bytes(_) => Stdio::piped(),
-        });
-        let inherited = matches!(spec.output, ProcessOutputMode::Inherit);
-        if inherited {
-            builder.stdout(Stdio::inherit()).stderr(Stdio::inherit());
-        } else {
-            builder.stdout(Stdio::piped()).stderr(Stdio::piped());
-        }
-        let prepared = platform::configure(&mut builder)?;
-        let mut child = builder
-            .spawn()
-            .with_context(|| format!("Failed to start {:?}", spec.program))?;
-        match platform::ProcessGroup::attach(&mut child, inherited, prepared) {
-            Ok(group) => Ok(Self { child, group }),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(error)
-            }
-        }
-    }
-    fn terminate(&mut self) -> Option<ExitStatus> {
-        self.group.terminate();
-        let _ = self.child.kill();
-        self.child.wait().ok()
-    }
-}
-impl Drop for ManagedChild {
-    fn drop(&mut self) {
-        self.terminate();
-    }
-}
+use platform::SpawnedProcess;
 struct Capture<R> {
     reader: R,
     bytes: Vec<u8>,
@@ -334,7 +291,7 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
         })
         .transpose()
         .map_err(CommandError::io)?;
-    let mut child = ManagedChild::spawn(&spec)
+    let mut child = SpawnedProcess::spawn(&spec)
         .map_err(|error| CommandError::new(CommandErrorKind::Spawn, Some(error)))?;
     let (stdout_limit, stderr_limit, fail_overflow) = match spec.output {
         ProcessOutputMode::Inherit => (0, 0, false),
@@ -345,14 +302,12 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
         } => (stdout_limit, stderr_limit, fail_on_stdout_overflow),
     };
     let mut stdout = child
-        .child
         .stdout
         .take()
         .map(|pipe| Capture::new(pipe, stdout_limit))
         .transpose()
         .map_err(CommandError::io)?;
     let mut stderr = child
-        .child
         .stderr
         .take()
         .map(|pipe| Capture::new(pipe, stderr_limit))
@@ -361,7 +316,7 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
     let cancel_write = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::channel();
     let writer = if let Input::Bytes(input) = spec.stdin {
-        let mut stdin = child.child.stdin.take().expect("piped stdin");
+        let mut stdin = child.stdin.take().expect("piped stdin");
         platform::prepare_pipe(&stdin).map_err(CommandError::io)?;
         let writer_cancel = cancel_write.clone();
         Some(thread::spawn(move || {
@@ -385,7 +340,7 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
                 return Err(CommandError::new(CommandErrorKind::TimedOut, None));
             }
             if status.is_none() {
-                status = child.child.try_wait().map_err(CommandError::io)?;
+                status = child.try_wait().map_err(CommandError::io)?;
             }
             if !written {
                 match receiver.try_recv() {
@@ -404,7 +359,7 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
             // A writer failure is final even if a child keeps running. Prefer an
             // already available nonzero exit, never wait indefinitely for one.
             if written && input_error.is_some() && status.is_none() {
-                status = child.child.try_wait().map_err(CommandError::io)?;
+                status = child.try_wait().map_err(CommandError::io)?;
                 if status.is_none() {
                     return Err(CommandError::io(input_error.take().unwrap()));
                 }
@@ -413,7 +368,7 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
                 && !cleaned
                 && (!status.success() || (written && !spec.keep_children_on_success))
             {
-                child.group.terminate();
+                child.terminate_group();
                 cleaned = true;
             }
             if status.is_some() && written {
@@ -460,7 +415,7 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
         && status.is_some_and(|status| status.success())
         && spec.keep_children_on_success
     {
-        result = child.group.keep_children().map_err(CommandError::io);
+        result = child.keep_children().map_err(CommandError::io);
     }
     if result.is_err() {
         cancel_write.store(true, Ordering::Release);

@@ -34,7 +34,10 @@ impl Signals {
         }
     }
     pub fn start(cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Self> {
+        #[cfg(unix)]
         let commands = crate::command::signal_scope(cancel.clone())?;
+        #[cfg(not(unix))]
+        let commands = crate::command::signal_scope(cancel)?;
         #[cfg(unix)]
         let previous = {
             use libc::{SIGCONT, SIGTSTP};
@@ -104,8 +107,6 @@ impl Signals {
                 }
             })
         });
-        #[cfg(not(unix))]
-        let _ = cancel;
         Ok(Self {
             _commands: commands,
             #[cfg(unix)]
