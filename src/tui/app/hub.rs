@@ -60,6 +60,23 @@ impl Hub {
         }
     }
 
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.tabs[self.shown].next_tick()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.tabs[self.shown].is_animating()
+    }
+
+    pub fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        for tab in &mut self.tabs {
+            if tab.poll_tasks(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+        }
+        std::task::Poll::Pending
+    }
+
     pub fn shown(&mut self) -> &mut Tab {
         &mut self.tabs[self.shown]
     }

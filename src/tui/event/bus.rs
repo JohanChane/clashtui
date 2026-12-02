@@ -30,6 +30,10 @@ impl Inbox {
     pub async fn recv(&mut self) -> Option<Event> {
         self.0.recv().await
     }
+
+    pub fn try_recv(&mut self) -> Option<Event> {
+        self.0.try_recv().ok()
+    }
 }
 
 impl Drop for Inbox {

@@ -201,11 +201,20 @@ impl Job {
     }
 }
 
+struct FinishGuard(Arc<AtomicBool>);
+impl Drop for FinishGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+        super::app::WAKE_UI.notify_one();
+    }
+}
+
 struct Active {
     id: TaskId,
     query: bool,
     copy: bool,
     discard: bool,
+    done: Arc<AtomicBool>,
     worker: thread::JoinHandle<CommandEvent>,
 }
 pub struct Commands {
@@ -283,16 +292,22 @@ impl Commands {
         let cancel = self.cancel.clone();
         let scripts = Arc::clone(&self.scripts);
         let runtime = tokio::runtime::Handle::try_current().ok();
+        let done = Arc::new(AtomicBool::new(false));
+        let worker_done = Arc::clone(&done);
         self.active = Some(Active {
             id,
             query: job.is_query(),
             copy: job.is_copy(),
             discard: false,
-            worker: thread::spawn(move || job.execute(id, &scripts, &cancel, runtime.as_ref())),
+            done,
+            worker: thread::spawn(move || {
+                let _finish = FinishGuard(worker_done);
+                job.execute(id, &scripts, &cancel, runtime.as_ref())
+            }),
         });
     }
     pub fn poll(&mut self) -> Option<CommandEvent> {
-        if !self.active.as_ref()?.worker.is_finished() {
+        if !self.active.as_ref()?.done.load(Ordering::Acquire) {
             return None;
         }
         let active = self.active.take().unwrap();
@@ -606,13 +621,17 @@ mod tests {
     }
     fn fake_query(commands: &mut Commands) -> mpsc::Sender<()> {
         let (send, receive) = mpsc::channel();
+        let done = Arc::new(AtomicBool::new(false));
+        let worker_done = Arc::clone(&done);
         commands.next = 1;
         commands.active = Some(Active {
             id: 1,
             query: true,
             copy: false,
             discard: false,
+            done,
             worker: thread::spawn(move || {
+                let _finish = FinishGuard(worker_done);
                 receive.recv().unwrap();
                 CommandEvent::Status {
                     task: 1,
@@ -628,7 +647,13 @@ mod tests {
     }
     fn wait_finished(commands: &Commands) {
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !commands.active.as_ref().unwrap().worker.is_finished() {
+        while !commands
+            .active
+            .as_ref()
+            .unwrap()
+            .done
+            .load(Ordering::Acquire)
+        {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(1));
         }

@@ -5,6 +5,7 @@
 //! Status tab and the `${proxy_port}` script variable read `inbounds` from `config.json`.
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use serde_json::Value;
 use std::fmt;
 use std::path::Path;
@@ -61,12 +62,144 @@ impl fmt::Display for SingboxInbound {
     }
 }
 
+#[derive(Default, Deserialize)]
+struct InboundsOnly {
+    #[serde(default)]
+    inbounds: Option<Vec<RawInbound>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LenientString {
+    Str(String),
+    Other(serde::de::IgnoredAny),
+}
+
+impl Default for LenientString {
+    fn default() -> Self {
+        Self::Other(serde::de::IgnoredAny)
+    }
+}
+
+impl LenientString {
+    fn into_non_empty(self) -> Option<String> {
+        match self {
+            Self::Str(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.len() == s.len() {
+                    Some(s)
+                } else {
+                    Some(trimmed.to_owned())
+                }
+            }
+            Self::Other(_) => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LenientU64 {
+    Num(u64),
+    Other(serde::de::IgnoredAny),
+}
+
+impl Default for LenientU64 {
+    fn default() -> Self {
+        Self::Other(serde::de::IgnoredAny)
+    }
+}
+
+impl LenientU64 {
+    fn into_nonzero_port(self) -> Option<u16> {
+        match self {
+            Self::Num(port) => u16::try_from(port).ok().filter(|&p| p != 0),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StringOrVec {
+    Single(String),
+    Multiple(Vec<LenientString>),
+    Other(serde::de::IgnoredAny),
+}
+
+impl Default for StringOrVec {
+    fn default() -> Self {
+        Self::Other(serde::de::IgnoredAny)
+    }
+}
+
+impl StringOrVec {
+    fn into_first_non_empty(self) -> Option<String> {
+        match self {
+            Self::Single(s) => LenientString::Str(s).into_non_empty(),
+            Self::Multiple(items) => items.into_iter().find_map(LenientString::into_non_empty),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct RawInbound {
+    #[serde(rename = "type", default)]
+    inbound_type: LenientString,
+    #[serde(default)]
+    listen: LenientString,
+    #[serde(default)]
+    listen_port: LenientU64,
+    #[serde(default)]
+    stack: LenientString,
+    #[serde(default)]
+    address: StringOrVec,
+    #[serde(default)]
+    inet4_address: StringOrVec,
+    #[serde(default)]
+    inet6_address: StringOrVec,
+}
+
+impl RawInbound {
+    fn into_inbound(self) -> Option<SingboxInbound> {
+        let inbound_type = self.inbound_type.into_non_empty()?;
+        if inbound_type == "tun" {
+            let stack = self.stack.into_non_empty();
+            let address = self
+                .address
+                .into_first_non_empty()
+                .or_else(|| self.inet4_address.into_first_non_empty())
+                .or_else(|| self.inet6_address.into_first_non_empty());
+            return Some(SingboxInbound::Tun { stack, address });
+        }
+        let listen_port = self.listen_port.into_nonzero_port()?;
+        let listen = self.listen.into_non_empty();
+        Some(SingboxInbound::Listener {
+            inbound_type,
+            listen,
+            listen_port,
+        })
+    }
+}
+
 pub fn load_inbounds(path: &Path) -> Result<Vec<SingboxInbound>> {
-    let content = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read {}", path.display()))?;
-    let root: Value = serde_json::from_str(&content)
-        .with_context(|| format!("Failed to parse JSON in {}", path.display()))?;
-    Ok(parse_inbounds(&root))
+    let bytes =
+        std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    parse_inbounds_slice(&bytes)
+        .with_context(|| format!("Failed to parse JSON in {}", path.display()))
+}
+
+fn parse_inbounds_slice(bytes: &[u8]) -> serde_json::Result<Vec<SingboxInbound>> {
+    let parsed: InboundsOnly = serde_json::from_slice(bytes)?;
+    Ok(parsed
+        .inbounds
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(RawInbound::into_inbound)
+        .collect())
 }
 
 pub fn parse_inbounds(root: &Value) -> Vec<SingboxInbound> {
@@ -234,7 +367,10 @@ mod tests {
                 { "type": "http", "listen": "127.0.0.1", "listen_port": 70000 }
             ]
         });
-        let lines: Vec<String> = parse_inbounds(&cfg)
+        let bytes = serde_json::to_vec(&cfg).unwrap();
+        assert_eq!(parse_inbounds_slice(&bytes).unwrap(), parse_inbounds(&cfg));
+        let lines: Vec<String> = parse_inbounds_slice(&bytes)
+            .unwrap()
             .into_iter()
             .map(|item| item.to_string())
             .collect();
@@ -288,12 +424,18 @@ mod tests {
         let file = dir.join("config.json");
         std::fs::write(
             &file,
-            r#"{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":2080}]}"#,
+            r#"{"outbounds":[{"type":"direct","tag":"direct"}],"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":2080}],"route":{"rules":[{"outbound":"direct"}]}}"#,
         )
         .unwrap();
 
         let inbounds = load_inbounds(&file).unwrap();
         assert_eq!(proxy_port(&inbounds), Some(2080));
+        assert!(
+            parse_inbounds_slice(br#"{"inbounds":null}"#)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_inbounds_slice(br#"{}"#).unwrap().is_empty());
 
         assert!(load_inbounds(&dir.join("missing.json")).is_err());
         std::fs::write(&file, "{not json").unwrap();

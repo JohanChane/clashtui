@@ -39,6 +39,25 @@ impl<L: Page, R: Page> Split<L, R> {
         self.right.sync(now);
     }
 
+    pub fn next_tick(&self) -> Option<std::time::Instant> {
+        [self.left.next_tick(), self.right.next_tick()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.left.is_animating() || self.right.is_animating()
+    }
+
+    pub fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        if self.left.poll_tasks(cx).is_ready() || self.right.poll_tasks(cx).is_ready() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }
+
     /// Give the focused pane 7/10 of the space and the other pane 3/10.
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
         let cons = if self.focus == Side::Left {

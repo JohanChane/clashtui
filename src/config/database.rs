@@ -181,6 +181,15 @@ impl ProfileManager {
         self.get(name)
     }
 
+    pub fn cur_profile_name(&self) -> Option<&str> {
+        let core = self.core_type;
+        let name = self.section(core).cur_profile.as_deref()?;
+        self.section(core)
+            .profiles
+            .contains_key(name)
+            .then_some(name)
+    }
+
     pub fn set_current(&mut self, pf: Profile) {
         assert_eq!(pf.core, self.core_type, "Profile core mismatch");
         assert!(

@@ -33,8 +33,19 @@ fn update_service_status(core: CoreType, status: Option<Result<ServiceState, ()>
     changed
 }
 
-fn should_poll(core: CoreType, srvctl_shown: bool) -> bool {
-    srvctl_shown || (core == CONFIG.core_type() && api_unreachable())
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::tui) enum PollScope {
+    None,
+    CurrentOnFailure,
+    Both,
+}
+
+fn should_poll(core: CoreType, scope: PollScope) -> bool {
+    match scope {
+        PollScope::None => false,
+        PollScope::CurrentOnFailure => core == CONFIG.core_type() && api_unreachable(),
+        PollScope::Both => true,
+    }
 }
 
 #[cfg(test)]
@@ -119,7 +130,7 @@ impl CoreMonitor {
     pub fn record_status(
         &self,
         core: CoreType,
-        srvctl_shown: bool,
+        scope: PollScope,
         result: &anyhow::Result<StatusReport>,
     ) {
         match result {
@@ -131,7 +142,7 @@ impl CoreMonitor {
                 );
             }
         }
-        if should_poll(core, srvctl_shown) {
+        if should_poll(core, scope) {
             let status = Some(result.as_ref().map(|report| report.state).map_err(|_| ()));
             if update_service_status(core, status)
                 && core == CONFIG.core_type()
@@ -142,27 +153,33 @@ impl CoreMonitor {
         }
     }
 
-    pub fn sync_cache(&mut self, now: Instant, srvctl_shown: bool) {
-        if !srvctl_shown {
+    pub fn sync_cache(&mut self, now: Instant, scope: PollScope) {
+        if scope != PollScope::Both {
             self.next_status = CONFIG.core_type().index();
         }
         for core in CoreType::ALL {
-            if !should_poll(core, srvctl_shown) {
+            if !should_poll(core, scope) {
                 update_service_status(core, None);
                 self.status_due[core.index()] = now;
             }
         }
     }
 
-    pub fn next_due_poll(&mut self, now: Instant, srvctl_shown: bool) -> Option<CoreType> {
+    pub fn next_due_poll(&mut self, now: Instant, scope: PollScope) -> Option<CoreType> {
         let core = (0..2)
             .map(|offset| CoreType::ALL[(self.next_status + offset) % 2])
-            .find(|core| {
-                should_poll(*core, srvctl_shown) && self.status_due[core.index()] <= now
-            })?;
+            .find(|core| should_poll(*core, scope) && self.status_due[core.index()] <= now)?;
         self.next_status = (core.index() + 1) % 2;
         self.status_due[core.index()] = now + STATUS_POLL_PERIOD;
         Some(core)
+    }
+
+    pub fn next_poll_due(&self, scope: PollScope) -> Option<Instant> {
+        CoreType::ALL
+            .into_iter()
+            .filter(|core| should_poll(*core, scope))
+            .map(|core| self.status_due[core.index()])
+            .min()
     }
 
     #[cfg(test)]
@@ -239,7 +256,9 @@ fn probe() -> CoreStatus {
             CoreStatus::Ready { version }
         }
         Err(error) => {
-            API_UNREACHABLE.store(true, Ordering::Release);
+            if !API_UNREACHABLE.swap(true, Ordering::AcqRel) {
+                crate::tui::app::WAKE_UI.notify_one();
+            }
             match SERVICE_STATUS.read().unwrap()[CONFIG.core_type().index()] {
                 Some(Ok(ServiceState::Inactive | ServiceState::Missing)) => CoreStatus::Stopped,
                 // The service is running, or its state is unknown (e.g. system-level launchd on macOS).

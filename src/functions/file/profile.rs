@@ -690,9 +690,9 @@ mod tests {
                             "route": {"final": "direct"}, "clashtui": {"test": true}}),
                     ),
                 };
+                crate::config::CONFIG.set_core_type_for_test(core);
                 {
                     let mut data = crate::config::CONFIG.data.lock().unwrap();
-                    data.core_type = core;
                     data.insert("repair", ProfileType::File);
                 }
                 let profile = db::get("repair").unwrap();
@@ -967,9 +967,9 @@ esac
                     "mihomo-reloaded\nsingbox-reloaded\n",
                 ),
             ] {
+                crate::config::CONFIG.set_core_type_for_test(core);
                 {
                     let mut data = crate::config::CONFIG.data.lock().unwrap();
-                    data.core_type = core;
                     data.insert("good", ProfileType::File);
                     data.insert("bad", ProfileType::File);
                     data.to_file().unwrap();

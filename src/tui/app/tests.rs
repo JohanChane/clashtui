@@ -608,13 +608,59 @@ fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
     assert!(app.monitor.status_due(current) <= std::time::Instant::now());
     assert!(app.monitor.status_due(other) <= std::time::Instant::now());
 
-    // 6. Recovering API on non-CoreSrvCtl tab clears stale SERVICE_STATUS cache.
+    // 6. File tab never polls status_core even while API is unreachable, and clears cached status.
     monitor::set_api_unreachable(true);
+    monitor::set_service_status(current, Some(Ok(ServiceState::Inactive)));
+    app.switch_tab(TabTarget::File as u8);
+    app.sync();
+    app.sync();
+    assert_eq!(monitor::service_status(current), None);
+    assert_eq!(monitor::service_status(other), None);
+    assert!(!app.commands.is_busy());
+
+    // 7. Recovering API on non-CoreSrvCtl tab clears stale SERVICE_STATUS cache.
+    app.switch_tab(TabTarget::Status as u8);
     monitor::set_service_status(current, Some(Ok(ServiceState::Inactive)));
     monitor::set_api_unreachable(false);
     app.sync();
     assert_eq!(monitor::service_status(current), None);
     assert!(!app.commands.is_busy());
+
+    // 8. Idle wakeup schedule: File, Settings, and paused Logs/Connections have no timer (0 fps),
+    // while Status schedules its 5s Tick and bottom notices schedule their exact expiry.
+    app.hub.start();
+    app.sync();
+    let now = std::time::Instant::now();
+    let status_wake = app.next_wakeup(now).expect("Status tab has a 5s tick");
+    assert!(status_wake >= now + std::time::Duration::from_secs(4));
+
+    for quiet_tab in [TabTarget::File, TabTarget::Logs, TabTarget::Settings] {
+        app.switch_tab(quiet_tab as u8);
+        app.sync();
+        assert_eq!(
+            app.next_wakeup(std::time::Instant::now()),
+            None,
+            "{quiet_tab:?} should have no timer wakeup while idle"
+        );
+    }
+
+    app.show_notice("Saved");
+    let notice_until = app.notice.as_ref().unwrap().1;
+    assert_eq!(
+        app.next_wakeup(std::time::Instant::now()),
+        Some(notice_until)
+    );
+
+    // Popups wake WAKE_UI immediately without relying on a frame timer.
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(std::time::Duration::ZERO, WAKE_UI.notified()).await;
+        Confirm::err("popup wake check");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), WAKE_UI.notified())
+                .await
+                .is_ok()
+        );
+    });
 
     std::fs::remove_dir_all(root).unwrap();
 }

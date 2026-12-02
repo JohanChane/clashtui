@@ -188,6 +188,10 @@ impl Page for Proxies {
     const TITLE: &str = "Proxies";
     const TICK: Option<Duration> = Some(Duration::from_secs(5));
 
+    fn is_animating(&self) -> bool {
+        self.testing_since.is_some()
+    }
+
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
         match event {
             Event::Shown

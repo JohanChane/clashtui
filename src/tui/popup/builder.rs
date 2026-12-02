@@ -40,6 +40,7 @@ impl<C: Msg<Result = R> + Send + 'static, R: Send + 'static> MsgBuilder<C> {
         };
 
         PAIR.0.send(Box::new(cell)).unwrap();
+        crate::tui::app::WAKE_UI.notify_one();
 
         rx
     }

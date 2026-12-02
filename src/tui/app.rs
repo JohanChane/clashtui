@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tab::TuiTab;
 use widget::help::HelpPanel;
 
-// 50fps
-const TICK_RATE: std::time::Duration = std::time::Duration::from_millis(20);
+const ANIMATION_RATE: std::time::Duration = std::time::Duration::from_millis(100);
+const SHUTDOWN_POLL_RATE: std::time::Duration = std::time::Duration::from_millis(20);
 const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(4);
 pub(super) static FULL_RENDER: tokio::sync::Notify = tokio::sync::Notify::const_new();
+pub(super) static WAKE_UI: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub(super) static SPINNER_FRAME: AtomicU8 = AtomicU8::new(0);
 pub(crate) static QUIT: AtomicBool = AtomicBool::new(false);
 
@@ -25,6 +26,7 @@ pub struct App {
     commands: commands::Commands,
     pending_apply: Option<crate::config::database::Profile>,
     notice: Option<(String, std::time::Instant)>,
+    last_spinner_step: std::time::Instant,
     popup: PopUp,
     help: HelpPanel,
     input: key::Matcher<'static>,
@@ -46,6 +48,7 @@ impl App {
             commands: commands::Commands::new(scripts),
             pending_apply: None,
             notice: None,
+            last_spinner_step: std::time::Instant::now(),
             popup: PopUp::default(),
             help: HelpPanel::default(),
             input: key::Matcher::new(key::keymaps()),
@@ -61,38 +64,63 @@ impl App {
         let mut signals = signals::Signals::start(cancel.clone())?;
         let mut coordinator = term::Coordinator::register()?;
         let mut events = input::InputReader::start();
-        let mut invt = tokio::time::interval(TICK_RATE);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))?;
 
         let result = async {
+            let mut dirty = true;
             while !QUIT.load(Ordering::Relaxed) && !crate::command::shutdown_requested() {
-                app.sync();
-                terminal.draw(|f| app.render(f))?;
+                if dirty {
+                    app.sync();
+                    terminal.draw(|f| app.render(f))?;
+                    dirty = false;
+                }
 
-                let ev = {
-                    // this tick here ensures that fps is stable
-                    let mut tick = Box::pin(invt.tick());
-                    let ev = tokio::select! {
-                        ev = events.next_event() => match ev {
-                            Some(ev) => ev?,
-                            None => anyhow::bail!("Terminal input reader stopped"),
-                        },
-                        _ = &mut tick => continue,
-                        Some(event) = inbox.recv() => { app.on_event(event); continue; },
-                        Some(request) = coordinator.next() => {
-                            coordinator.handoff(request, &mut events, &cancel).await?;
-                            terminal.clear()?;
-                            continue;
-                        },
-                        // if we switch between screens
-                        _ = FULL_RENDER.notified() => {
-                            terminal.clear()?;
-                            continue
-                        },
-                    };
-                    tick.await;
-                    ev
+                let next_wake = app.next_wakeup(std::time::Instant::now());
+                let sleep_until = async move {
+                    match next_wake {
+                        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                        None => std::future::pending().await,
+                    }
+                };
+
+                let ev = tokio::select! {
+                    ev = events.next_event() => match ev {
+                        Some(ev) => ev?,
+                        None => anyhow::bail!("Terminal input reader stopped"),
+                    },
+                    _ = sleep_until => {
+                        dirty = true;
+                        continue;
+                    },
+                    _ = std::future::poll_fn(|cx| app.hub.poll_tasks(cx)) => {
+                        dirty = true;
+                        continue;
+                    },
+                    Some(event) = inbox.recv() => {
+                        app.on_event(event);
+                        while let Some(next) = inbox.try_recv() {
+                            app.on_event(next);
+                        }
+                        dirty = true;
+                        continue;
+                    },
+                    Some(request) = coordinator.next() => {
+                        coordinator.handoff(request, &mut events, &cancel).await?;
+                        terminal.clear()?;
+                        dirty = true;
+                        continue;
+                    },
+                    // if we switch between screens
+                    _ = FULL_RENDER.notified() => {
+                        terminal.clear()?;
+                        dirty = true;
+                        continue;
+                    },
+                    _ = WAKE_UI.notified() => {
+                        dirty = true;
+                        continue;
+                    },
                 };
 
                 use crossterm::event::Event;
@@ -102,8 +130,12 @@ impl App {
                         the_egg(key_event.code);
                         let key = key_event.into();
                         app.handle_key_event(&key);
+                        dirty = true;
                     }
-                    Event::Resize(..) => terminal.autoresize()?,
+                    Event::Resize(..) => {
+                        terminal.autoresize()?;
+                        dirty = true;
+                    }
                     _ => (),
                 }
             }
@@ -118,7 +150,7 @@ impl App {
             if let Some(event) = app.commands.poll() {
                 app.commands.acknowledge(event.task());
             }
-            tokio::time::sleep(TICK_RATE).await;
+            tokio::time::sleep(SHUTDOWN_POLL_RATE).await;
         }
         if events.has_worker() {
             std::future::poll_fn(|cx| events.poll_finished(cx)).await;
@@ -261,8 +293,12 @@ impl App {
         }
     }
 
-    fn is_srvctl_shown(&self) -> bool {
-        self.hub.shown_index() == actions::TabTarget::CoreSrvCtl as usize
+    fn poll_scope(&self) -> monitor::PollScope {
+        match self.hub.shown_index() {
+            index if index == actions::TabTarget::File as usize => monitor::PollScope::None,
+            index if index == actions::TabTarget::CoreSrvCtl as usize => monitor::PollScope::Both,
+            _ => monitor::PollScope::CurrentOnFailure,
+        }
     }
 
     fn show_notice(&mut self, message: impl Into<String>) {
@@ -320,6 +356,22 @@ impl App {
         }
     }
 
+    fn next_wakeup(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+        if self.switched_core.is_some() {
+            return None;
+        }
+        let anim = self.hub.is_animating().then(|| {
+            (self.last_spinner_step + ANIMATION_RATE)
+                .max(now + std::time::Duration::from_millis(16))
+        });
+        let notice = self.notice.as_ref().map(|(_, until)| *until);
+        let tick = self.hub.next_tick();
+        let poll = (!self.commands.is_busy())
+            .then(|| self.monitor.next_poll_due(self.poll_scope()))
+            .flatten();
+        [anim, notice, tick, poll].into_iter().flatten().min()
+    }
+
     fn sync(&mut self) {
         if self.switched_core.is_some() {
             return;
@@ -331,7 +383,6 @@ impl App {
         {
             self.notice = None;
         }
-        SPINNER_FRAME.fetch_add(1, Ordering::Relaxed);
         while let Some(event) = self.commands.poll() {
             use commands::CommandEvent;
             match &event {
@@ -359,8 +410,7 @@ impl App {
                 },
                 CommandEvent::Failed { error, .. } => Confirm::err(error.clone()),
                 CommandEvent::Status { core, result, .. } => {
-                    self.monitor
-                        .record_status(*core, self.is_srvctl_shown(), result);
+                    self.monitor.record_status(*core, self.poll_scope(), result);
                 }
             }
             self.commands.acknowledge(event.task());
@@ -369,14 +419,14 @@ impl App {
             return;
         }
         let now = std::time::Instant::now();
-        let srvctl_shown = self.is_srvctl_shown();
-        self.monitor.sync_cache(now, srvctl_shown);
+        let poll_scope = self.poll_scope();
+        self.monitor.sync_cache(now, poll_scope);
         if !self.commands.is_busy() {
             if let Some(profile) = self.pending_apply.take() {
                 if let Err(error) = self.commands.apply_profile(profile, false) {
                     Confirm::err(format!("Apply failed: {error:#}"));
                 }
-            } else if let Some(core) = self.monitor.next_due_poll(now, srvctl_shown)
+            } else if let Some(core) = self.monitor.next_due_poll(now, poll_scope)
                 && let Err(error) = self
                     .commands
                     .submit(core, crate::scripts::ActionRequest::Status)
@@ -384,11 +434,18 @@ impl App {
                 log::warn!("{error:#}");
             }
         }
+        self.hub.sync();
+        if self.hub.is_animating() {
+            let now = std::time::Instant::now();
+            if now.duration_since(self.last_spinner_step) >= ANIMATION_RATE {
+                SPINNER_FRAME.fetch_add(1, Ordering::Relaxed);
+                self.last_spinner_step = now;
+            }
+        }
         self.popup.sync();
         if self.popup.check() {
             self.input.cancel();
         }
-        self.hub.sync();
     }
 
     fn core_switch_done(

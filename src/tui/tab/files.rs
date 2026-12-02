@@ -65,6 +65,18 @@ impl crate::tui::tab::TuiTab for FileTab {
     fn sync(&mut self, now: std::time::Instant) {
         self.0.sync(now);
     }
+
+    fn next_tick(&self) -> Option<std::time::Instant> {
+        self.0.next_tick()
+    }
+
+    fn is_animating(&self) -> bool {
+        self.0.is_animating()
+    }
+
+    fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        self.0.poll_tasks(cx)
+    }
 }
 
 /// Match ratatui's clamping when a filter shrinks a list under its cursor.

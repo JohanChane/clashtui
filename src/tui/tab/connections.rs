@@ -121,6 +121,7 @@ struct SortState {
 }
 
 struct DisplayRow {
+    orig_idx: usize,
     host: String,
     rule: String,
     chains: String,
@@ -148,13 +149,30 @@ fn human_speed(bytes_per_sec: u64) -> String {
     format!("{}/s", human_bytes(bytes_per_sec))
 }
 
-fn make_display_rows(
-    conns: &[Conn],
-    last_bytes: &mut HashMap<String, (u64, u64)>,
-) -> Vec<DisplayRow> {
-    conns
+fn sample_speeds(conns: &[Conn], last_bytes: &mut HashMap<String, (u64, u64)>) -> Vec<(u64, u64)> {
+    let mut next_bytes = HashMap::with_capacity(conns.len());
+    let speeds = conns
         .iter()
         .map(|c| {
+            let prev = last_bytes
+                .get(&c.id)
+                .copied()
+                .unwrap_or((c.download, c.upload));
+            let dl_speed = c.download.saturating_sub(prev.0);
+            let ul_speed = c.upload.saturating_sub(prev.1);
+            next_bytes.insert(c.id.clone(), (c.download, c.upload));
+            (dl_speed, ul_speed)
+        })
+        .collect();
+    *last_bytes = next_bytes;
+    speeds
+}
+
+fn build_display_rows(conns: &[Conn], speeds: &[(u64, u64)]) -> Vec<DisplayRow> {
+    conns
+        .iter()
+        .enumerate()
+        .map(|(orig_idx, c)| {
             let host = c.metadata.host.clone();
             let port = &c.metadata.destination_port;
             let host_display = if host.is_empty() {
@@ -167,12 +185,10 @@ fn make_display_rows(
                 } else {
                     c.metadata.remote_destination.clone()
                 }
+            } else if !port.is_empty() && port != "0" {
+                format!("{host}:{port}")
             } else {
-                if !port.is_empty() && port != "0" {
-                    format!("{host}:{port}")
-                } else {
-                    host
-                }
+                host
             };
 
             let rule = c.rule.as_deref().unwrap_or("-");
@@ -186,16 +202,10 @@ fn make_display_rows(
                 }
             };
 
-            let prev = last_bytes
-                .get(&c.id)
-                .copied()
-                .unwrap_or((c.download, c.upload));
-            let dl_speed = c.download.saturating_sub(prev.0);
-            let ul_speed = c.upload.saturating_sub(prev.1);
-
-            last_bytes.insert(c.id.clone(), (c.download, c.upload));
+            let (dl_speed, ul_speed) = speeds.get(orig_idx).copied().unwrap_or((0, 0));
 
             DisplayRow {
+                orig_idx,
                 host: host_display,
                 rule: rule.to_owned(),
                 chains,
@@ -235,6 +245,10 @@ impl Page for Connections {
     type State = ();
     const TITLE: &str = "Connections";
     const TICK: Option<Duration> = Some(Duration::from_secs(1));
+
+    fn tick_enabled(&self) -> bool {
+        !self.paused
+    }
 
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
         match event {
@@ -294,9 +308,7 @@ impl Page for Connections {
                     .unwrap();
                     let info = tri!(result, or_cancel);
                     wrapper(move |content: &mut Connections| {
-                        content.conns = info.connections.unwrap_or_default();
-                        content.error = None;
-                        content.refresh_display_rows();
+                        content.replace_after_terminate(info.connections.unwrap_or_default());
                         if content.row.get().unwrap_or(0) >= content.display_rows.len() {
                             content.row.set(content.display_rows.len().checked_sub(1));
                         }
@@ -354,9 +366,7 @@ impl Page for Connections {
                         .unwrap();
                         let info = tri!(result, or_cancel);
                         wrapper(move |content: &mut Connections| {
-                            content.conns = info.connections.unwrap_or_default();
-                            content.error = None;
-                            content.refresh_display_rows();
+                            content.replace_after_terminate(info.connections.unwrap_or_default());
                             content.row.set(None);
                         })
                     }
@@ -460,7 +470,7 @@ impl Page for Connections {
             String::new()
         };
 
-        let filtered_count: usize = self
+        let rows: Vec<Row> = self
             .display_rows
             .iter()
             .filter(|r| {
@@ -471,8 +481,21 @@ impl Page for Connections {
                         || r.id.contains(pat)
                 })
             })
-            .count();
+            .map(|r| {
+                Row::new(vec![
+                    Cell::from(r.host.as_str()),
+                    Cell::from(r.rule.as_str()),
+                    Cell::from(r.chains.as_str()),
+                    Cell::from(human_bytes(r.download)),
+                    Cell::from(human_bytes(r.upload)),
+                    Cell::from(human_speed(r.dl_speed)),
+                    Cell::from(human_speed(r.ul_speed)),
+                ])
+                .height(1)
+            })
+            .collect();
 
+        let filtered_count = rows.len();
         let count_text = if self.filter.is_some() {
             format!(
                 "{}/{} conns{}",
@@ -508,31 +531,6 @@ impl Page for Connections {
             ratatui::prelude::Constraint::Max(10),
             ratatui::prelude::Constraint::Max(10),
         ];
-
-        let rows: Vec<Row> = self
-            .display_rows
-            .iter()
-            .filter(|r| {
-                self.filter.as_deref().is_none_or(|pat| {
-                    r.host.contains(pat)
-                        || r.rule.contains(pat)
-                        || r.chains.contains(pat)
-                        || r.id.contains(pat)
-                })
-            })
-            .map(|r| {
-                Row::new(vec![
-                    Cell::from(r.host.as_str()),
-                    Cell::from(r.rule.as_str()),
-                    Cell::from(r.chains.as_str()),
-                    Cell::from(human_bytes(r.download)),
-                    Cell::from(human_bytes(r.upload)),
-                    Cell::from(human_speed(r.dl_speed)),
-                    Cell::from(human_speed(r.ul_speed)),
-                ])
-                .height(1)
-            })
-            .collect();
 
         let highlight_style = section.highlight;
         let table = Table::new(rows, widths)
@@ -571,6 +569,7 @@ impl Connections {
         if let Err(reason) = monitor::status().ready() {
             self.conns.clear();
             self.display_rows.clear();
+            self.last_bytes.clear();
             self.error = Some(reason);
             return;
         }
@@ -582,19 +581,40 @@ impl Connections {
                 or_set
             );
             wrapper(|content: &mut Self| {
-                let conns = info.connections.unwrap_or_default();
-                content.conns = conns;
-                content.error = None;
-                content.refresh_display_rows();
+                content.update_snapshot(info.connections.unwrap_or_default());
             })
         }
         .spawn_at(cx);
     }
 
-    fn refresh_display_rows(&mut self) {
-        self.display_rows = make_display_rows(&self.conns, &mut self.last_bytes);
-        // Store original order index in a separate field would be ideal,
-        // but we can rebuild from conns on ResetSort since conns retains API order
+    fn update_snapshot(&mut self, conns: Vec<Conn>) {
+        let speeds = sample_speeds(&conns, &mut self.last_bytes);
+        self.conns = conns;
+        self.error = None;
+        self.rebuild_display_rows(&speeds);
+    }
+
+    fn replace_after_terminate(&mut self, conns: Vec<Conn>) {
+        let prev_speeds: HashMap<String, (u64, u64)> = self
+            .display_rows
+            .iter()
+            .map(|r| (r.id.clone(), (r.dl_speed, r.ul_speed)))
+            .collect();
+        let active_ids: std::collections::HashSet<&str> =
+            conns.iter().map(|c| c.id.as_str()).collect();
+        self.last_bytes
+            .retain(|id, _| active_ids.contains(id.as_str()));
+        let speeds: Vec<(u64, u64)> = conns
+            .iter()
+            .map(|c| prev_speeds.get(&c.id).copied().unwrap_or((0, 0)))
+            .collect();
+        self.conns = conns;
+        self.error = None;
+        self.rebuild_display_rows(&speeds);
+    }
+
+    fn rebuild_display_rows(&mut self, speeds: &[(u64, u64)]) {
+        self.display_rows = build_display_rows(&self.conns, speeds);
         self.apply_sort();
         // Clamp cursor to valid range
         if self.display_rows.is_empty() {
@@ -626,13 +646,7 @@ impl Connections {
 
     fn apply_sort(&mut self) {
         let Some(column) = self.sort_state.column else {
-            let orig_ids: Vec<String> = self.conns.iter().map(|c| c.id.clone()).collect();
-            self.display_rows.sort_by_key(|r| {
-                orig_ids
-                    .iter()
-                    .position(|id| *id == r.id)
-                    .unwrap_or(usize::MAX)
-            });
+            self.display_rows.sort_by_key(|r| r.orig_idx);
             return;
         };
         let descending = self.sort_state.direction == SortDirection::Descending;
@@ -697,9 +711,11 @@ impl Connections {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::functions::restful::connection::ConnMetaData;
 
     fn row(id: &str) -> DisplayRow {
         DisplayRow {
+            orig_idx: 0,
             id: id.into(),
             host: "same host".into(),
             rule: String::new(),
@@ -708,6 +724,31 @@ mod tests {
             upload: 0,
             dl_speed: 0,
             ul_speed: 0,
+        }
+    }
+
+    fn conn(id: &str, host: &str, download: u64, upload: u64) -> Conn {
+        Conn {
+            id: id.into(),
+            metadata: ConnMetaData {
+                network: "tcp".into(),
+                ctype: String::new(),
+                host: host.into(),
+                process: String::new(),
+                process_path: String::new(),
+                source_ip: "127.0.0.1".into(),
+                source_port: "10000".into(),
+                remote_destination: String::new(),
+                destination_port: "443".into(),
+                destination_ip: None,
+                sniff_host: None,
+            },
+            upload,
+            download,
+            start: String::new(),
+            chains: vec!["DIRECT".into()],
+            rule: Some("Match".into()),
+            rule_payload: None,
         }
     }
 
@@ -727,5 +768,48 @@ mod tests {
         content.display_rows.pop();
         content.apply_finder_target();
         assert_eq!(content.row.get(), None);
+    }
+
+    #[test]
+    fn snapshot_evicts_closed_ids_and_sorting_preserves_speeds() {
+        let mut content = Connections::default();
+        content.update_snapshot(vec![
+            conn("b", "b.example.com", 100, 50),
+            conn("a", "a.example.com", 200, 80),
+        ]);
+        assert_eq!(content.last_bytes.len(), 2);
+
+        // Next tick: "b" grew, "a" closed, "c" opened.
+        content.update_snapshot(vec![
+            conn("b", "b.example.com", 350, 90),
+            conn("c", "c.example.com", 500, 100),
+        ]);
+        assert_eq!(content.last_bytes.len(), 2);
+        assert!(!content.last_bytes.contains_key("a"));
+        assert_eq!(content.display_rows[0].dl_speed, 250);
+        assert_eq!(content.display_rows[0].ul_speed, 40);
+        assert_eq!(content.display_rows[1].dl_speed, 0);
+
+        // Sorting and resetting sort must neither mutate last_bytes nor zero out speeds.
+        let snapshot_bytes = content.last_bytes.clone();
+        content.toggle_sort(SortColumn::Host); // Descending: c, b
+        assert_eq!(content.display_rows[0].id, "c");
+        assert_eq!(content.display_rows[1].id, "b");
+        assert_eq!(content.display_rows[1].dl_speed, 250);
+        content.toggle_sort(SortColumn::Host); // Ascending: b, c
+        assert_eq!(content.display_rows[0].id, "b");
+        assert_eq!(content.display_rows[0].dl_speed, 250);
+        content.sort_state = SortState::default();
+        content.apply_sort();
+        assert_eq!(content.display_rows[0].id, "b");
+        assert_eq!(content.display_rows[1].id, "c");
+        assert_eq!(content.last_bytes, snapshot_bytes);
+
+        // Offline reload clears last_bytes along with conns and display_rows.
+        assert!(monitor::status().ready().is_err());
+        let mut host = crate::tui::page::Host::new(content);
+        host.deliver(&Event::Shown);
+        assert!(host.page().last_bytes.is_empty());
+        assert!(host.page().display_rows.is_empty());
     }
 }

@@ -23,6 +23,13 @@ pub trait Page: Sized + 'static {
     /// Tick interval while visible. None disables periodic refreshes.
     const TICK: Option<Duration> = None;
 
+    fn tick_enabled(&self) -> bool {
+        true
+    }
+    fn is_animating(&self) -> bool {
+        false
+    }
+
     fn on_event(&mut self, _event: &Event, _cx: &mut Cx<Self>) {}
     fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State);
     /// Single-page tabs always pass focused = true.
@@ -147,7 +154,7 @@ impl<P: Page> Host<P> {
     /// Use two task sets instead of tagging tasks: Tick only checks whether event_tasks is empty.
     fn poll_tick(&mut self, now: Instant) {
         let Some(period) = P::TICK else { return };
-        if !self.shown || !self.event_tasks.is_empty() {
+        if !self.shown || !self.page.tick_enabled() || !self.event_tasks.is_empty() {
             self.next_tick = None;
             return;
         }
@@ -156,9 +163,30 @@ impl<P: Page> Host<P> {
             Some(due) if now >= due => {
                 self.next_tick = None;
                 self.deliver(&Event::Tick);
+                if self.shown && self.page.tick_enabled() && self.event_tasks.is_empty() {
+                    self.next_tick = Some(now + period);
+                }
             }
             Some(_) => {}
         }
+    }
+
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.next_tick
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.shown && self.page.is_animating()
+    }
+
+    pub fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        for tasks in [&mut self.event_tasks, &mut self.action_tasks] {
+            if let std::task::Poll::Ready(Some(done)) = tasks.poll_join_next(cx) {
+                done.unwrap()(&mut self.page);
+                return std::task::Poll::Ready(());
+            }
+        }
+        std::task::Poll::Pending
     }
 
     #[cfg(test)]

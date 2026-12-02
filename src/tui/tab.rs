@@ -70,6 +70,15 @@ macro_rules! newtype_tab {
             fn sync(&mut self, now: std::time::Instant) {
                 self.0.sync(now);
             }
+            fn next_tick(&self) -> Option<std::time::Instant> {
+                self.0.next_tick()
+            }
+            fn is_animating(&self) -> bool {
+                self.0.is_animating()
+            }
+            fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+                self.0.poll_tasks(cx)
+            }
         }
     };
     (@no_action $(#[$m:meta])* $tab:ident($inner:ident)) => {
@@ -91,6 +100,15 @@ macro_rules! newtype_tab {
             fn sync(&mut self, now: std::time::Instant) {
                 self.0.sync(now);
             }
+            fn next_tick(&self) -> Option<std::time::Instant> {
+                self.0.next_tick()
+            }
+            fn is_animating(&self) -> bool {
+                self.0.is_animating()
+            }
+            fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+                self.0.poll_tasks(cx)
+            }
         }
     };
 }
@@ -106,6 +124,9 @@ pub(in crate::tui) trait TuiTab {
     fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect);
     fn deliver(&mut self, event: &crate::tui::event::Event);
     fn sync(&mut self, now: std::time::Instant);
+    fn next_tick(&self) -> Option<std::time::Instant>;
+    fn is_animating(&self) -> bool;
+    fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()>;
 }
 
 pub(super) mod connections;
@@ -161,6 +182,21 @@ macro_rules! enum_dispatch {
         fn sync(&mut self, now: std::time::Instant) {
             match self {
                 $(Self::$item(inner) => inner.sync(now),)+
+            }
+        }
+        fn next_tick(&self) -> Option<std::time::Instant> {
+            match self {
+                $(Self::$item(inner) => inner.next_tick(),)+
+            }
+        }
+        fn is_animating(&self) -> bool {
+            match self {
+                $(Self::$item(inner) => inner.is_animating(),)+
+            }
+        }
+        fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            match self {
+                $(Self::$item(inner) => inner.poll_tasks(cx),)+
             }
         }
     }

@@ -210,6 +210,10 @@ impl Page for Profile {
     type State = ListState;
     const TITLE: &str = "Profile";
 
+    fn is_animating(&self) -> bool {
+        !self.updating.is_empty()
+    }
+
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
         match event {
             Event::Init | Event::Shown | Event::File(FileEvent::ProfilesChanged) => {
@@ -326,15 +330,14 @@ impl Page for Profile {
             block
         };
 
-        let current = &crate::config::CONFIG
+        let current = crate::config::CONFIG
             .data
             .lock()
             .unwrap()
-            .get_current()
-            .map(|pf| pf.name)
-            .unwrap_or_default();
+            .cur_profile_name()
+            .map(str::to_owned);
         let spinner_chars = ['/', '-', '\\', '|'];
-        let spinner_idx = (crate::tui::app::SPINNER_FRAME.load(Ordering::Relaxed) as usize / 8) % 4;
+        let spinner_idx = (crate::tui::app::SPINNER_FRAME.load(Ordering::Relaxed) as usize) % 4;
 
         let iter = self
             .items
@@ -346,7 +349,7 @@ impl Page for Profile {
 
                 if self.updating.contains(value.as_str()) {
                     spans.push(Span::raw(format!("{} ", spinner_chars[spinner_idx])));
-                } else if value == current.as_str() {
+                } else if current.as_deref() == Some(value.as_str()) {
                     spans.push(Span::raw("* ").style(section.border));
                 } else {
                     spans.push(Span::raw("  "));

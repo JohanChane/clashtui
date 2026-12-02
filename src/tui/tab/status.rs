@@ -4,16 +4,56 @@ use super::dev::*;
 
 newtype_tab!(@no_action StatusTab(Status));
 
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::config::{CONFIG, CoreType, singbox::SingboxInbound};
 use crate::functions::restful::{self, types::ClashConfig};
+
+type InboundStamp = (PathBuf, SystemTime, u64);
+
+enum InboundRefresh {
+    NotSingbox,
+    Unchanged,
+    Loaded {
+        stamp: Option<InboundStamp>,
+        inbounds: Option<Vec<SingboxInbound>>,
+    },
+}
+
+fn read_inbounds_cached(path: &Path, cached: Option<&InboundStamp>) -> InboundRefresh {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return InboundRefresh::Loaded {
+            stamp: None,
+            inbounds: None,
+        };
+    };
+    let stamp = meta
+        .modified()
+        .ok()
+        .map(|modified| (path.to_path_buf(), modified, meta.len()));
+    if let (Some(prev), Some(curr)) = (cached, stamp.as_ref())
+        && prev == curr
+    {
+        return InboundRefresh::Unchanged;
+    }
+    match crate::config::singbox::load_inbounds(path) {
+        Ok(inbounds) => InboundRefresh::Loaded {
+            stamp,
+            inbounds: Some(inbounds),
+        },
+        Err(_) => InboundRefresh::Loaded {
+            stamp: None,
+            inbounds: None,
+        },
+    }
+}
 
 #[derive(Default)]
 struct Status {
     config: Option<ClashConfig>,
     singbox_inbounds: Option<Vec<SingboxInbound>>,
+    inbound_stamp: Option<InboundStamp>,
     version: Option<String>,
     error: Option<String>,
 }
@@ -22,13 +62,16 @@ impl Page for Status {
     type Action = std::convert::Infallible;
     type State = ();
     const TITLE: &str = "Status";
-    const TICK: Option<Duration> = Some(Duration::from_secs(1));
+    const TICK: Option<Duration> = Some(Duration::from_secs(5));
 
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
         match event {
             Event::Shown
             | Event::Tick
             | Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
+                if matches!(event, Event::Core(CoreEvent::ConfigChanged)) {
+                    self.inbound_stamp = None;
+                }
                 match monitor::status() {
                     CoreStatus::Ready { version } => {
                         self.version = Some(version);
@@ -81,7 +124,22 @@ impl Status {
         self.version = None;
         self.config = None;
         self.singbox_inbounds = None;
+        self.inbound_stamp = None;
         self.error = status.ready().err();
+    }
+
+    fn apply_inbound_refresh(&mut self, refresh: InboundRefresh) {
+        match refresh {
+            InboundRefresh::NotSingbox => {
+                self.singbox_inbounds = None;
+                self.inbound_stamp = None;
+            }
+            InboundRefresh::Unchanged => {}
+            InboundRefresh::Loaded { stamp, inbounds } => {
+                self.inbound_stamp = stamp;
+                self.singbox_inbounds = inbounds;
+            }
+        }
     }
 
     fn fetch_config(&mut self, cx: &mut Cx<Self>) {
@@ -89,14 +147,20 @@ impl Status {
         let singbox_config_path = (core == CoreType::Singbox)
             .then(|| CONFIG.cfg_file.singbox.core.config_path.clone())
             .filter(|path| !path.is_empty());
+        let cached_stamp = self
+            .singbox_inbounds
+            .is_some()
+            .then(|| self.inbound_stamp.clone())
+            .flatten();
         async move {
-            let (config, inbounds) = tri!(
+            let (config, refresh) = tri!(
                 tokio::task::spawn_blocking(move || {
                     let config = restful::config::fetch()?;
-                    let inbounds = singbox_config_path.as_deref().and_then(|path| {
-                        crate::config::singbox::load_inbounds(Path::new(path)).ok()
-                    });
-                    Ok::<_, minreq::Error>((config, inbounds))
+                    let refresh = match singbox_config_path.as_deref() {
+                        Some(path) => read_inbounds_cached(Path::new(path), cached_stamp.as_ref()),
+                        None => InboundRefresh::NotSingbox,
+                    };
+                    Ok::<_, minreq::Error>((config, refresh))
                 })
                 .await
                 .unwrap(),
@@ -107,7 +171,7 @@ impl Status {
                     return;
                 }
                 content.config = Some(config);
-                content.singbox_inbounds = inbounds;
+                content.apply_inbound_refresh(refresh);
                 content.error = None;
             })
         }
@@ -302,5 +366,48 @@ mod tests {
         assert!(lines.contains(&"tun:Mixed".to_string()));
         assert!(lines.contains(&"mixed_port:7890".to_string()));
         assert!(!lines.iter().any(|l| l.ends_with(":0")));
+    }
+
+    #[test]
+    fn inbound_cache_reuses_unchanged_metadata_and_reloads_on_change_or_invalidation() {
+        let dir = std::env::temp_dir().join(format!("clashtui-status-cache-{}", fastrand::u32(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+        std::fs::write(
+            &file,
+            r#"{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":2080}]}"#,
+        )
+        .unwrap();
+
+        let mut status = Status::default();
+        let first = read_inbounds_cached(&file, status.inbound_stamp.as_ref());
+        assert!(matches!(first, InboundRefresh::Loaded { .. }));
+        status.apply_inbound_refresh(first);
+        assert!(status.inbound_stamp.is_some());
+        assert_eq!(status.singbox_inbounds.as_ref().unwrap().len(), 1);
+
+        // Unchanged metadata skips re-reading the file.
+        let second = read_inbounds_cached(&file, status.inbound_stamp.as_ref());
+        assert!(matches!(second, InboundRefresh::Unchanged));
+        status.apply_inbound_refresh(second);
+        assert_eq!(status.singbox_inbounds.as_ref().unwrap().len(), 1);
+
+        // Changing file size/content reloads inbounds.
+        std::fs::write(
+            &file,
+            r#"{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":2080},{"type":"tun"}]}"#,
+        )
+        .unwrap();
+        let third = read_inbounds_cached(&file, status.inbound_stamp.as_ref());
+        assert!(matches!(third, InboundRefresh::Loaded { .. }));
+        status.apply_inbound_refresh(third);
+        assert_eq!(status.singbox_inbounds.as_ref().unwrap().len(), 2);
+
+        // Invalidating inbound_stamp forces a reload even without file changes.
+        status.inbound_stamp = None;
+        let fourth = read_inbounds_cached(&file, status.inbound_stamp.as_ref());
+        assert!(matches!(fourth, InboundRefresh::Loaded { .. }));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

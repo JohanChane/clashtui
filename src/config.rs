@@ -13,7 +13,10 @@ use database::*;
 use fs::*;
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 mod core;
@@ -54,6 +57,7 @@ struct CoreEndpoint {
 pub struct Config {
     pub cfg_file: ConfigFile,
     pub data: Mutex<ProfileManager>,
+    core_type: AtomicU8,
     endpoints: [CoreEndpoint; 2],
     pub global_ua: Option<String>,
 }
@@ -62,7 +66,9 @@ impl Config {
     fn load() -> Result<Self> {
         let mut cfg_file = ConfigFile::from_file()?;
         let mihomo_override = MihomoOverride::from_file()?;
-        let data: Mutex<ProfileManager> = ProfileManager::from_file()?.into();
+        let pm = ProfileManager::from_file()?;
+        let initial_core = pm.core_type.index() as u8;
+        let data: Mutex<ProfileManager> = pm.into();
 
         for core in CoreType::ALL {
             let paths = &mut cfg_file.section_mut(core).core;
@@ -131,13 +137,20 @@ impl Config {
         Ok(Self {
             cfg_file,
             data,
+            core_type: AtomicU8::new(initial_core),
             endpoints: [mihomo_endpoint, singbox_endpoint],
             global_ua: mihomo_override.global_ua,
         })
     }
 
     pub fn core_type(&self) -> CoreType {
-        self.data.lock().unwrap().core_type
+        CoreType::ALL[self.core_type.load(Ordering::Acquire) as usize]
+    }
+
+    #[cfg(test)]
+    pub fn set_core_type_for_test(&self, core: CoreType) {
+        self.data.lock().unwrap().core_type = core;
+        self.core_type.store(core.index() as u8, Ordering::Release);
     }
 
     pub fn save(&self) -> Result<()> {

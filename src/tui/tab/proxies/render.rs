@@ -44,14 +44,14 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
 
     // Compute filtered view
     let all_nodes = &content.tree.nodes;
+    let pat_lower = content.filter.as_deref().map(str::to_lowercase);
     let filtered_indices: Vec<usize> = all_nodes
         .iter()
         .enumerate()
         .filter(|(_, node)| {
-            content
-                .filter
+            pat_lower
                 .as_deref()
-                .is_none_or(|pat| node.name.to_lowercase().contains(&pat.to_lowercase()))
+                .is_none_or(|pat| node.name.to_lowercase().contains(pat))
         })
         .map(|(i, _)| i)
         .collect();
@@ -114,11 +114,12 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
         block
     };
 
+    const INDENT_SPACES: &str = "                    ";
     let items: Vec<ListItem> = filtered_indices
         .iter()
         .map(|&i| {
             let node = &all_nodes[i];
-            let indent = "  ".repeat(node.depth);
+            let indent = &INDENT_SPACES[..node.depth.min(10) * 2];
             let prefix = match node.node_type {
                 NodeType::Folder => {
                     if node.expanded {
