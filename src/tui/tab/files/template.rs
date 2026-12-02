@@ -107,13 +107,9 @@ impl Page for Template {
                     let path = if matches!(action, Action::Operation(Operation::EditProviders)) {
                         crate::config::core_data_dir(core).join("template_proxy_providers.yaml")
                     } else {
-                        let name = super::selected(
-                            self.items.iter().filter(|name| {
-                                self.filter.as_deref().is_none_or(|pat| name.contains(pat))
-                            }),
-                            state.selected(),
-                        )
-                        .ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
+                        let name = self
+                            .selected_name(state)
+                            .ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
                         crate::config::templates_dir(core).join(name)
                     };
                     commands.submit(
@@ -138,12 +134,12 @@ impl Page for Template {
             Action::Operation(action) => {
                 log::debug!("Template::Operation: {action:?}");
                 match action {
-                    Operation::FzfFind => {
-                        let items = self.items.clone();
-                        actions::fzf_find(items).spawn_at(cx);
-                    }
+                    Operation::Search => action.act(String::new()).spawn_at(cx),
+                    Operation::FzfFind => actions::fzf_find(self.finder_items()).spawn_at(cx),
                     _ => {
-                        let name = get_name!(self, state);
+                        let Some(name) = self.selected_name(state).cloned() else {
+                            return;
+                        };
                         log::debug!("Template::Operation name={name}");
                         action.act(name).spawn_at(cx);
                     }
@@ -153,20 +149,21 @@ impl Page for Template {
     }
 
     fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, is_focused: bool) {
+        let visible_len = self.visible_names().count();
         if let Some(name) = self.jump_target.take()
-            && let Some(index) = self.items.iter().position(|item| item == &name)
+            && let Some(index) = self.visible_names().position(|item| item == &name)
         {
             state.select(Some(index));
         }
 
         // Clamp cursor to valid range
         if let Some(idx) = state.selected() {
-            if self.items.is_empty() {
+            if visible_len == 0 {
                 state.select(None);
-            } else if idx >= self.items.len() {
-                state.select(Some(self.items.len().saturating_sub(1)));
+            } else if idx >= visible_len {
+                state.select(Some(visible_len - 1));
             }
-        } else if !self.items.is_empty() {
+        } else if visible_len > 0 {
             state.select(Some(0));
         }
 
@@ -207,6 +204,21 @@ impl Page for Template {
 }
 
 impl Template {
+    fn visible_names(&self) -> impl Iterator<Item = &String> {
+        let filter = self.filter.as_deref();
+        self.items
+            .iter()
+            .filter(move |name| filter.is_none_or(|pat| name.contains(pat)))
+    }
+
+    fn finder_items(&self) -> Vec<String> {
+        self.visible_names().cloned().collect()
+    }
+
+    fn selected_name(&self, state: &ListState) -> Option<&String> {
+        super::selected(self.visible_names(), state.selected())
+    }
+
     fn reload(&mut self, cx: &mut Cx<Self>) {
         async {
             let templates = tri!(get_all_templates());
@@ -309,9 +321,6 @@ mod actions {
 
         wrapper(move |content: &mut C| {
             let target = selected.and_then(|pos| items.get(pos).cloned());
-            if target.is_some() {
-                content.filter = None;
-            }
             content.jump_target.set(target);
         })
     }
@@ -341,6 +350,37 @@ mod tests {
             .draw(|frame| content.render(frame, frame.area(), &mut state, true))
             .unwrap();
         assert_eq!(state.selected(), Some(1));
+    }
+
+    #[test]
+    fn filtered_finder_scopes_templates_preserves_filter_and_selects_visible_index() {
+        let content = Template {
+            items: vec![
+                "base.yaml".into(),
+                "singbox-tun.json".into(),
+                "other.yaml".into(),
+                "singbox-mixed.json".into(),
+            ],
+            filter: Some("singbox".into()),
+            ..Template::default()
+        };
+        assert_eq!(
+            content.finder_items(),
+            vec!["singbox-tun.json", "singbox-mixed.json"]
+        );
+
+        let mut state = ListState::default().with_selected(Some(0));
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        content.jump_target.set(Some("singbox-mixed.json".into()));
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true))
+            .unwrap();
+        assert_eq!(content.filter.as_deref(), Some("singbox"));
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(
+            content.selected_name(&state).map(String::as_str),
+            Some("singbox-mixed.json")
+        );
     }
 
     #[test]

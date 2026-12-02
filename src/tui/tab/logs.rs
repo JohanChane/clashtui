@@ -113,6 +113,7 @@ impl LogBuffer {
         self.len == 0
     }
 
+    #[cfg(test)]
     fn count(&self) -> usize {
         self.len
     }
@@ -298,7 +299,8 @@ impl Page for Logs {
                 self.scroll.set(self.scroll.get().saturating_sub(1));
             }
             Action::MoveDown => {
-                if self.scroll.get() + 1 < self.buffer.count() {
+                let count = self.visible_count();
+                if self.scroll.get() + 1 < count {
                     self.scroll.set(self.scroll.get() + 1);
                 }
             }
@@ -306,8 +308,9 @@ impl Page for Logs {
                 self.scroll.set(0);
             }
             Action::GoBottom => {
-                if !self.buffer.is_empty() {
-                    self.scroll.set(self.buffer.count().saturating_sub(1));
+                let count = self.visible_count();
+                if count > 0 {
+                    self.scroll.set(count - 1);
                 }
             }
             Action::Search => {
@@ -346,7 +349,6 @@ impl Page for Logs {
             Action::Clear => {
                 self.buffer.clear();
                 self.scroll.set(0);
-                self.filter = None;
             }
             Action::ToggleDebug => self.toggle_log_level("debug"),
             Action::ToggleInfo => self.toggle_log_level("info"),
@@ -356,14 +358,23 @@ impl Page for Logs {
     }
 
     fn render(&self, f: &mut Frame, area: Rect, _state: &mut Self::State, _focused: bool) {
+        let visible: Vec<(u64, String)> = self
+            .buffer
+            .iter_with_ids()
+            .filter_map(|(id, entry)| {
+                let line = Self::format_entry(entry);
+                self.matches_filter(&line).then_some((id, line))
+            })
+            .collect();
+
         // Tick and other callbacks may have changed the buffer after confirmation.
         if let Some(id) = self.jump_target.take()
-            && let Some(index) = self
-                .buffer
-                .iter_with_ids()
-                .position(|(candidate, _)| candidate == id)
+            && let Some(index) = visible.iter().position(|(candidate, _)| *candidate == id)
         {
             self.scroll.set(index);
+        }
+        if self.scroll.get() >= visible.len() {
+            self.scroll.set(visible.len().saturating_sub(1));
         }
         let level = self.subscription_level.lock().unwrap().clone();
         let block = Footer::new()
@@ -383,12 +394,10 @@ impl Page for Logs {
             return;
         }
 
-        let visible_lines: Vec<ListItem> = self
-            .buffer
-            .iter_from_head()
-            .map(|e| format!("{} {} {}", e.time, e.type_, e.payload))
-            .filter(|line| self.filter.as_deref().is_none_or(|pat| line.contains(pat)))
-            .map(|line| ListItem::new(Line::raw(line)))
+        let selected = (!visible.is_empty()).then(|| self.scroll.get());
+        let visible_lines: Vec<ListItem> = visible
+            .into_iter()
+            .map(|(_, line)| ListItem::new(Line::raw(line)))
             .collect();
 
         let highlight_style = Theme::get().section("logs").highlight;
@@ -396,32 +405,41 @@ impl Page for Logs {
             .block(block)
             .highlight_style(highlight_style);
 
-        let mut list_state =
-            ratatui::widgets::ListState::default().with_selected(Some(self.scroll.get()));
+        let mut list_state = ratatui::widgets::ListState::default().with_selected(selected);
         f.render_stateful_widget(list, area, &mut list_state);
     }
 }
 
 impl Logs {
+    fn format_entry(entry: &LogEntry) -> String {
+        format!("{} {} {}", entry.time, entry.type_, entry.payload)
+    }
+
+    fn matches_filter(&self, line: &str) -> bool {
+        self.filter.as_deref().is_none_or(|pat| line.contains(pat))
+    }
+
+    fn visible_count(&self) -> usize {
+        self.buffer
+            .iter_from_head()
+            .filter(|entry| self.matches_filter(&Self::format_entry(entry)))
+            .count()
+    }
+
     fn finder_snapshot(&mut self) -> (Vec<String>, Vec<u64>) {
         // Include pending logs without changing the user's capture state.
         self.drain();
         self.buffer
             .iter_with_ids()
-            .map(|(id, entry)| {
-                (
-                    format!("{} {} {}", entry.time, entry.type_, entry.payload),
-                    id,
-                )
+            .filter_map(|(id, entry)| {
+                let line = Self::format_entry(entry);
+                self.matches_filter(&line).then_some((line, id))
             })
             .unzip()
     }
 
     fn set_finder_target(&mut self, id: Option<u64>) {
         self.jump_target.set(id);
-        if id.is_some() {
-            self.filter = None;
-        }
     }
 
     fn connect(&mut self) {
@@ -446,12 +464,14 @@ impl Logs {
         if entries.is_empty() {
             return;
         }
+        let prev_count = self.visible_count();
+        let at_bottom = prev_count == 0 || self.scroll.get() + 1 >= prev_count;
         for entry in entries {
             self.buffer.push(entry);
         }
-        if self.buffer.count() > 0 && self.scroll.get() + 1 >= self.buffer.count().saturating_sub(1)
-        {
-            self.scroll.set(self.buffer.count().saturating_sub(1));
+        let count = self.visible_count();
+        if at_bottom || self.scroll.get() >= count {
+            self.scroll.set(count.saturating_sub(1));
         }
     }
 
@@ -828,5 +848,42 @@ mod tests {
             entries.last().unwrap().payload,
             format!("m{}", LOG_BUFFER_SIZE + 24)
         );
+    }
+
+    #[test]
+    fn filtered_finder_and_clear_preserve_filter_and_jump_within_visible_rows() {
+        let mut logs = Logs::default();
+        for payload in ["noise 0", "tun alpha", "noise 1", "tun beta", "noise 2"] {
+            logs.buffer.push(LogEntry {
+                type_: "info".into(),
+                payload: payload.into(),
+                time: "12:00:00".into(),
+            });
+        }
+        logs.filter = Some("tun".into());
+
+        let (names, ids) = logs.finder_snapshot();
+        assert_eq!(names.len(), 2);
+        assert!(names[0].ends_with("tun alpha"));
+        assert!(names[1].ends_with("tun beta"));
+
+        logs.set_finder_target(Some(ids[1]));
+        draw(&logs);
+        assert_eq!(logs.filter.as_deref(), Some("tun"));
+        assert_eq!(logs.scroll.get(), 1);
+
+        let mut host = crate::tui::page::Host::new(logs);
+        let mut cmds = crate::tui::commands::Commands::default();
+        host.handle_action(Action::MoveDown, &mut cmds);
+        assert_eq!(host.page().scroll.get(), 1);
+        host.handle_action(Action::GoTop, &mut cmds);
+        assert_eq!(host.page().scroll.get(), 0);
+        host.handle_action(Action::GoBottom, &mut cmds);
+        assert_eq!(host.page().scroll.get(), 1);
+
+        host.handle_action(Action::Clear, &mut cmds);
+        assert!(host.page().buffer.is_empty());
+        assert_eq!(host.page().scroll.get(), 0);
+        assert_eq!(host.page().filter.as_deref(), Some("tun"));
     }
 }

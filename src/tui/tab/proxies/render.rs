@@ -45,36 +45,26 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
 
     // Compute filtered view
     let all_nodes = &content.tree.nodes;
-    let filtered_indices: Vec<usize> = all_nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| {
-            content
-                .filter
-                .as_deref()
-                .is_none_or(|pat| node.name.to_lowercase().contains(&pat.to_lowercase()))
-        })
-        .map(|(i, _)| i)
-        .collect();
+    let filtered_indices = content.filtered_indices();
 
-    let current = state.selected().unwrap_or(0);
-    let filter_cursor = if content.filter.is_some() && !filtered_indices.is_empty() {
-        // Snap cursor to nearest visible match
-        if filtered_indices.contains(&current) {
-            filtered_indices.iter().position(|&i| i == current)
-        } else {
-            // Find nearest match (first index >= current, or last)
-            filtered_indices
-                .iter()
-                .position(|&i| i >= current)
-                .or_else(|| Some(filtered_indices.len().saturating_sub(1)))
-        }
-    } else {
-        if current >= all_nodes.len() {
+    let mut current = state.selected().unwrap_or(0);
+    let filter_cursor = if content.filter.is_some() {
+        if filtered_indices.is_empty() {
             None
         } else {
-            Some(current)
+            // Snap cursor to nearest visible match while preserving tree-node index in `state`
+            let pos = filtered_indices
+                .iter()
+                .position(|&i| i >= current)
+                .unwrap_or(filtered_indices.len() - 1);
+            current = filtered_indices[pos];
+            state.select(Some(current));
+            Some(pos)
         }
+    } else if current >= all_nodes.len() {
+        None
+    } else {
+        Some(current)
     };
 
     // Sort indicator
@@ -197,24 +187,20 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
         })
         .collect();
 
-    // Update state cursor for filtered view
-    if content.filter.is_some() {
-        if let Some(fc) = filter_cursor {
-            if fc < items.len() {
-                state.select(Some(fc));
-            } else {
-                state.select(None);
-            }
-        } else {
-            state.select(None);
-        }
-    }
-
+    let items_len = items.len();
     let list = List::new(items)
         .block(block)
         .highlight_style(section.highlight);
 
-    f.render_stateful_widget(list, area, state);
+    if content.filter.is_some() {
+        let mut view_state = ListState::default()
+            .with_offset(state.offset())
+            .with_selected(filter_cursor.filter(|&fc| fc < items_len));
+        f.render_stateful_widget(list, area, &mut view_state);
+        *state.offset_mut() = view_state.offset();
+    } else {
+        f.render_stateful_widget(list, area, state);
+    }
 }
 
 #[cfg(test)]

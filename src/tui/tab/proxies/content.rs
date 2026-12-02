@@ -18,12 +18,46 @@ pub(super) struct Proxies {
 type SelectionKey = (String, Option<String>, NodeType);
 
 impl Proxies {
+    pub(super) fn matches_filter(&self, node: &NodeItem) -> bool {
+        self.filter
+            .as_deref()
+            .is_none_or(|pat| node.name.to_lowercase().contains(&pat.to_lowercase()))
+    }
+
+    pub(super) fn filtered_indices(&self) -> Vec<usize> {
+        self.tree
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| self.matches_filter(node))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub(super) fn finder_items(
+        &self,
+        parent_filter: Option<&Option<String>>,
+    ) -> Vec<(String, usize)> {
+        self.tree
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                parent_filter.is_none_or(|parent| &n.parent == parent) && self.matches_filter(n)
+            })
+            .map(|(i, n)| (Self::fzf_display(n), i))
+            .collect()
+    }
+
     fn apply_finder_target(&self, state: &mut ListState) {
         if let Some(target) = self.jump_target.take() {
             let mut found = ListState::default();
             self.restore_selection(Some(target), &mut found);
-            // A removed target cancels the jump; keep the current page selection.
-            if let Some(index) = found.selected() {
+            // A removed or filtered-out target cancels the jump; keep the current page selection.
+            if let Some(index) = found
+                .selected()
+                .filter(|&i| self.tree.node_at(i).is_some_and(|n| self.matches_filter(n)))
+            {
                 state.select(Some(index));
             }
         }
@@ -204,23 +238,25 @@ impl Page for Proxies {
 
         match action {
             super::Action::MoveUp => {
-                if current > 0 {
-                    state.select(Some(current - 1));
+                let visible = self.filtered_indices();
+                if let Some(&prev) = visible.iter().rev().find(|&&i| i < current) {
+                    state.select(Some(prev));
                 }
             }
             super::Action::MoveDown => {
-                if current + 1 < self.tree.len() {
-                    state.select(Some(current + 1));
+                let visible = self.filtered_indices();
+                if let Some(&next) = visible.iter().find(|&&i| i > current) {
+                    state.select(Some(next));
                 }
             }
             super::Action::GoTop => {
-                if !self.tree.is_empty() {
-                    state.select(Some(0));
+                if let Some(&first) = self.filtered_indices().first() {
+                    state.select(Some(first));
                 }
             }
             super::Action::GoBottom => {
-                if !self.tree.is_empty() {
-                    state.select(Some(self.tree.len().saturating_sub(1)));
+                if let Some(&last) = self.filtered_indices().last() {
+                    state.select(Some(last));
                 }
             }
             super::Action::Parent => {
@@ -304,13 +340,7 @@ impl Page for Proxies {
                 .spawn_at(cx);
             }
             super::Action::FzfFind => {
-                let items: Vec<(String, usize)> = self
-                    .tree
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| (Self::fzf_display(n), i))
-                    .collect();
+                let items = self.finder_items(None);
                 self.fzf_find(items, cx);
             }
             super::Action::GroupSelect => {
@@ -318,14 +348,7 @@ impl Page for Proxies {
                 let parent = node.and_then(|n| n.parent.clone());
                 let group_name = parent.as_deref().unwrap_or("top");
                 let prompt = format!("Select in {group_name}");
-                let items: Vec<(String, usize)> = self
-                    .tree
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| n.parent == parent)
-                    .map(|(i, n)| (Self::fzf_display(n), i))
-                    .collect();
+                let items = self.finder_items(Some(&parent));
                 if !items.is_empty() {
                     self.fzf_find_with_prompt(items, prompt, cx);
                 }
@@ -543,5 +566,55 @@ mod tests {
         let display = Proxies::fzf_display(&node);
         assert!(!display.contains("TCP"));
         assert!(!display.contains("UDP"));
+    }
+
+    #[test]
+    fn filtered_finder_and_navigation_preserve_filter_and_tree_selection_across_renders() {
+        let (mut content, _) = load_fixture();
+        content.tree.expand_all(&content.proxies);
+        content.filter = Some("hajimi".into());
+
+        let expected = content.filtered_indices();
+        assert!(
+            expected.len() >= 2,
+            "expected multiple matches: {expected:?}"
+        );
+
+        let finder = content.finder_items(None);
+        let finder_indices: Vec<usize> = finder.iter().map(|(_, i)| *i).collect();
+        assert_eq!(finder_indices, expected);
+
+        let second_idx = expected[1];
+        let target = content.selection_key(&ListState::default().with_selected(Some(second_idx)));
+        content.jump_target.set(target);
+
+        let mut host = crate::tui::page::Host::new(content);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+        // Render twice to ensure filtered rendering does not overwrite tree-node selection.
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| host.render(frame, frame.area(), true))
+                .unwrap();
+        }
+        assert_eq!(host.page().filter.as_deref(), Some("hajimi"));
+
+        let mut cmds = crate::tui::commands::Commands::default();
+        host.handle_action(super::super::Action::MoveUp, &mut cmds);
+        terminal
+            .draw(|frame| host.render(frame, frame.area(), true))
+            .unwrap();
+        host.handle_action(super::super::Action::MoveDown, &mut cmds);
+
+        let mut direct_state = ListState::default().with_selected(Some(second_idx));
+        let (mut direct_content, _) = load_fixture();
+        direct_content.tree.expand_all(&direct_content.proxies);
+        direct_content.filter = Some("hajimi".into());
+        for _ in 0..2 {
+            terminal
+                .draw(|frame| direct_content.render(frame, frame.area(), &mut direct_state, true))
+                .unwrap();
+        }
+        assert_eq!(direct_state.selected(), Some(second_idx));
     }
 }

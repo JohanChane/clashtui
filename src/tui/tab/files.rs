@@ -5,20 +5,6 @@ use ratatui::{
 
 use super::dev::*;
 
-macro_rules! get_name {
-    ($self:expr, $state:expr) => {
-        if let Some(idx) = $state.selected() {
-            if idx < $self.items.len() {
-                $self.items[idx].clone()
-            } else {
-                return;
-            }
-        } else {
-            return;
-        }
-    };
-}
-
 pub(crate) mod profile;
 pub(crate) mod template;
 

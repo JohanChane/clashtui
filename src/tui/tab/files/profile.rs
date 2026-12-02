@@ -187,15 +187,39 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    fn visible_names(&self) -> impl Iterator<Item = &String> {
+        let filter = self.filter.as_deref();
+        self.items
+            .iter()
+            .filter(move |name| filter.is_none_or(|pat| name.contains(pat)))
+    }
+
+    fn finder_items(&self) -> Vec<String> {
+        self.visible_names().cloned().collect()
+    }
+
     fn selected_name(&self, state: &ListState) -> Option<&String> {
-        super::selected(
-            self.items
-                .iter()
-                .zip(&self.atime)
-                .filter(|(name, _)| self.filter.as_deref().is_none_or(|pat| name.contains(pat))),
-            state.selected(),
-        )
-        .map(|(name, _)| name)
+        super::selected(self.visible_names(), state.selected())
+    }
+
+    fn apply_finder_target(&self, state: &mut ListState) {
+        let visible_len = self.visible_names().count();
+        if let Some(name) = self.jump_target.take()
+            && let Some(index) = self.visible_names().position(|item| item == &name)
+        {
+            state.select(Some(index));
+        }
+
+        // Clamp cursor to valid range
+        if let Some(idx) = state.selected() {
+            if visible_len == 0 {
+                state.select(None);
+            } else if idx >= visible_len {
+                state.select(Some(visible_len - 1));
+            }
+        } else if visible_len > 0 {
+            state.select(Some(0));
+        }
     }
 }
 
@@ -264,23 +288,24 @@ impl Page for Profile {
             Action::GoTop => state.select_first(),
             Action::GoBottom => state.select_last(),
             Action::Operation(action) => match action {
-                Operation::Traffic => {
-                    let name = get_name!(self, state);
-                    actions::show_traffic(name).spawn_at(cx);
-                }
-                Operation::FzfFind => {
-                    let items = self.items.clone();
-                    actions::fzf_find(items).spawn_at(cx)
-                }
-                Operation::Import => action.act(String::new()).spawn_at(cx),
+                Operation::Search | Operation::Import => action.act(String::new()).spawn_at(cx),
+                Operation::FzfFind => actions::fzf_find(self.finder_items()).spawn_at(cx),
                 Operation::UpdateAll => {
                     for name in &self.items {
                         self.updating.insert(name.clone());
                     }
                     actions::update_all(self.items.clone()).spawn_at(cx)
                 }
+                Operation::Traffic => {
+                    let Some(name) = self.selected_name(state).cloned() else {
+                        return;
+                    };
+                    actions::show_traffic(name).spawn_at(cx);
+                }
                 _ => {
-                    let name = get_name!(self, state);
+                    let Some(name) = self.selected_name(state).cloned() else {
+                        return;
+                    };
                     if matches!(action, Operation::Update) {
                         self.updating.insert(name.clone());
                     }
@@ -291,22 +316,7 @@ impl Page for Profile {
     }
 
     fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, is_focused: bool) {
-        if let Some(name) = self.jump_target.take()
-            && let Some(index) = self.items.iter().position(|item| item == &name)
-        {
-            state.select(Some(index));
-        }
-
-        // Clamp cursor to valid range
-        if let Some(idx) = state.selected() {
-            if self.items.is_empty() {
-                state.select(None);
-            } else if idx >= self.items.len() {
-                state.select(Some(self.items.len().saturating_sub(1)));
-            }
-        } else if !self.items.is_empty() {
-            state.select(Some(0));
-        }
+        self.apply_finder_target(state);
 
         let theme = Theme::get();
         let section = theme.section("file");
@@ -416,9 +426,6 @@ mod actions {
 
         wrapper(move |content: &mut C| {
             let target = selected.and_then(|pos| items.get(pos).cloned());
-            if target.is_some() {
-                content.filter = None;
-            }
             content.jump_target.set(target);
         })
     }
@@ -807,6 +814,29 @@ mod tests {
         assert_eq!(
             profile.selected_name(&state).map(String::as_str),
             Some("last")
+        );
+    }
+
+    #[test]
+    fn filtered_finder_scopes_profiles_preserves_filter_and_selects_visible_index() {
+        let profile = Profile {
+            items: ["alpha", "hk-01", "beta", "hk-02"]
+                .map(String::from)
+                .to_vec(),
+            atime: vec![String::new(); 4],
+            filter: Some("hk".into()),
+            ..Default::default()
+        };
+        assert_eq!(profile.finder_items(), vec!["hk-01", "hk-02"]);
+
+        let mut state = ListState::default().with_selected(Some(0));
+        profile.jump_target.set(Some("hk-02".into()));
+        profile.apply_finder_target(&mut state);
+        assert_eq!(profile.filter.as_deref(), Some("hk"));
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(
+            profile.selected_name(&state).map(String::as_str),
+            Some("hk-02")
         );
     }
     #[test]

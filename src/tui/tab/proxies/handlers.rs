@@ -31,9 +31,6 @@ impl Proxies {
             // Resolve by identity because page refreshes continue while the finder is open.
             let target = selected.and_then(|pos| targets.get(pos).cloned().flatten());
             wrapper(move |content: &mut Self| {
-                if target.is_some() {
-                    content.filter = None;
-                }
                 content.jump_target.set(target);
             })
         }
