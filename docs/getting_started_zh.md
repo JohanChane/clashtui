@@ -43,7 +43,7 @@ clashtui --config-dir /my/config/path
 | `4` | Connections | 查看当前所有连接，可关闭单个或全部连接 |
 | `5` | Logs | 实时查看核心日志 |
 | `6` | Settings | 修改 Clashtui 设置项 |
-| `7` | CoreSrvCtl | 控制核心服务：启动、停止、重启、切换 Mihomo / sing-box |
+| `7` | CoreSrvCtl | 控制核心服务：启动、停止、重启、自启设置 |
 
 ### 快捷键
 
@@ -55,8 +55,8 @@ clashtui --config-dir /my/config/path
 | `Tab` / `Shift-Tab` | 下一个 / 上一个标签页 |
 | `q` 或 `Ctrl-c` | 退出 |
 | `?` | 显示快捷键帮助 |
-| `Ctrl-g` 再按 `c` | 在文件管理器中打开核心数据目录 |
-| `Ctrl-g` 再按 `m` | 打开核心安装目录 |
+| `Ctrl-g` 再按 `c` | 打开 ClashTui 核心目录（`~/.config/clashtui/{mihomo,sing-box}`） |
+| `Ctrl-g` 再按 `m` | 打开核心配置目录（`config.yaml` 中的 `config_dir`） |
 | `Ctrl-g` 再按 `f` | 启动/重启核心服务 |
 | `Ctrl-g` 再按 `t` | 关闭所有连接 |
 
@@ -119,12 +119,12 @@ logs:
 
 | 第二键 | 动作 |
 |---|---|
-| `c` | 打开当前核心的数据目录 |
-| `m` | 打开当前核心的安装目录（核心 `config_dir` 的父目录） |
+| `c` | 打开 ClashTui 核心目录（`~/.config/clashtui/{mihomo,sing-box}`） |
+| `m` | 打开核心配置目录（`config.yaml` 中的 `config_dir`） |
 | `f` | 启动/重启当前核心服务 |
 | `t` | 关闭当前核心的所有连接 |
 
-打开目录使用 `extra.open_dir_cmd`，未配置时使用系统默认程序。全局与页面双键可以共享首键：例如 `app` 的 `gp` 与页面的 `gg` 同时有效，Which 面板合并显示双方候选，第二键决定执行哪个动作。应用会为每个页面和文件面板预先合成有效绑定表；执行、Which 和帮助都使用这份表。标签栏始终显示位置序号（1、2、3……），修改或取消切页快捷键不会改变序号。冲突配置在启动时拒绝，不会静默覆盖。等待第二键期间，不会再启动新的双键；Esc 或无匹配键取消双方候选，并消费该次输入。输入框和确认弹窗仍优先处理输入。
+编辑文件和打开目录分别使用 `scripts.json` 的 `edit_file`、`open_dir`，默认调用系统关联程序；配置 `nvim`、`yazi` 等终端工具见[自定义文件编辑器与目录浏览器（`scripts.json`）](#自定义文件编辑器与目录浏览器scriptsjson)，完整说明见[编辑文件与打开目录](script/files_clipboard_zh.md#编辑文件与打开目录)。全局与页面双键可以共享首键：例如 `app` 的 `gp` 与页面的 `gg` 同时有效，Which 面板合并显示双方候选，第二键决定执行哪个动作。应用会为每个页面和文件面板预先合成有效绑定表；执行、Which 和帮助都使用这份表。标签栏始终显示位置序号（1、2、3……），修改或取消切页快捷键不会改变序号。冲突配置在启动时拒绝，不会静默覆盖。等待第二键期间，不会再启动新的双键；Esc 或无匹配键取消双方候选，并消费该次输入。输入框和确认弹窗仍优先处理输入。
 
 帮助面板中可启动全局双键，此时只使用全局候选。帮助内容超出屏幕时，使用 ↑/↓ 或 `j`/`k` 滚动，PageUp/PageDown 翻页，Home/End 跳到首尾；Esc 或其他非滚动按键关闭面板。窄终端使用单列显示。
 
@@ -141,17 +141,17 @@ app:
     action: Help
 ```
 
-可用动作：`OpenCoreDataDir`、`OpenCoreInstallDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Help`、`TabNext`、`TabPrev`，以及按页面命名的 `TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。全部使用平铺名称；不支持 shell 命令和动作参数。帮助面板和 which panel 会显示修改后的绑定及说明。
+可用动作：`OpenClashtuiCoreDir`、`OpenCoreConfigDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Help`、`TabNext`、`TabPrev`，以及按页面命名的 `TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。全部使用平铺名称；不支持 shell 命令和动作参数。帮助面板和 which panel 会显示修改后的绑定及说明。
 
 `TabNext` 切换到下一个页面（默认 `<Tab>`）；`TabPrev` 切换到上一个页面（默认 `<S-Tab>`）。两者均在首尾循环，可在 `app` 中修改或解绑。
-
-顶部标签从当前页面的有效绑定表读取 `app` 切页键，包括双键；多个绑定用 `/` 分隔。解绑某个页面的全部切页键后，只显示页面名称。
 
 与 dev 一样，可以在顶层 `mihomo:` 或 `sing-box:` 下放置同样的页面配置。当前核心的页面配置会替换对应的公共页面配置，然后与内置默认值合并。
 
 仅支持上述列表格式。旧的结构化 Key 映射、`common/submap`、`files/profile` 顶层路径以及嵌套动作（如 `action: { Action: Edit }`）不再支持；请改为 `file.profile` 嵌套页面和 `action: Edit` 这样的平铺动作名。
 
 完整参考见 [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml)。文件不存在、为空或内容为 `{}` 时，使用默认按键。
+
+File 页面用 `y s`（`CopySubscription`）复制选中 Profile 的订阅 URL，用 `y p`（`CopyPath`）复制选中 Profile/Template 的路径。脚本配置见[复制到剪贴板](script/files_clipboard_zh.md#复制到剪贴板)。
 
 ## 命令行模式
 
@@ -169,7 +169,7 @@ clashtui profile list
 # 只显示名称
 clashtui profile list --name-only
 
-# 按类型筛选：file / url / template / singbox
+# 按类型筛选：file / url / template
 clashtui profile list --type url
 
 # 切换到指定订阅
@@ -265,7 +265,6 @@ mihomo:
     config_path: /opt/clashtui/mihomo/config/config.yaml  # 最终配置文件路径
   core_service:
     service_name: clashtui_mihomo                # systemd 服务名
-    is_user: false                               # 是否为用户服务
 singbox:
   core:
     bin_path: /opt/clashtui/sing-box/sing-box
@@ -273,11 +272,7 @@ singbox:
     config_path: /opt/clashtui/sing-box/config/config.json
   core_service:
     service_name: clashtui_singbox
-    is_user: false
 timeout: null
-extra:
-  edit_cmd: kitty -e nvim "%s"      # 编辑文件使用的命令，%s 替换为文件路径
-  open_dir_cmd: kitty -e yazi "%s"  # 打开目录使用的命令
 ```
 
 ### core_override_config.yaml
@@ -324,6 +319,41 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 - 数组：整体替换（你写了哪些，最终就是哪些）
 - 数字/字符串：直接覆盖
 
+### 自定义文件编辑器与目录浏览器（`scripts.json`）
+
+文件页的编辑操作（`e` / `E`）和全局打开目录快捷键（`<C-g> c` / `<C-g> m`）对应 `CONFIG_ROOT/scripts.json` 中的 `edit_file` 和 `open_dir` 动作（默认路径：Linux/macOS 为 `~/.config/clashtui/scripts.json`，Windows 为 `%APPDATA%\clashtui\scripts.json`），默认调用系统关联的桌面程序。
+
+如果想改用 `nvim` 编辑文件、用 `yazi` 打开目录（在无桌面环境的 SSH 终端下同样可用），保留 `"root"` 及其他动作不变，将 `actions` 数组中的 `edit_file` 和 `open_dir` 替换为：
+
+```json
+{
+  "id": "edit_file",
+  "cmd": {
+    "program": "nvim",
+    "args": [
+      "${path}"
+    ],
+    "interactive": true
+  }
+},
+{
+  "id": "open_dir",
+  "cmd": {
+    "program": "yazi",
+    "args": [
+      "${path}"
+    ],
+    "interactive": true
+  }
+}
+```
+
+- 必须设置 `"interactive": true`，Clashtui 才会把当前终端交接给 `nvim` / `yazi`，退出后自动回到 TUI。
+- 确保 `nvim` 和 `yazi` 在 `PATH` 中，或在 `"program"` 中填写绝对路径。
+- `scripts.json` 仅在启动时读取一次，修改后需重启 Clashtui 生效。
+
+关于桌面软件配置、路径传递规则与完整字段说明，见[编辑文件与打开目录](script/files_clipboard_zh.md#编辑文件与打开目录)和[配置字段参考](script/reference_zh.md)。
+
 ### 配置目录完整结构
 
 ```
@@ -331,6 +361,8 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 ├── clashtui.db                     # 数据库：保存订阅列表、当前选择等
 ├── clashtui.log                    # 日志文件
 ├── config.yaml                     # 主配置
+├── scripts.json                    # 服务、剪贴板、编辑器与目录打开命令
+├── scripts/                        # 附带脚本目录
 ├── keymap.yaml                     # 自定义按键（可选）
 ├── theme.yaml                      # 自定义主题（可选）
 ├── mihomo/
@@ -349,9 +381,9 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 
 ## 核心管理
 
-### 切换核心
+### 核心服务动作
 
-在 CoreSrvCtl 标签页（按 `7`）中，可以切换 Mihomo 和 sing-box 两种核心。切换后需要重启 Clashtui。
+CoreSrvCtl（按 `7`）从 `CONFIG_ROOT/scripts.json` 列出当前核心的启停、重启、自启及自定义动作，并提供 `Switch Core` 用于停止当前核心并切换 `clashtui.db` 中的 `core_type`，见[核心服务与自定义菜单](script/service_zh.md)。切换核心后重启 Clashtui 即可使用新核心。
 
 Clashtui 会自动检测当前运行的核心类型是否与设置匹配。如果不匹配，会弹窗提示并阻止显示错误数据。
 

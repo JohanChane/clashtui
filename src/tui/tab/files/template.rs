@@ -1,6 +1,6 @@
 use super::*;
-use crate::functions::command::edit;
 use crate::functions::file::template::*;
+use crate::tui::widget::footer::Footer;
 use ratatui::style::Style;
 use std::cell::Cell;
 
@@ -26,20 +26,21 @@ key_map!(
             (KeyCode::Char('p'), Action::Operation(Operation::Preview)),
             (KeyCode::Enter, Action::Operation(Operation::Generate)),
             (KeyCode::Char('f'), Action::Operation(Operation::FzfFind)),
-            (KeyCode::Char('G'), Action::GoEnd),
+            (KeyCode::Char('G'), Action::GoBottom),
             (KeyCode::Char('/'), Action::Operation(Operation::Search)),
         ])
         .with_chords(KeyCode::Char('g'), [(KeyCode::Char('g'), Action::GoTop)])
+        .with_chords(KeyCode::Char('y'), [(KeyCode::Char('p'), Action::CopyPath)])
 );
 
 #[derive_aliases::derive(..Action, Debug)]
 pub(in crate::tui) enum Action {
+    CopyPath,
     Switch,
     MoveUp,
     MoveDown,
-    Select,
     GoTop,
-    GoEnd,
+    GoBottom,
 
     // Expose file operations as plain action names in user configuration.
     #[serde(untagged)]
@@ -49,12 +50,12 @@ impl Document for Action {
     fn get_doc(&self) -> &'static str {
         use crate::tui::key::consts::*;
         match self {
+            Self::CopyPath => "Copy template path",
             Self::Switch => "Switch panel",
             Self::MoveUp => MOVE_UP,
             Self::MoveDown => MOVE_DOWN,
-            Self::Select => "Select",
             Self::GoTop => GO_TOP,
-            Self::GoEnd => GO_BOTTOM,
+            Self::GoBottom => GO_BOTTOM,
             Self::Operation(Operation::Generate) => "Generate",
             Self::Operation(Operation::Delete) => "Delete",
             Self::Operation(Operation::Edit) => "Edit",
@@ -80,7 +81,7 @@ pub(in crate::tui) enum Operation {
 #[derive(Default)]
 pub(super) struct Template {
     items: Vec<String>,
-    filter: Option<String>,
+    filter: Filter,
     jump_target: Cell<Option<String>>,
 }
 
@@ -97,29 +98,55 @@ impl Page for Template {
     }
 
     fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State) {
-        log::debug!(
-            "Template::on_action: action={action:?} items.len={}",
-            self.items.len()
-        );
+        let commands = cx.commands();
         match action {
+            Action::CopyPath | Action::Operation(Operation::Edit | Operation::EditProviders) => {
+                use crate::scripts::ActionRequest;
+                let result = (|| -> anyhow::Result<()> {
+                    let core = crate::config::CONFIG.core_type();
+                    let path = if matches!(action, Action::Operation(Operation::EditProviders)) {
+                        crate::config::core_data_dir(core).join("template_proxy_providers.yaml")
+                    } else {
+                        let name = self
+                            .selected_name(state)
+                            .ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
+                        crate::config::templates_dir(core).join(name)
+                    };
+                    commands.submit(
+                        core,
+                        if matches!(action, Action::CopyPath) {
+                            ActionRequest::Copy(super::path_text(&path))
+                        } else {
+                            ActionRequest::EditFile(path)
+                        },
+                    )
+                })();
+                if let Err(error) = result {
+                    Confirm::err(format!("{error:#}"));
+                }
+            }
             Action::Switch => {}
             Action::MoveDown => state.select_next(),
             Action::MoveUp => state.select_previous(),
             Action::GoTop => state.select_first(),
-            Action::GoEnd => state.select_last(),
-            Action::Select => todo!(),
+            Action::GoBottom => state.select_last(),
+
             Action::Operation(action) => {
                 log::debug!("Template::Operation: {action:?}");
                 match action {
-                    Operation::FzfFind => {
-                        let items = self.items.clone();
-                        actions::fzf_find(items).spawn_at(cx);
+                    Operation::Search => {
+                        super::prompt_filter(|t: &mut Self, f| t.filter = f).spawn_at(cx)
                     }
-                    Operation::EditProviders => {
-                        action.act(String::new()).spawn_at(cx);
-                    }
+                    Operation::FzfFind => super::prompt_find(
+                        "Find Template",
+                        super::finder_items(&self.items, &self.filter),
+                        |t: &mut Self, target| t.jump_target.set(target),
+                    )
+                    .spawn_at(cx),
                     _ => {
-                        let name = get_name!(self, state);
+                        let Some(name) = self.selected_name(state).cloned() else {
+                            return;
+                        };
                         log::debug!("Template::Operation name={name}");
                         action.act(name).spawn_at(cx);
                     }
@@ -129,52 +156,24 @@ impl Page for Template {
     }
 
     fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, is_focused: bool) {
-        if let Some(name) = self.jump_target.take()
-            && let Some(index) = self.items.iter().position(|item| item == &name)
-        {
-            state.select(Some(index));
-        }
-
-        // Clamp cursor to valid range
-        if let Some(idx) = state.selected() {
-            if self.items.is_empty() {
-                state.select(None);
-            } else if idx >= self.items.len() {
-                state.select(Some(self.items.len().saturating_sub(1)));
-            }
-        } else if !self.items.is_empty() {
-            state.select(Some(0));
-        }
+        super::apply_finder_target(&self.items, &self.filter, &self.jump_target, state);
 
         let theme = Theme::get();
         let section = theme.section("file");
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 
-        let block = Block::bordered()
-            .border_style(if is_focused {
-                section.border
-            } else {
-                unfocused_border
-            })
-            .title(Self::TITLE);
+        let block = Footer::new().filter(self.filter.as_str()).apply(
+            Block::bordered()
+                .border_style(if is_focused {
+                    section.border
+                } else {
+                    unfocused_border
+                })
+                .title(Self::TITLE),
+        );
 
-        let block = if let Some(filter) = self.filter.as_ref() {
-            block.title_bottom(Line::raw(format!(" {filter} ")).right_aligned().reversed())
-        } else {
-            block
-        };
-
-        let iter = self
-            .items
-            .iter()
-            // filter content now
-            .filter_map(|value| {
-                self.filter
-                    .as_deref()
-                    .is_none_or(|pat| value.contains(pat))
-                    .then_some(value.as_str())
-            });
+        let iter = super::visible_names(&self.items, &self.filter).map(String::as_str);
         let widget = List::from_iter(iter)
             .block(block)
             .highlight_style(if is_focused {
@@ -187,6 +186,10 @@ impl Page for Template {
 }
 
 impl Template {
+    fn selected_name(&self, state: &ListState) -> Option<&String> {
+        super::selected_name(&self.items, &self.filter, state)
+    }
+
     fn reload(&mut self, cx: &mut Cx<Self>) {
         async {
             let templates = tri!(get_all_templates());
@@ -204,16 +207,16 @@ mod actions {
             match self {
                 Self::Generate => generate(name).await,
                 Self::Delete => delete(name).await,
-                Self::Edit => _edit(name).await,
-                Self::EditProviders => _edit_providers(name).await,
+                Self::Edit => unreachable!("Edit is submitted through Commands"),
+                Self::EditProviders => unreachable!("Edit is submitted through Commands"),
                 Self::Preview => preview(name).await,
-                Self::Search => search().await,
+                Self::Search => unreachable!("Search handled directly"),
                 Self::FzfFind => unreachable!("FzfFind handled directly"),
             }
         }
     }
 
-    type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
+    type CB = crate::tui::page::CallBack<Template>;
     type C = Template;
 
     async fn generate(name: String) -> CB {
@@ -236,7 +239,7 @@ mod actions {
             return do_nothing();
         }
 
-        let path = crate::functions::file::TEMPLATE_PATH.join(&name);
+        let path = crate::config::templates_dir(crate::config::CONFIG.core_type()).join(&name);
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -252,58 +255,18 @@ mod actions {
         })
     }
 
-    async fn _edit(name: String) -> CB {
-        let path = crate::functions::file::TEMPLATE_PATH.join(&name);
-        log::debug!("template::_edit: path={}", path.display());
-        tri!(edit(path.to_str().unwrap()));
-        do_nothing()
-    }
-
-    async fn _edit_providers(_name: String) -> CB {
-        let subdir = match crate::config::CONFIG.core_type() {
-            crate::config::CoreType::Mihomo => "mihomo",
-            crate::config::CoreType::Singbox => "sing-box",
+    async fn preview(name: String) -> CB {
+        let path = crate::config::templates_dir(crate::config::CONFIG.core_type()).join(&name);
+        let content = tri!(std::fs::read_to_string(&path));
+        let prompt = if content.is_empty() {
+            "Template file is empty.".to_owned()
+        } else {
+            content
         };
-        let path = crate::config::config_dir_path()
-            .join(subdir)
-            .join("template_proxy_providers.yaml");
-        log::debug!("template::_edit_providers: path={}", path.display());
-        tri!(edit(path.to_str().unwrap()));
+        Confirm::title(format!("Preview: {name}"))
+            .with_prompt(prompt)
+            .build_and_send();
         do_nothing()
-    }
-
-    async fn preview(_name: String) -> CB {
-        todo!()
-    }
-
-    async fn search() -> CB {
-        let filter = tri!(
-            Input::new()
-                .with_title("Filter".to_owned())
-                .build_and_send()
-                .await,
-            or_cancel
-        );
-
-        wrapper(|content: &mut C| {
-            content.filter = (!filter.is_empty()).then_some(filter);
-        })
-    }
-
-    pub(super) async fn fzf_find(items: Vec<String>) -> CB {
-        let selected = FzfFinder::new(items.clone())
-            .with_title("Find Template")
-            .build_and_send()
-            .await
-            .unwrap_or_default();
-
-        wrapper(move |content: &mut C| {
-            let target = selected.and_then(|pos| items.get(pos).cloned());
-            if target.is_some() {
-                content.filter = None;
-            }
-            content.jump_target.set(target);
-        })
     }
 }
 
@@ -331,5 +294,64 @@ mod tests {
             .draw(|frame| content.render(frame, frame.area(), &mut state, true))
             .unwrap();
         assert_eq!(state.selected(), Some(1));
+    }
+
+    #[test]
+    fn filtered_finder_scopes_templates_preserves_filter_and_selects_visible_index() {
+        let content = Template {
+            items: vec![
+                "base.yaml".into(),
+                "SingBox-tun.json".into(),
+                "other.yaml".into(),
+                "singbox-mixed.json".into(),
+            ],
+            filter: Filter::new("singbox"),
+            ..Template::default()
+        };
+        assert_eq!(
+            super::super::finder_items(&content.items, &content.filter),
+            vec!["SingBox-tun.json", "singbox-mixed.json"]
+        );
+
+        let mut state = ListState::default().with_selected(Some(0));
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        content.jump_target.set(Some("singbox-mixed.json".into()));
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true))
+            .unwrap();
+        assert_eq!(content.filter.as_str(), Some("singbox"));
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(
+            content.selected_name(&state).map(String::as_str),
+            Some("singbox-mixed.json")
+        );
+    }
+
+    #[test]
+    fn filter_badge_uses_slash_prefix_and_outer_padding() {
+        use ratatui::style::Modifier;
+
+        let content = Template {
+            items: vec!["my-tpl".into()],
+            filter: Filter::new(" tpl"),
+            ..Template::default()
+        };
+        let mut state = ListState::default();
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..60).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(bottom.ends_with("─  /  tpl  ┘"), "bottom: {bottom:?}");
+        let start = bottom[..bottom.find(" /  tpl ").unwrap()].chars().count();
+        let end = start + " /  tpl ".chars().count();
+        assert!(
+            !buf[((start - 1) as u16, 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(buf[(start as u16, 9)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(end as u16, 9)].modifier.contains(Modifier::REVERSED));
     }
 }

@@ -43,7 +43,7 @@ After entering the TUI, a row of tabs appears at the top, with a hint bar at the
 | `4` | Connections | View all current connections, close individual or all connections |
 | `5` | Logs | View core logs in real time |
 | `6` | Settings | Modify Clashtui settings |
-| `7` | CoreSrvCtl | Control core services: start, stop, restart, switch between Mihomo / sing-box |
+| `7` | CoreSrvCtl | Control core services: start, stop, restart, autostart settings |
 
 ### Shortcuts
 
@@ -55,8 +55,8 @@ After entering the TUI, a row of tabs appears at the top, with a hint bar at the
 | `Tab` / `Shift-Tab` | Next / previous tab |
 | `q` or `Ctrl-c` | Quit |
 | `?` | Show shortcut help |
-| `Ctrl-g` then `c` | Open core data directory in file manager |
-| `Ctrl-g` then `m` | Open core install directory |
+| `Ctrl-g` then `c` | Open ClashTui core directory (`~/.config/clashtui/{mihomo,sing-box}`) |
+| `Ctrl-g` then `m` | Open core config directory (`config_dir` from `config.yaml`) |
 | `Ctrl-g` then `f` | Start/restart core service |
 | `Ctrl-g` then `t` | Close all connections |
 
@@ -119,12 +119,12 @@ The default global `<C-g>` shortcuts work on every page. Press Ctrl+g to show th
 
 | Second key | Action |
 |---|---|
-| `c` | Open the active core's data directory |
-| `m` | Open the active core's installation directory (the parent of its `config_dir`) |
+| `c` | Open ClashTui core dir (`~/.config/clashtui/{mihomo,sing-box}`) |
+| `m` | Open core config dir (`config_dir` from `config.yaml`) |
 | `f` | Start/restart the active core service |
 | `t` | Close all connections on the active core |
 
-Directory actions use `extra.open_dir_cmd`, or the system default application when unset. Global and page chords can share a first key: for example, `gp` in `app` and `gg` on a page both remain available. The Which panel combines their candidates, and the second key selects the action. An effective binding map is compiled for each page and file pane. Dispatch, Which, and help all use that map. Tab labels always show their positions (1, 2, 3, ...), even when tab shortcuts are rebound or unbound. Conflicting configurations are rejected at startup instead of silently shadowing a binding. A pending second key cannot start another chord. Esc or an unmatched key cancels both scopes and consumes that input. Input and confirmation popups retain priority.
+File editing and directory actions use `scripts.json` actions `edit_file` and `open_dir`, defaulting to the system associated application. See [Custom File Editor and Directory Opener (`scripts.json`)](#custom-file-editor-and-directory-opener-scriptsjson) for terminal tools like `nvim` and `yazi`, or [file actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录) for the full guide. Global and page chords can share a first key: for example, `gp` in `app` and `gg` on a page both remain available. The Which panel combines their candidates, and the second key selects the action. An effective binding map is compiled for each page and file pane. Dispatch, Which, and help all use that map. Tab labels always show their positions (1, 2, 3, ...), even when tab shortcuts are rebound or unbound. Conflicting configurations are rejected at startup instead of silently shadowing a binding. A pending second key cannot start another chord. Esc or an unmatched key cancels both scopes and consumes that input. Input and confirmation popups retain priority.
 
 Global chords also work from the help panel, using only global candidates in that context. When help exceeds the screen height, scroll with Up/Down or `j`/`k`, use PageUp/PageDown to move a page, or Home/End to reach the beginning or end. Esc or another non-scrolling key closes help. Narrow terminals use a single column.
 
@@ -141,17 +141,17 @@ app:
     action: Help
 ```
 
-Available actions: `OpenCoreDataDir`, `OpenCoreInstallDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Help`, `TabNext`, `TabPrev`, and `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, and `TabCoreSrvCtl`. Use plain names; shell commands and action parameters are not supported. Help and which panels show the configured bindings and descriptions.
+Available actions: `OpenClashtuiCoreDir`, `OpenCoreConfigDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Help`, `TabNext`, `TabPrev`, and `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, and `TabCoreSrvCtl`. Use plain names; shell commands and action parameters are not supported. Help and which panels show the configured bindings and descriptions.
 
 `TabNext` switches to the next page (default `<Tab>`); `TabPrev` switches to the previous page (default `<S-Tab>`). Both wrap around at the ends. You can rebind or unbind them in `app`.
-
-The tab bar reads navigation bindings from the current page's effective map, including chords configured in `app`. Multiple bindings are separated by `/`. If all direct navigation bindings for a page are removed, its tab shows only the page name.
 
 As in dev, place the same page sections under top-level `mihomo:` or `sing-box:` for core-specific configuration. An active core's page section replaces the corresponding common section before merging with built-in defaults.
 
 Only the list format above is supported. Legacy structured Key mappings, `common/submap`, top-level `files/profile` paths, and nested actions such as `action: { Action: Edit }` are no longer accepted. Use nested `file.profile` sections and plain action names such as `action: Edit`.
 
 See [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml) for a complete reference. Missing files, empty files, and `{}` use the defaults.
+
+In File, use `y s` (`CopySubscription`) to copy the selected Profile's subscription URL, or `y p` (`CopyPath`) to copy the selected Profile/Template path. See [clipboard (中文)](script/files_clipboard_zh.md#复制到剪贴板) for details.
 
 ## CLI Mode
 
@@ -169,7 +169,7 @@ clashtui profile list
 # Show names only
 clashtui profile list --name-only
 
-# Filter by type: file / url / template / singbox
+# Filter by type: file / url / template
 clashtui profile list --type url
 
 # Switch to a specific profile
@@ -265,7 +265,6 @@ mihomo:
     config_path: /opt/clashtui/mihomo/config/config.yaml  # Final config file path
   core_service:
     service_name: clashtui_mihomo                # systemd service name
-    is_user: false                               # Whether it's a user service
 singbox:
   core:
     bin_path: /opt/clashtui/sing-box/sing-box
@@ -273,11 +272,7 @@ singbox:
     config_path: /opt/clashtui/sing-box/config/config.json
   core_service:
     service_name: clashtui_singbox
-    is_user: false
 timeout: null
-extra:
-  edit_cmd: kitty -e nvim "%s"      # Command for editing files, %s is replaced by file path
-  open_dir_cmd: kitty -e yazi "%s"  # Command for opening directories
 ```
 
 ### core_override_config.yaml
@@ -324,6 +319,41 @@ Override rules:
 - Arrays: full replacement (what you write is exactly what you get)
 - Numbers/Strings: direct override
 
+### Custom File Editor and Directory Opener (`scripts.json`)
+
+File editing (`e` / `E` in Files) and global directory shortcuts (`<C-g> c` / `<C-g> m`) run the `edit_file` and `open_dir` actions in `CONFIG_ROOT/scripts.json` (default: `~/.config/clashtui/scripts.json` on Linux/macOS, `%APPDATA%\clashtui\scripts.json` on Windows). By default, they open the system's associated desktop application.
+
+To use terminal tools such as `nvim` and `yazi` instead (also works over SSH without a desktop session), replace the `edit_file` and `open_dir` entries inside `actions` while keeping `"root"` and the other actions unchanged:
+
+```json
+{
+  "id": "edit_file",
+  "cmd": {
+    "program": "nvim",
+    "args": [
+      "${path}"
+    ],
+    "interactive": true
+  }
+},
+{
+  "id": "open_dir",
+  "cmd": {
+    "program": "yazi",
+    "args": [
+      "${path}"
+    ],
+    "interactive": true
+  }
+}
+```
+
+- Set `"interactive": true` so Clashtui hands over the current terminal and returns to the TUI after `nvim` or `yazi` exits.
+- Make sure `nvim` and `yazi` are in `PATH`, or specify absolute paths in `"program"`.
+- Restart Clashtui after editing `scripts.json` (it is loaded once at startup).
+
+For GUI tools, path quoting, and full action options, see [file actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录) and [script reference (中文)](script/reference_zh.md).
+
 ### Config Directory Full Structure
 
 ```
@@ -331,6 +361,8 @@ Override rules:
 ├── clashtui.db                     # Database: saves profile list, current selection, etc.
 ├── clashtui.log                    # Log file
 ├── config.yaml                     # Main config
+├── scripts.json                    # Service, clipboard, editor, and directory commands
+├── scripts/                        # Bundled helper scripts
 ├── keymap.yaml                     # Custom key bindings (optional)
 ├── theme.yaml                      # Custom theme (optional)
 ├── mihomo/
@@ -349,9 +381,9 @@ Override rules:
 
 ## Core Management
 
-### Switching Cores
+### Core service actions
 
-In the CoreSrvCtl tab (press `7`), you can switch between Mihomo and sing-box cores. After switching, restart Clashtui.
+CoreSrvCtl (press `7`) lists actions for the configured core from `CONFIG_ROOT/scripts.json` (start, stop, restart, autostart, and custom actions), plus `Switch Core` to stop the current core and switch `core_type` in `clashtui.db`. See [service scripts (中文)](script/service_zh.md). After switching cores, restart Clashtui to use the new core.
 
 Clashtui automatically detects whether the currently running core type matches the configured one. If there's a mismatch, a popup will warn you and prevent displaying incorrect data.
 
@@ -371,7 +403,7 @@ clashtui -vv    # Debug info
 ## FAQ
 
 **In non-is-user mode, the core can't download rule files after starting?**
-Non-`is_user` installations enable TUN by default, which may prevent the core from downloading required startup files (like rule-set, geoip, etc.). A temporary workaround: switch mode to Direct (`clashtui mode direct`), wait for the core to download the needed files, then switch back to the original mode (`clashtui mode rule`).
+System installations enable TUN by default, which may prevent the core from downloading required startup files (like rule-set, geoip, etc.). A temporary workaround: switch mode to Direct (`clashtui mode direct`), wait for the core to download the needed files, then switch back to the original mode (`clashtui mode rule`).
 
 **No data displayed after startup?**
 Make sure the Mihomo or sing-box core has been started. Go to the CoreSrvCtl tab (press `7`) to start the service.

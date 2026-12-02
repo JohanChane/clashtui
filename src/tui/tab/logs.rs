@@ -1,6 +1,7 @@
 use super::dev::*;
 use crate::config::CONFIG;
 use crate::functions::restful::api_log::{self, LogEntry};
+use crate::tui::widget::footer::Footer;
 use ratatui::text::Line;
 use ratatui::widgets::{List, ListItem};
 use std::cell::Cell;
@@ -112,6 +113,7 @@ impl LogBuffer {
         self.len == 0
     }
 
+    #[cfg(test)]
     fn count(&self) -> usize {
         self.len
     }
@@ -141,7 +143,7 @@ impl Default for Logs {
             scroll: Cell::new(0),
             jump_target: Cell::new(None),
             error: None,
-            filter: None,
+            filter: Filter::default(),
             paused: Arc::new(AtomicBool::new(true)),
             ws_pending: None,
             subscription_level: Arc::new(Mutex::new("info".to_owned())),
@@ -154,7 +156,7 @@ struct Logs {
     scroll: Cell<usize>,
     jump_target: Cell<Option<u64>>,
     error: Option<String>,
-    filter: Option<String>,
+    filter: Filter,
     paused: Arc<AtomicBool>,
     ws_pending: Option<Arc<Mutex<Vec<LogEntry>>>>,
     subscription_level: Arc<Mutex<String>>,
@@ -205,10 +207,8 @@ fn read_log_messages(
             return;
         }
         match read() {
-            Ok(tungstenite::Message::Text(text)) => {
-                if monitor::status().ready().is_ok() {
-                    queue_log_message(&text, pending, paused);
-                }
+            Ok(tungstenite::Message::Text(text)) if monitor::status().ready().is_ok() => {
+                queue_log_message(&text, pending, paused);
             }
             Ok(tungstenite::Message::Close(_)) => return,
             Err(tungstenite::Error::Io(ref e))
@@ -299,7 +299,8 @@ impl Page for Logs {
                 self.scroll.set(self.scroll.get().saturating_sub(1));
             }
             Action::MoveDown => {
-                if self.scroll.get() + 1 < self.buffer.count() {
+                let count = self.visible_count();
+                if self.scroll.get() + 1 < count {
                     self.scroll.set(self.scroll.get() + 1);
                 }
             }
@@ -307,21 +308,16 @@ impl Page for Logs {
                 self.scroll.set(0);
             }
             Action::GoBottom => {
-                if !self.buffer.is_empty() {
-                    self.scroll.set(self.buffer.count().saturating_sub(1));
+                let count = self.visible_count();
+                if count > 0 {
+                    self.scroll.set(count - 1);
                 }
             }
             Action::Search => {
                 async move {
-                    let filter = tri!(
-                        Input::new()
-                            .with_title("Filter".to_owned())
-                            .build_and_send()
-                            .await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter().await, or_cancel);
                     wrapper(move |content: &mut Logs| {
-                        content.filter = (!filter.is_empty()).then_some(filter);
+                        content.filter = filter;
                     })
                 }
                 .spawn_at(cx);
@@ -339,7 +335,8 @@ impl Page for Logs {
                         .unwrap_or_default();
                     wrapper(move |content: &mut Logs| {
                         content
-                            .set_finder_target(selected.and_then(|index| ids.get(index).copied()));
+                            .jump_target
+                            .set(selected.and_then(|index| ids.get(index).copied()));
                     })
                 }
                 .spawn_at(cx);
@@ -347,7 +344,6 @@ impl Page for Logs {
             Action::Clear => {
                 self.buffer.clear();
                 self.scroll.set(0);
-                self.filter = None;
             }
             Action::ToggleDebug => self.toggle_log_level("debug"),
             Action::ToggleInfo => self.toggle_log_level("info"),
@@ -357,32 +353,34 @@ impl Page for Logs {
     }
 
     fn render(&self, f: &mut Frame, area: Rect, _state: &mut Self::State, _focused: bool) {
+        let visible: Vec<(u64, String)> = self
+            .buffer
+            .iter_with_ids()
+            .filter_map(|(id, entry)| {
+                let line = Self::format_entry(entry);
+                self.filter.matches(&line).then_some((id, line))
+            })
+            .collect();
+
         // Tick and other callbacks may have changed the buffer after confirmation.
         if let Some(id) = self.jump_target.take()
-            && let Some(index) = self
-                .buffer
-                .iter_with_ids()
-                .position(|(candidate, _)| candidate == id)
+            && let Some(index) = visible.iter().position(|(candidate, _)| *candidate == id)
         {
             self.scroll.set(index);
         }
-        let block = Block::bordered()
-            .border_style(Theme::get().section("logs").border)
-            .title(Self::TITLE);
-
-        let mut title_parts = Vec::new();
-        title_parts.push(self.subscription_level.lock().unwrap().clone());
-        if let Some(ref filter) = self.filter {
-            title_parts.push(format!(" / {filter} "));
+        if self.scroll.get() >= visible.len() {
+            self.scroll.set(visible.len().saturating_sub(1));
         }
-        if self.paused.load(Ordering::Relaxed) {
-            title_parts.push(" [PAUSED]".to_owned());
-        }
-        let block = if !title_parts.is_empty() {
-            block.title_bottom(Line::raw(title_parts.join(" ")).right_aligned().reversed())
-        } else {
-            block
-        };
+        let level = self.subscription_level.lock().unwrap().clone();
+        let block = Footer::new()
+            .filter(self.filter.as_str())
+            .paused(self.paused.load(Ordering::Relaxed))
+            .status(level)
+            .apply(
+                Block::bordered()
+                    .border_style(Theme::get().section("logs").border)
+                    .title(Self::TITLE),
+            );
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.buffer.is_empty() {
             let widget =
@@ -391,12 +389,10 @@ impl Page for Logs {
             return;
         }
 
-        let visible_lines: Vec<ListItem> = self
-            .buffer
-            .iter_from_head()
-            .map(|e| format!("{} {} {}", e.time, e.type_, e.payload))
-            .filter(|line| self.filter.as_deref().is_none_or(|pat| line.contains(pat)))
-            .map(|line| ListItem::new(Line::raw(line)))
+        let selected = (!visible.is_empty()).then(|| self.scroll.get());
+        let visible_lines: Vec<ListItem> = visible
+            .into_iter()
+            .map(|(_, line)| ListItem::new(Line::raw(line)))
             .collect();
 
         let highlight_style = Theme::get().section("logs").highlight;
@@ -404,32 +400,33 @@ impl Page for Logs {
             .block(block)
             .highlight_style(highlight_style);
 
-        let mut list_state =
-            ratatui::widgets::ListState::default().with_selected(Some(self.scroll.get()));
+        let mut list_state = ratatui::widgets::ListState::default().with_selected(selected);
         f.render_stateful_widget(list, area, &mut list_state);
     }
 }
 
 impl Logs {
+    fn format_entry(entry: &LogEntry) -> String {
+        format!("{} {} {}", entry.time, entry.type_, entry.payload)
+    }
+
+    fn visible_count(&self) -> usize {
+        self.buffer
+            .iter_from_head()
+            .filter(|entry| self.filter.matches(&Self::format_entry(entry)))
+            .count()
+    }
+
     fn finder_snapshot(&mut self) -> (Vec<String>, Vec<u64>) {
         // Include pending logs without changing the user's capture state.
         self.drain();
         self.buffer
             .iter_with_ids()
-            .map(|(id, entry)| {
-                (
-                    format!("{} {} {}", entry.time, entry.type_, entry.payload),
-                    id,
-                )
+            .filter_map(|(id, entry)| {
+                let line = Self::format_entry(entry);
+                self.filter.matches(&line).then_some((line, id))
             })
             .unzip()
-    }
-
-    fn set_finder_target(&mut self, id: Option<u64>) {
-        self.jump_target.set(id);
-        if id.is_some() {
-            self.filter = None;
-        }
     }
 
     fn connect(&mut self) {
@@ -454,12 +451,14 @@ impl Logs {
         if entries.is_empty() {
             return;
         }
+        let prev_count = self.visible_count();
+        let at_bottom = prev_count == 0 || self.scroll.get() + 1 >= prev_count;
         for entry in entries {
             self.buffer.push(entry);
         }
-        if self.buffer.count() > 0 && self.scroll.get() + 1 >= self.buffer.count().saturating_sub(1)
-        {
-            self.scroll.set(self.buffer.count().saturating_sub(1));
+        let count = self.visible_count();
+        if at_bottom || self.scroll.get() >= count {
+            self.scroll.set(count.saturating_sub(1));
         }
     }
 
@@ -533,7 +532,10 @@ mod tests {
     async fn subscription_level_survives_tab_and_core_config_events() {
         let mut host = crate::tui::page::Host::<Logs>::default();
         assert_eq!(*host.page().subscription_level.lock().unwrap(), "info");
-        host.handle_action(Action::ToggleDebug);
+        host.handle_action(
+            Action::ToggleDebug,
+            &mut crate::tui::commands::Commands::default(),
+        );
         for event in [
             Event::Hidden,
             Event::Shown,
@@ -551,8 +553,63 @@ mod tests {
         let footer: String = (0..60)
             .map(|x| terminal.backend().buffer()[(x, 9)].symbol())
             .collect();
-        assert!(footer.contains("debug"));
+        assert!(footer.ends_with("─  PAUSED  debug ┘"), "footer: {footer:?}");
         assert!(!footer.contains("silent"));
+        let col = |needle: &str| footer[..footer.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            !terminal.backend().buffer()[(col("debug"), 9)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+        assert!(
+            terminal.backend().buffer()[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+    }
+
+    #[test]
+    fn footer_separates_filter_and_paused_badges_from_plain_level() {
+        use ratatui::style::Modifier;
+
+        let mut logs = Logs {
+            filter: Filter::new("tun"),
+            ..Logs::default()
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| logs.render(frame, frame.area(), &mut (), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..60).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(
+            bottom.ends_with("─  / tun   PAUSED  info ┘"),
+            "bottom: {bottom:?}"
+        );
+        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            buf[(col(" / tun "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            buf[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(!buf[(col("info"), 9)].modifier.contains(Modifier::REVERSED));
+
+        logs.filter = Filter::default();
+        logs.paused.store(false, Ordering::Relaxed);
+        terminal
+            .draw(|frame| logs.render(frame, frame.area(), &mut (), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..60).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(bottom.ends_with("─ info ┘"), "bottom: {bottom:?}");
+        let info_x = bottom[..bottom.find("info").unwrap()].chars().count() as u16;
+        assert!(!buf[(info_x, 9)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]
@@ -696,12 +753,12 @@ mod tests {
             queue("during finder", &pending, &logs.paused);
             logs.drain();
             assert_eq!(logs.buffer.count(), if paused { 1 } else { 2 });
-            logs.set_finder_target(Some(ids[0]));
+            logs.jump_target.set(Some(ids[0]));
             draw(&logs);
             assert_eq!(logs.scroll.get(), 0);
             assert_eq!(logs.paused.load(Ordering::Relaxed), paused);
 
-            logs.set_finder_target(None);
+            logs.jump_target.set(None);
             draw(&logs);
             assert_eq!(logs.scroll.get(), 0);
             assert_eq!(logs.paused.load(Ordering::Relaxed), paused);
@@ -719,7 +776,7 @@ mod tests {
             });
         }
         let (_, ids) = logs.finder_snapshot();
-        logs.set_finder_target(Some(ids[20]));
+        logs.jump_target.set(Some(ids[20]));
         // Simulate a Tick after the finder callback, before the next render.
         for _ in 0..10 {
             logs.buffer.push(LogEntry {
@@ -733,7 +790,7 @@ mod tests {
         assert_eq!(logs.buffer.iter_with_ids().nth(10).unwrap().0, ids[20]);
 
         // An evicted target must not redirect the cursor to a replacement row.
-        logs.set_finder_target(Some(ids[0]));
+        logs.jump_target.set(Some(ids[0]));
         draw(&logs);
         assert_eq!(logs.scroll.get(), 10);
     }
@@ -749,7 +806,7 @@ mod tests {
         queue("old first", &pending, &logs.paused);
         queue("old second", &pending, &logs.paused);
         let (_, ids) = logs.finder_snapshot();
-        logs.set_finder_target(Some(ids[1]));
+        logs.jump_target.set(Some(ids[1]));
         logs.buffer.clear();
         queue("new first", &pending, &logs.paused);
         queue("new second", &pending, &logs.paused);
@@ -778,5 +835,42 @@ mod tests {
             entries.last().unwrap().payload,
             format!("m{}", LOG_BUFFER_SIZE + 24)
         );
+    }
+
+    #[test]
+    fn filtered_finder_and_clear_preserve_filter_and_jump_within_visible_rows() {
+        let mut logs = Logs::default();
+        for payload in ["noise 0", "TUN alpha", "noise 1", "tun beta", "noise 2"] {
+            logs.buffer.push(LogEntry {
+                type_: "info".into(),
+                payload: payload.into(),
+                time: "12:00:00".into(),
+            });
+        }
+        logs.filter = Filter::new("tun");
+
+        let (names, ids) = logs.finder_snapshot();
+        assert_eq!(names.len(), 2);
+        assert!(names[0].ends_with("TUN alpha"));
+        assert!(names[1].ends_with("tun beta"));
+
+        logs.jump_target.set(Some(ids[1]));
+        draw(&logs);
+        assert_eq!(logs.filter.as_str(), Some("tun"));
+        assert_eq!(logs.scroll.get(), 1);
+
+        let mut host = crate::tui::page::Host::new(logs);
+        let mut cmds = crate::tui::commands::Commands::default();
+        host.handle_action(Action::MoveDown, &mut cmds);
+        assert_eq!(host.page().scroll.get(), 1);
+        host.handle_action(Action::GoTop, &mut cmds);
+        assert_eq!(host.page().scroll.get(), 0);
+        host.handle_action(Action::GoBottom, &mut cmds);
+        assert_eq!(host.page().scroll.get(), 1);
+
+        host.handle_action(Action::Clear, &mut cmds);
+        assert!(host.page().buffer.is_empty());
+        assert_eq!(host.page().scroll.get(), 0);
+        assert_eq!(host.page().filter.as_str(), Some("tun"));
     }
 }

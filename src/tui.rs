@@ -1,11 +1,13 @@
 #[macro_use]
 mod key;
 mod app;
+pub(crate) mod commands;
 mod event;
+mod input;
 mod monitor;
 mod ops;
 mod page;
-mod popmsg;
+mod popup;
 mod signals;
 mod tab;
 mod term;
@@ -15,14 +17,7 @@ mod widget;
 
 pub use app::App;
 use key::Key;
-pub use key::init as keymap_init;
-pub use term::terminal_lease;
 pub(crate) use theme::Theme;
-
-trait TuiWidget {
-    fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect);
-    fn sync(&mut self);
-}
 
 pub fn init() -> anyhow::Result<()> {
     key::load()?;

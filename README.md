@@ -16,25 +16,20 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 
 ## Features
 
-- **Dual Core Support** — Compatible with both Mihomo and sing-box; switch anytime in the UI
-- **Subscription Management** — Supports File, URL, and Template (ClashTui template) profile types
-- **Proxy Switching** — Switch by group or by node, with latency testing
-- **Connection Monitoring** — View all active connections in real time; close individual or all connections
-- **Service Control** — Manage core start, stop, and restart via systemd
-- **Log Viewing** — View core logs in real time within the interface
-- **CLI Mode** — Supports `profile`, `mode`, `service`, `update` subcommands for scripting and automation
-- **Config Override** — Override final config via `core_override_config` without modifying original subscription files
+- **Dual Core Support** — Supports both Mihomo and sing-box cores
+- **Multi-Platform Support**:
+  - Linux
+  - macOS
+  - Windows
+- **RESTful Dashboard** — Group/node switching with latency testing, real-time connection monitoring and closing, live core logs, traffic stats, and mode settings
+- **Subscription & Service Management** — Import and update File, URL, and Template profiles with non-destructive `core_override_config` overrides; control cross-platform core services and customize actions via `scripts.json`
 - **Template System** — Auto-generate config files using templates + proxy node groups, with variable expansion (recommended for sing-box to avoid configuration version issues)
+- **CLI Mode** — Supports `profile`, `mode`, `service`, `update` subcommands for scripting and automation
+- **SSH Friendly** — Runs purely in the terminal with no desktop environment required, ideal for headless servers or routers over SSH (supports `nvim`, `yazi`, and OSC 52 clipboard via `scripts.json`)
 - **Custom Key Bindings** — Customize shortcuts for each tab via `keymap.yaml`
-- **Custom themes** - user-definable via theme.yaml
-- **which panel** - convenient for user operations
-- **Supports fzf** - users can use fzf for selection
-
-## Supported Platforms
-
--   [x] Linux
--   [x] macOs
--   [x] Windows
+- **Custom Themes** — User-definable via `theme.yaml`
+- **which panel** — Convenient shortcut hints for user operations
+- **Built-in Fuzzy Search** — Search proxies, profiles, templates, connections, and logs directly in the TUI without external tools
 
 ## Installation
 
@@ -42,10 +37,38 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 
 Linux and macOS:
 -   sudo
--   fzf
 
 Windows:
 -   nssm
+
+### Shell installer (Linux/macOS)
+
+The installer prompts by default. Defaults are a system installation with both cores, their templates, and mihomo rules data. The default `--service-controller auto-detect` detects systemd or OpenRC on Linux, launchd on macOS. `--no-prompt` (or `-y` / `--yes`) uses the same defaults without asking.
+
+```sh
+# Interactive installation from a local checkout
+git clone https://github.com/JohanChane/clashtui.git
+cd clashtui
+bash installs/install
+
+# Use a specific contrib directory
+bash installs/install --contrib-dir /path/to/contrib
+
+# Install for the current user without prompts
+bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --is-user --no-prompt
+```
+
+Use `--core mihomo` or `--core sing-box` to select one core. `--templates no` skips templates; `--rules-dat no` skips mihomo rules data. User installations use `~/.local/clashtui` and disable TUN. See `bash installs/install --help` for all options.
+
+Scripts, default configs, and templates are selected in this order: `--contrib-dir PATH`, `contrib/` beside the installer or in its parent directory, then the release's `contrib.tar.gz`. `PATH` can be relative or absolute and must contain `scripts/`, `default_configs/`, and `templates/`. An explicit directory that is missing or incomplete causes an error without falling back. This option only selects resources; missing binaries and enabled rules data may still be downloaded.
+
+The installer reuses existing installed binaries, then checks `PATH`, and downloads only missing binaries. Downloaded clashtui and contrib use the same selected release. `--version <tag>` pins those downloads (default: `latest`); local contrib still takes precedence. Missing cores always use their latest releases. `--repo <owner/repo>` changes the ClashTui download repository.
+
+Reinstalling replaces `config.yaml`, `scripts.json`, core configs and overrides, and installed resources with the installer defaults. Previous contents are saved as `<filename>.bak.N`; identical files are not backed up again. The installer does not start services or enable autostart.
+
+Without prompts, privileged commands use `sudo -n` and fail if authorization is unavailable. For a system installation, run `sudo -v` beforehand or run as root. OpenRC user services are written to `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without sudo.
+
+To uninstall without prompts, use `bash installs/install --uninstall --no-prompt`; add `--is-user` for a user installation. Uninstalling preserves configs, backups, logs, and system accounts.
 
 ### With root access (for TUN mode)
 
@@ -124,6 +147,8 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 3. Start clashtui, then use CoreSrvCtl to install and start core services:
 
+Service and clipboard commands are configured in `CONFIG_ROOT/scripts.json`. See [scripts guide (中文)](docs/script/overview_zh.md) for custom commands, per-core scopes and autostart.
+
 The install script does NOT register Windows Services. Launch clashtui and use the built-in CoreSrvCtl to manage services. Enable only one core service at boot (do not enable both simultaneously).
 
 ### Without root access (no TUN)
@@ -167,8 +192,8 @@ launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
 |----------|-------------|
 | [Getting Started](docs/getting_started_en.md) | Detailed usage guide: UI operations, CLI, subscription management, config reference, FAQ |
 | [Manual Installation](docs/install_manually_en.md) | Step-by-step manual installation for system/user mode |
-| [Feature Design](docs/ClashTui_feature_design_en.md) | Feature design: config structure, subscription management, Template expansion, sing-box merge algorithm |
-| [Architecture](docs/architecture_en.md) | Code architecture: module structure, startup flow, TUI event loop, Tab system |
+| [Feature Design](docs/feature_design/README.md) | Feature design: config structure, subscription management, Template expansion, sing-box merge algorithm |
+| [Framework (中文)](docs/framework/README_ZH.md) | Filetree responsibilities and Excalidraw framework diagrams |
 | [Development Conventions](docs/development_conventions.md) | Branch naming, commit format, CHANGELOG conventions |
 
 ## Contributing
@@ -176,5 +201,5 @@ launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
 Issues and pull requests are welcome. Please read the [Development Conventions](docs/development_conventions.md) before contributing.
 
 To get up to speed quickly:
-1. [Feature Design](docs/ClashTui_feature_design_en.md) — understand the feature design
-2. [Architecture](docs/architecture_en.md) — understand the code structure
+1. [Feature Design](docs/feature_design/README.md) — understand the feature design
+2. [Framework (中文)](docs/framework/README_ZH.md) — understand the module structure and framework diagrams

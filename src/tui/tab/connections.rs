@@ -1,6 +1,6 @@
 use super::dev::*;
 use crate::functions::restful::connection::{self, Conn};
-use ratatui::text::Line;
+use crate::tui::widget::footer::Footer;
 use ratatui::widgets::{Cell, Row, Table};
 use std::cell::Cell as SelectionCell;
 use std::collections::HashMap;
@@ -41,7 +41,7 @@ key_map!(
                 (KeyCode::Char('u'), Action::SortBy(SortColumn::Upload)),
                 (KeyCode::Char('d'), Action::SortBy(SortColumn::DlSpeed)),
                 (KeyCode::Char('s'), Action::SortBy(SortColumn::UlSpeed)),
-                (KeyCode::Char('r'), Action::SortReset),
+                (KeyCode::Char('r'), Action::ResetSort),
             ]
         )
 );
@@ -54,7 +54,7 @@ pub(in crate::tui) enum Action {
     GoBottom,
     Terminate,
     TerminateAll,
-    SortReset,
+    ResetSort,
     Search,
     TogglePause,
     FzfFind,
@@ -81,40 +81,12 @@ impl Document for Action {
                 SortColumn::DlSpeed => "Sort by Dl Speed",
                 SortColumn::UlSpeed => "Sort by Ul Speed",
             },
-            Self::SortReset => "Reset Sort",
+            Self::ResetSort => "Reset Sort",
             Self::Search => FILTER,
             Self::TogglePause => PAUSE,
             Self::FzfFind => "Find",
         }
     }
-}
-
-macro_rules! tri {
-    ($e:expr) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => {
-                crate::tui::popmsg::prelude::Confirm::err(e);
-                return do_nothing();
-            }
-        }
-    };
-    ($e:expr, or_cancel) => {
-        match $e {
-            Ok(v) => v,
-            Err(_) => return do_nothing(),
-        }
-    };
-    ($e:expr, or_set) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => {
-                return wrapper(move |content: &mut Self| {
-                    content.error = Some(e.to_string());
-                });
-            }
-        }
-    };
 }
 
 #[derive_aliases::derive(..Action, Debug)]
@@ -159,6 +131,12 @@ struct DisplayRow {
     id: String,
 }
 
+impl DisplayRow {
+    fn matches_filter(&self, filter: &Filter) -> bool {
+        filter.matches_any([&self.host, &self.rule, &self.chains, &self.id])
+    }
+}
+
 #[derive(Default)]
 struct Connections {
     conns: Vec<Conn>,
@@ -168,23 +146,8 @@ struct Connections {
     error: Option<String>,
     last_bytes: HashMap<String, (u64, u64)>,
     sort_state: SortState,
-    filter: Option<String>,
+    filter: Filter,
     paused: bool,
-}
-
-fn human_bytes(bytes: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
-    let mut size = bytes as f64;
-    let mut unit_idx = 0;
-    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
-        size /= 1024.0;
-        unit_idx += 1;
-    }
-    if unit_idx == 0 {
-        format!("{size:.0} {unit}", size = size, unit = UNITS[unit_idx])
-    } else {
-        format!("{size:.1} {unit}", size = size, unit = UNITS[unit_idx])
-    }
 }
 
 fn human_speed(bytes_per_sec: u64) -> String {
@@ -294,37 +257,39 @@ impl Page for Connections {
     fn on_action(&mut self, action: Action, cx: &mut Cx<Self>, _state: &mut Self::State) {
         match action {
             Action::MoveUp => {
+                let len = self.visible_rows().count();
                 if let Some(r) = self.row.get() {
                     if r > 0 {
                         self.row.set(Some(r - 1));
                     }
-                } else if !self.display_rows.is_empty() {
-                    self.row.set(Some(self.display_rows.len() - 1));
+                } else if len > 0 {
+                    self.row.set(Some(len - 1));
                 }
             }
             Action::MoveDown => {
+                let len = self.visible_rows().count();
                 if let Some(r) = self.row.get() {
-                    if r + 1 < self.display_rows.len() {
+                    if r + 1 < len {
                         self.row.set(Some(r + 1));
                     }
-                } else if !self.display_rows.is_empty() {
+                } else if len > 0 {
                     self.row.set(Some(0));
                 }
             }
             Action::GoTop => {
-                if !self.display_rows.is_empty() {
+                if self.visible_rows().next().is_some() {
                     self.row.set(Some(0));
                 }
             }
             Action::GoBottom => {
-                if !self.display_rows.is_empty() {
-                    self.row
-                        .set(Some(self.display_rows.len().saturating_sub(1)));
+                let len = self.visible_rows().count();
+                if len > 0 {
+                    self.row.set(Some(len - 1));
                 }
             }
             Action::Terminate => {
                 let Some(row) = self.row.get() else { return };
-                let Some(display_row) = self.display_rows.get(row) else {
+                let Some(display_row) = self.visible_rows().nth(row) else {
                     return;
                 };
                 let id = display_row.id.clone();
@@ -340,38 +305,18 @@ impl Page for Connections {
                         content.conns = info.connections.unwrap_or_default();
                         content.error = None;
                         content.refresh_display_rows();
-                        if content.row.get().unwrap_or(0) >= content.display_rows.len() {
-                            content.row.set(content.display_rows.len().checked_sub(1));
-                        }
                     })
                 }
                 .spawn_at(cx);
             }
             Action::TerminateAll => {
-                let (use_bulk, ids): (bool, Vec<String>) = if let Some(ref pat) = self.filter {
-                    let ids: Vec<String> = self
-                        .display_rows
-                        .iter()
-                        .filter(|r| {
-                            r.host.contains(pat)
-                                || r.rule.contains(pat)
-                                || r.chains.contains(pat)
-                                || r.id.contains(pat)
-                        })
-                        .map(|r| r.id.clone())
-                        .collect();
-                    (false, ids)
+                let (use_bulk, ids): (bool, Vec<String>) = if self.filter.is_active() {
+                    (false, self.visible_rows().map(|r| r.id.clone()).collect())
                 } else {
                     (true, Vec::new())
                 };
 
-                let count = if self.filter.is_some() {
-                    ids.len()
-                } else {
-                    self.display_rows.len()
-                };
-
-                if count == 0 {
+                if (use_bulk && self.display_rows.is_empty()) || (!use_bulk && ids.is_empty()) {
                     return;
                 }
 
@@ -407,21 +352,16 @@ impl Page for Connections {
                 }
             }
             Action::SortBy(col) => self.toggle_sort(col),
-            Action::SortReset => {
+            Action::ResetSort => {
                 self.sort_state = SortState::default();
                 self.apply_sort();
             }
             Action::Search => {
                 async move {
-                    let filter = tri!(
-                        Input::new()
-                            .with_title("Filter".to_owned())
-                            .build_and_send()
-                            .await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter().await, or_cancel);
                     wrapper(move |content: &mut Connections| {
-                        content.filter = (!filter.is_empty()).then_some(filter);
+                        content.filter = filter;
+                        content.clamp_row();
                     })
                 }
                 .spawn_at(cx);
@@ -430,12 +370,7 @@ impl Page for Connections {
                 self.paused = !self.paused;
             }
             Action::FzfFind => {
-                let ids: Vec<_> = self.display_rows.iter().map(|r| r.id.clone()).collect();
-                let names: Vec<String> = self
-                    .display_rows
-                    .iter()
-                    .map(|r| format!("{} | {} | {}", r.host, r.rule, r.chains))
-                    .collect();
+                let (names, ids) = self.finder_snapshot();
                 async move {
                     let selected = FzfFinder::new(names)
                         .with_title("Find Connection")
@@ -445,7 +380,6 @@ impl Page for Connections {
                     wrapper(move |content: &mut Connections| {
                         if let Some(id) = selected.and_then(|pos| ids.get(pos)) {
                             content.jump_target.set(Some(id.clone()));
-                            content.filter = None;
                         }
                     })
                 }
@@ -462,23 +396,13 @@ impl Page for Connections {
             .border_style(section.border)
             .title(Self::TITLE);
 
-        let mut title = if let Some(filter) = self.filter.as_ref() {
-            format!(" / {filter} ")
-        } else {
-            String::new()
-        };
-        if self.paused {
-            title.push_str(" [PAUSED]");
-        }
-        let block = if title.is_empty() {
-            block
-        } else {
-            block.title_bottom(Line::raw(title).right_aligned().reversed())
-        };
+        let footer = Footer::new()
+            .filter(self.filter.as_str())
+            .paused(self.paused);
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.display_rows.is_empty() {
-            let widget =
-                ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or("")).block(block);
+            let widget = ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or(""))
+                .block(footer.apply(block));
             f.render_widget(widget, area);
             return;
         }
@@ -501,30 +425,6 @@ impl Page for Connections {
             format!(" ({name} {dir})")
         } else {
             String::new()
-        };
-
-        let filtered_count: usize = self
-            .display_rows
-            .iter()
-            .filter(|r| {
-                self.filter.as_deref().is_none_or(|pat| {
-                    r.host.contains(pat)
-                        || r.rule.contains(pat)
-                        || r.chains.contains(pat)
-                        || r.id.contains(pat)
-                })
-            })
-            .count();
-
-        let count_text = if self.filter.is_some() {
-            format!(
-                "{}/{} conns{}",
-                filtered_count,
-                self.display_rows.len(),
-                sort_indicator
-            )
-        } else {
-            format!("{} conns{}", self.display_rows.len(), sort_indicator)
         };
 
         let header_style = section.border;
@@ -553,16 +453,7 @@ impl Page for Connections {
         ];
 
         let rows: Vec<Row> = self
-            .display_rows
-            .iter()
-            .filter(|r| {
-                self.filter.as_deref().is_none_or(|pat| {
-                    r.host.contains(pat)
-                        || r.rule.contains(pat)
-                        || r.chains.contains(pat)
-                        || r.id.contains(pat)
-                })
-            })
+            .visible_rows()
             .map(|r| {
                 Row::new(vec![
                     Cell::from(r.host.as_str()),
@@ -577,10 +468,28 @@ impl Page for Connections {
             })
             .collect();
 
+        let filtered_count = rows.len();
+        let count_text = if self.filter.is_active() {
+            format!(
+                "{}/{} conns{}",
+                filtered_count,
+                self.display_rows.len(),
+                sort_indicator
+            )
+        } else {
+            format!("{} conns{}", self.display_rows.len(), sort_indicator)
+        };
+
+        if let Some(r) = self.row.get()
+            && r >= rows.len()
+        {
+            self.row.set(rows.len().checked_sub(1));
+        }
+
         let highlight_style = section.highlight;
         let table = Table::new(rows, widths)
             .header(header)
-            .block(block.title_bottom(Line::raw(count_text).right_aligned()))
+            .block(footer.status(count_text).apply(block))
             .row_highlight_style(highlight_style);
 
         if let Some(selected) = self.row.get() {
@@ -602,11 +511,41 @@ impl Page for Connections {
 }
 
 impl Connections {
+    fn visible_rows(&self) -> impl Iterator<Item = &DisplayRow> {
+        self.display_rows
+            .iter()
+            .filter(|r| r.matches_filter(&self.filter))
+    }
+
+    fn finder_snapshot(&self) -> (Vec<String>, Vec<String>) {
+        self.visible_rows()
+            .map(|r| {
+                (
+                    format!("{} | {} | {}", r.host, r.rule, r.chains),
+                    r.id.clone(),
+                )
+            })
+            .unzip()
+    }
+
+    fn clamp_row(&self) {
+        let len = self.visible_rows().count();
+        if len == 0 {
+            self.row.set(None);
+        } else if let Some(r) = self.row.get() {
+            if r >= len {
+                self.row.set(Some(len - 1));
+            }
+        } else {
+            self.row.set(Some(0));
+        }
+    }
+
     fn apply_finder_target(&self) {
         // Resolve after all callbacks, immediately before rendering the current list.
         if let Some(id) = self.jump_target.take() {
             self.row
-                .set(self.display_rows.iter().position(|row| row.id == id));
+                .set(self.visible_rows().position(|row| row.id == id));
         }
     }
 
@@ -637,19 +576,9 @@ impl Connections {
     fn refresh_display_rows(&mut self) {
         self.display_rows = make_display_rows(&self.conns, &mut self.last_bytes);
         // Store original order index in a separate field would be ideal,
-        // but we can rebuild from conns on SortReset since conns retains API order
+        // but we can rebuild from conns on ResetSort since conns retains API order
         self.apply_sort();
-        // Clamp cursor to valid range
-        if self.display_rows.is_empty() {
-            self.row.set(None);
-        } else if let Some(r) = self.row.get() {
-            if r >= self.display_rows.len() {
-                self.row
-                    .set(Some(self.display_rows.len().saturating_sub(1)));
-            }
-        } else {
-            self.row.set(Some(0));
-        }
+        self.clamp_row();
     }
 
     fn toggle_sort(&mut self, column: SortColumn) {
@@ -770,5 +699,90 @@ mod tests {
         content.display_rows.pop();
         content.apply_finder_target();
         assert_eq!(content.row.get(), None);
+    }
+
+    #[test]
+    fn filtered_finder_scopes_candidates_preserves_filter_and_selects_visible_row() {
+        let mut r0 = row("c0");
+        r0.host = "other.example:443".into();
+        let mut r1 = row("c1");
+        r1.host = "API.GitHub.com:443".into();
+        let mut r2 = row("c2");
+        r2.host = "other2.example:80".into();
+        let mut r3 = row("c3");
+        r3.host = "raw.github.com:443".into();
+
+        let content = Connections {
+            display_rows: vec![r0, r1, r2, r3],
+            filter: Filter::new("github"),
+            ..Connections::default()
+        };
+        let (names, ids) = content.finder_snapshot();
+        assert_eq!(ids, vec!["c1", "c3"]);
+        assert_eq!(names.len(), 2);
+
+        content.jump_target.set(Some(ids[1].clone()));
+        content.apply_finder_target();
+        assert_eq!(content.filter.as_str(), Some("github"));
+        assert_eq!(content.row.get(), Some(1));
+    }
+
+    #[test]
+    fn footer_separates_reversed_badges_from_plain_count_and_handles_empty_error() {
+        use ratatui::{Terminal, backend::TestBackend, style::Modifier};
+
+        let content = Connections {
+            display_rows: vec![row("1"), row("2")],
+            filter: Filter::new("same"),
+            paused: true,
+            sort_state: SortState {
+                column: Some(SortColumn::DlSpeed),
+                direction: SortDirection::Descending,
+            },
+            ..Connections::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|f| content.render(f, f.area(), &mut (), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..80).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(
+            bottom.ends_with("─  / same   PAUSED  2/2 conns (DL ▼) ┘"),
+            "bottom: {bottom:?}"
+        );
+        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            buf[(col(" / same "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            buf[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            !buf[(col("2/2 conns"), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+
+        let err_content = Connections {
+            error: Some("Core is not running".into()),
+            filter: Filter::new("api"),
+            paused: true,
+            ..Connections::default()
+        };
+        terminal
+            .draw(|f| err_content.render(f, f.area(), &mut (), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom: String = (0..80).map(|x| buf[(x, 9)].symbol()).collect();
+        assert!(
+            bottom.ends_with("─  / api   PAUSED  ┘"),
+            "bottom: {bottom:?}"
+        );
+        assert!(!bottom.contains("conns"), "bottom: {bottom:?}");
     }
 }

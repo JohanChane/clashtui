@@ -1,14 +1,15 @@
 mod cli;
+mod command;
 mod config;
+#[cfg(target_os = "macos")]
+mod darwin_dns;
 mod functions;
+mod perms;
+mod scripts;
 mod tui;
 
 mod derive_alias {
-    // Define the aliases
     derive_aliases::define! {
-        // For HashMap: Hash, Eq, PartialEq
-        // For Serde: Serialize, Deserialize
-        // For Copy: Copy, Clone
         Action = ::core::hash::Hash, ::core::cmp::PartialEq, ::core::cmp::Eq,
             ::serde::Serialize, ::serde::Deserialize,
             ::core::marker::Copy, ::core::clone::Clone;
@@ -27,7 +28,8 @@ fn main() {
         eprintln!("Failed to load Config\n{e}");
         return;
     }
-    config::check_startup_perms();
+
+    let verbose = cmd.verbose;
 
     // Handle CLI subcommands (profile, service, mode, update)
     if cmd.command.is_some() {
@@ -39,13 +41,21 @@ fn main() {
         return;
     }
 
+    perms::check_startup_perms();
+
     let log_path = config::config_dir_path().join("clashtui.log");
     let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)
         .expect("Failed to open log file");
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+    let default_level = match verbose {
+        0 => "warn",
+        1 => "info",
+        2 => "debug",
+        _ => "trace",
+    };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_level))
         .target(env_logger::Target::Pipe(Box::new(log_file)))
         .init();
 

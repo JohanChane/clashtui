@@ -11,7 +11,7 @@ pub(in crate::tui) use split::{Side, Split};
 
 use crate::tui::event::Event;
 
-type CallBack<P> = Box<dyn FnOnce(&mut P) + Send>;
+pub(in crate::tui) type CallBack<P> = Box<dyn FnOnce(&mut P) + Send>;
 pub(in crate::tui) type FutureSet<P> = tokio::task::JoinSet<CallBack<P>>;
 
 /// A page with its own Action, key scope, and event handling.
@@ -32,9 +32,15 @@ pub trait Page: Sized + 'static {
 /// Handler context, created by Host before each handler call.
 pub struct Cx<'a, P> {
     tasks: &'a mut FutureSet<P>,
+    commands: Option<&'a mut crate::tui::commands::Commands>,
 }
 
 impl<P: 'static> Cx<'_, P> {
+    pub fn commands(&mut self) -> &mut crate::tui::commands::Commands {
+        self.commands
+            .as_deref_mut()
+            .expect("commands are only submitted from actions")
+    }
     pub fn spawn(&mut self, task: impl Future<Output = CallBack<P>> + Send + 'static) {
         self.tasks.spawn(task);
     }
@@ -78,8 +84,14 @@ pub struct Host<P: Page> {
 impl<P: Page + Default> Default for Host<P> {
     /// Construct without spawning tasks. Hub delivers Init.
     fn default() -> Self {
+        Self::new(P::default())
+    }
+}
+
+impl<P: Page> Host<P> {
+    pub fn new(page: P) -> Self {
         Self {
-            page: P::default(),
+            page,
             state: P::State::default(),
             event_tasks: FutureSet::new(),
             action_tasks: FutureSet::new(),
@@ -87,9 +99,7 @@ impl<P: Page + Default> Default for Host<P> {
             next_tick: None,
         }
     }
-}
 
-impl<P: Page> Host<P> {
     /// Deliver a lifecycle or broadcast event.
     pub fn deliver(&mut self, event: &Event) {
         if let Event::Shown | Event::Hidden = event {
@@ -101,13 +111,19 @@ impl<P: Page> Host<P> {
         }
         let mut cx = Cx {
             tasks: &mut self.event_tasks,
+            commands: None,
         };
         self.page.on_event(event, &mut cx);
     }
 
-    pub fn handle_action(&mut self, action: P::Action) {
+    pub fn handle_action(
+        &mut self,
+        action: P::Action,
+        commands: &mut crate::tui::commands::Commands,
+    ) {
         let mut cx = Cx {
             tasks: &mut self.action_tasks,
+            commands: Some(commands),
         };
         self.page.on_action(action, &mut cx, &mut self.state);
     }

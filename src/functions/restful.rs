@@ -1,18 +1,30 @@
 use crate::config::CONFIG;
 use minreq::Method;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-pub mod config_struct;
 pub mod core_detect;
+pub mod types;
 #[macro_use]
 mod utils;
 
 use utils::*;
 
+static CORE_MISMATCH: AtomicBool = AtomicBool::new(false);
+
+/// API-layer guard. CoreMonitor is the only writer: true while status is Mismatch.
+pub fn set_core_mismatch(mismatch: bool) {
+    CORE_MISMATCH.store(mismatch, Ordering::Release);
+}
+
+/// True when the running core does not match the configured core type.
+pub fn is_core_mismatch() -> bool {
+    CORE_MISMATCH.load(Ordering::Acquire)
+}
+
 const DEFAULT_PAYLOAD: &str = r#"'{"path": "", "payload": ""}'"#;
 const DEFAULT_TIMEOUT: u64 = 5;
 
 mod headers {
-    pub const USER_AGENT: &str = "user-agent";
     pub const AUTHORIZATION: &str = "authorization";
 }
 
@@ -73,7 +85,25 @@ pub mod geo {
 pub mod config {
     use super::*;
 
-    pub fn fetch() -> Result<config_struct::ClashConfig> {
+    pub fn fetch_from(controller: &str, secret: Option<&str>) -> Result<serde_json::Value> {
+        let response = request_to(
+            Method::Get,
+            controller,
+            secret,
+            "/configs",
+            None,
+            DEFAULT_TIMEOUT,
+        )?;
+        if !(200..300).contains(&response.status_code) {
+            return Err(minreq::Error::IoError(std::io::Error::other(format!(
+                "GET /configs: HTTP {}",
+                response.status_code
+            ))));
+        }
+        response.json()
+    }
+
+    pub fn fetch() -> Result<types::ClashConfig> {
         request(Method::Get, "/configs", None).and_then(|r| r.json())
     }
 
@@ -108,151 +138,6 @@ pub mod config {
     }
 }
 
-pub mod download {
-    use super::*;
-
-    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    fn base64_encode(input: &[u8]) -> String {
-        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-        for chunk in input.chunks(3) {
-            let b = [
-                chunk[0],
-                chunk.get(1).copied().unwrap_or(0),
-                chunk.get(2).copied().unwrap_or(0),
-            ];
-            let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
-            out.push(B64[((n >> 18) & 0x3F) as usize] as char);
-            out.push(B64[((n >> 12) & 0x3F) as usize] as char);
-            out.push(if chunk.len() > 1 {
-                B64[((n >> 6) & 0x3F) as usize] as char
-            } else {
-                '='
-            });
-            out.push(if chunk.len() > 2 {
-                B64[(n & 0x3F) as usize] as char
-            } else {
-                '='
-            });
-        }
-        out
-    }
-
-    fn strip_userinfo(url: &str) -> (String, Option<String>) {
-        let Some(scheme_end) = url.find("://") else {
-            return (url.to_string(), None);
-        };
-        let rest = &url[(scheme_end + 3)..];
-        let at_pos = rest.find('@');
-        let slash_pos = rest.find('/');
-        let is_in_authority = match (at_pos, slash_pos) {
-            (Some(a), Some(s)) => a < s,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if !is_in_authority {
-            return (url.to_string(), None);
-        }
-        let userinfo = &rest[..at_pos.unwrap()];
-        let auth_value = if userinfo.contains(':') {
-            userinfo.to_string()
-        } else {
-            format!("{userinfo}:")
-        };
-        let auth_header = format!("Basic {}", base64_encode(auth_value.as_bytes()));
-        let prefix = &url[..(scheme_end + 3)];
-        let suffix = &rest[(at_pos.unwrap() + 1)..];
-        (format!("{prefix}{suffix}"), Some(auth_header))
-    }
-
-    pub fn profile(url: &str, with_proxy: bool) -> Result<minreq::ResponseLazy> {
-        let (clean_url, auth_header) = strip_userinfo(url);
-        let mut req = minreq::get(&clean_url);
-        if with_proxy {
-            req = req.with_proxy(minreq::Proxy::new(&CONFIG.proxy_addr)?)
-        }
-        req = req.with_timeout(timeout!()).with_header(
-            headers::USER_AGENT,
-            CONFIG.global_ua.as_deref().unwrap_or_else(|| {
-                if CONFIG.core_type() == crate::config::CoreType::Singbox {
-                    "sing-box"
-                } else {
-                    "clash.meta"
-                }
-            }),
-        );
-        if let Some(auth) = auth_header {
-            req = req.with_header(headers::AUTHORIZATION, auth);
-        }
-        req.send_lazy()
-    }
-
-    pub fn fetch_subscription_userinfo(url: &str, with_proxy: bool) -> Result<Option<String>> {
-        let (clean_url, auth_header) = strip_userinfo(url);
-        let mut req = minreq::get(&clean_url)
-            .with_timeout(timeout!())
-            .with_header(
-                headers::USER_AGENT,
-                CONFIG.global_ua.as_deref().unwrap_or_else(|| {
-                    if CONFIG.core_type() == crate::config::CoreType::Singbox {
-                        "sing-box"
-                    } else {
-                        "clash.meta"
-                    }
-                }),
-            );
-        if with_proxy {
-            req = req.with_proxy(minreq::Proxy::new(&CONFIG.proxy_addr)?);
-        }
-        if let Some(auth) = auth_header {
-            req = req.with_header(headers::AUTHORIZATION, auth);
-        }
-        let resp = req.send()?;
-        let info: Option<String> = resp.headers.get("subscription-userinfo").cloned();
-        Ok(info)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn strip_token_from_github_url() {
-            let url = "https://ghp_token@raw.githubusercontent.com/user/repo/main/config.yaml";
-            let (clean, auth) = strip_userinfo(url);
-            assert_eq!(
-                clean,
-                "https://raw.githubusercontent.com/user/repo/main/config.yaml"
-            );
-            assert_eq!(auth.unwrap(), "Basic Z2hwX3Rva2VuOg==");
-        }
-
-        #[test]
-        fn strip_user_pass_from_url() {
-            let url = "https://user:pass@example.com/path";
-            let (clean, auth) = strip_userinfo(url);
-            assert_eq!(clean, "https://example.com/path");
-            assert_eq!(auth.unwrap(), "Basic dXNlcjpwYXNz");
-        }
-
-        #[test]
-        fn no_userinfo_no_change() {
-            let url = "https://example.com/path";
-            let (clean, auth) = strip_userinfo(url);
-            assert_eq!(clean, url);
-            assert!(auth.is_none());
-        }
-
-        #[test]
-        fn at_in_path_not_userinfo() {
-            let url = "https://example.com/path?q=@test";
-            let (clean, auth) = strip_userinfo(url);
-            assert_eq!(clean, url);
-            assert!(auth.is_none());
-        }
-    }
-}
-
 pub mod proxies;
 
 pub mod connection {
@@ -270,7 +155,7 @@ pub mod connection {
     }
 
     #[cfg_attr(test, derive(Debug, Clone))]
-    #[derive(Deserialize)]
+    #[derive(Deserialize, serde::Serialize)]
     pub struct Conn {
         pub id: String,
         pub metadata: ConnMetaData,
@@ -287,7 +172,7 @@ pub mod connection {
     }
 
     #[cfg_attr(test, derive(Debug, Clone))]
-    #[derive(Deserialize)]
+    #[derive(Deserialize, serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct ConnMetaData {
         #[cfg_attr(not(test), allow(dead_code))]
@@ -411,6 +296,15 @@ pub mod api_log {
 mod connection_tests {
     use super::connection::*;
 
+    #[test]
+    fn core_mismatch_flag_toggle() {
+        assert!(!super::is_core_mismatch());
+        super::set_core_mismatch(true);
+        assert!(super::is_core_mismatch());
+        super::set_core_mismatch(false);
+        assert!(!super::is_core_mismatch());
+    }
+
     fn load_singbox_connections() -> ConnInfo {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -421,58 +315,22 @@ mod connection_tests {
     }
 
     #[test]
-    fn singbox_conninfo_totals() {
+    fn singbox_connections_deserialization() {
         let info = load_singbox_connections();
         assert!(info.download_total > 0);
         assert!(info.upload_total > 0);
-    }
-
-    #[test]
-    fn singbox_connections_has_entries() {
-        let info = load_singbox_connections();
-        let conns = info.connections.expect("connections missing");
-        assert!(!conns.is_empty());
-    }
-
-    #[test]
-    fn singbox_conn_has_chains() {
-        let info = load_singbox_connections();
-        let conn = &info.connections.unwrap()[0];
-        assert!(!conn.chains.is_empty());
-    }
-
-    #[test]
-    fn singbox_conn_metadata_empty_process_path() {
-        let info = load_singbox_connections();
-        for conn in info.connections.unwrap() {
+        let conns = info.connections.unwrap();
+        assert!(!conns[0].chains.is_empty());
+        assert!(conns[0].metadata.destination_ip.is_some());
+        for conn in &conns {
             assert_eq!(conn.metadata.process_path, "");
-        }
-    }
-
-    #[test]
-    fn singbox_conn_rule_is_some() {
-        let info = load_singbox_connections();
-        for conn in info.connections.unwrap() {
             assert!(conn.rule.is_some());
         }
-    }
-
-    #[test]
-    fn singbox_conn_udp_connection() {
-        let info = load_singbox_connections();
-        let conns = info.connections.unwrap();
         let udp = conns
             .iter()
             .find(|c| c.metadata.network == "udp")
             .expect("UDP connection missing");
         assert_eq!(udp.metadata.destination_port, "53");
         assert_eq!(udp.metadata.host, "");
-    }
-
-    #[test]
-    fn singbox_conn_has_destination_ip() {
-        let info = load_singbox_connections();
-        let conns = info.connections.unwrap();
-        assert!(conns[0].metadata.destination_ip.is_some());
     }
 }

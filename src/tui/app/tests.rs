@@ -3,21 +3,180 @@ use super::*;
 use crate::tui::key::{self, Keymaps, Match, Matcher, Scope};
 
 #[test]
+fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
+    use crate::config::CoreType;
+    const CHILD: &str = "CLASHTUI_TEST_CORE_SWITCH_NOTICE";
+    // Config, keymaps and QUIT are process-global; isolate this app-level test.
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tui::app::tests::core_switch_failure_stays_open_and_success_exits_on_any_key",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("clashtui-switch-notice-{}", fastrand::u64(..)));
+    crate::config::init(Some(root.clone())).unwrap();
+    key::load().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let mut app = App::new();
+    app.core_switch_done(
+        CoreType::Mihomo,
+        CoreType::Singbox,
+        &Err(anyhow::anyhow!("disk full")),
+    );
+    assert!(app.switched_core.is_none());
+    assert!(!QUIT.load(Ordering::Relaxed));
+    app.popup.sync();
+    assert!(app.popup.check());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|f| app.popup.render(f)).unwrap();
+    let screen = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>| -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    };
+    assert!(screen(&terminal).contains("Failed to switch core to sing-box: disk full"));
+    app.handle_key_event(&"<Enter>".parse().unwrap());
+    assert!(!QUIT.load(Ordering::Relaxed));
+
+    app.core_switch_done(CoreType::Mihomo, CoreType::Singbox, &Ok(()));
+    assert_eq!(app.switched_core, Some(CoreType::Singbox));
+    assert!(!QUIT.load(Ordering::Relaxed));
+    terminal
+        .draw(|f| render_core_switched(CoreType::Singbox, f))
+        .unwrap();
+    assert!(screen(&terminal).contains("Switched to sing-box."));
+    assert!(screen(&terminal).contains("Press any key to exit clashtui."));
+    for key in ["x", "q", "<Esc>", "<Tab>", "<C-c>", "<Enter>"] {
+        QUIT.store(false, Ordering::Relaxed);
+        app.handle_key_event(&key.parse().unwrap());
+        assert!(QUIT.load(Ordering::Relaxed), "did not exit for {key}");
+    }
+    assert!(
+        app.commands
+            .submit(CoreType::Mihomo, crate::scripts::ActionRequest::Status)
+            .is_err()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn offline_profile_apply_shows_bottom_notice_without_popup() {
+    use crate::config::CoreType;
+    use crate::functions::service::CoreReloadOutcome;
+    const CHILD: &str = "CLASHTUI_TEST_PROFILE_SAVED_NOTICE";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tui::app::tests::offline_profile_apply_shows_bottom_notice_without_popup",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("clashtui-saved-notice-{}", fastrand::u64(..)));
+    crate::config::init(Some(root.clone())).unwrap();
+    key::load().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let mut app = App::new();
+
+    app.profile_applied(CoreType::Singbox, true, &Ok(CoreReloadOutcome::ReloadedApi));
+    assert!(app.notice.is_none());
+
+    app.profile_applied(CoreType::Singbox, true, &Ok(CoreReloadOutcome::Saved));
+    let expected = "Profile saved (sing-box service is not running)";
+    assert_eq!(app.notice.as_ref().map(|(m, _)| m.as_str()), Some(expected));
+    app.popup.sync();
+    assert!(!app.popup.check());
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+    terminal.draw(|f| app.render(f)).unwrap();
+    let bottom_row = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>| -> String {
+        (0..80)
+            .map(|x| terminal.backend().buffer()[(x, 9)].symbol())
+            .collect()
+    };
+    let row = bottom_row(&terminal);
+    assert!(
+        row.starts_with(&format!("└ {expected} ─")),
+        "bottom row: {row:?}"
+    );
+    assert!(row.ends_with('┘'), "bottom row: {row:?}");
+
+    // Switch to Logs tab: notice stays embedded bottom-left without erasing right-aligned state.
+    app.switch_tab(TabTarget::Logs as u8);
+    terminal.draw(|f| app.render(f)).unwrap();
+    let row = bottom_row(&terminal);
+    assert!(
+        row.starts_with(&format!("└ {expected} ─")),
+        "bottom row: {row:?}"
+    );
+    assert!(row.ends_with("─  PAUSED  info ┘"), "bottom row: {row:?}");
+
+    // Expired notice is cleared during sync and restores the bottom border.
+    app.notice = Some((
+        expected.into(),
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    ));
+    app.sync();
+    assert!(app.notice.is_none());
+    terminal.draw(|f| app.render(f)).unwrap();
+    let row = bottom_row(&terminal);
+    assert!(row.starts_with("└─"), "bottom row: {row:?}");
+    assert!(!row.contains(expected), "bottom row: {row:?}");
+    assert!(row.ends_with("─  PAUSED  info ┘"), "bottom row: {row:?}");
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn default_global_chords_execute_and_clear_pending_state() {
     let (map, docs) = compile_globals("[]").unwrap();
     let mut input = Matcher::new(&map);
     let prefix = "<C-g>".parse().unwrap();
     for (key, expected, description) in [
-        ("c", GlobalAction::OpenCoreDataDir, "Open core data dir"),
         (
-            "m",
-            GlobalAction::OpenCoreInstallDir,
-            "Open core install dir",
+            "c",
+            GlobalAction::OpenClashtuiCoreDir,
+            "Open ClashTui core dir",
         ),
+        ("m", GlobalAction::OpenCoreConfigDir, "Open core config dir"),
         (
             "f",
             GlobalAction::RestartCoreService,
-            "Start/restart core service",
+            "Restart core service",
         ),
         (
             "t",
@@ -151,7 +310,7 @@ fn global_overrides_add_replace_unbind_and_update_hints() {
     ));
     assert!(matches!(
         resolve_global(&map, &["<C-g>", "m"]),
-        Some(AppAction::Global(GlobalAction::OpenCoreInstallDir))
+        Some(AppAction::Global(GlobalAction::OpenCoreConfigDir))
     ));
     assert!(resolve_global(&map, &["<C-g>", "f"]).is_none());
     assert!(resolve_global(&map, &["q"]).is_none());
@@ -205,12 +364,12 @@ fn all_global_actions_have_plain_names_and_reject_parameters() {
         ("TabSettings", AppAction::Tab(TabTarget::Settings)),
         ("TabCoreSrvCtl", AppAction::Tab(TabTarget::CoreSrvCtl)),
         (
-            "OpenCoreDataDir",
-            AppAction::Global(GlobalAction::OpenCoreDataDir),
+            "OpenClashtuiCoreDir",
+            AppAction::Global(GlobalAction::OpenClashtuiCoreDir),
         ),
         (
-            "OpenCoreInstallDir",
-            AppAction::Global(GlobalAction::OpenCoreInstallDir),
+            "OpenCoreConfigDir",
+            AppAction::Global(GlobalAction::OpenCoreConfigDir),
         ),
         (
             "RestartCoreService",

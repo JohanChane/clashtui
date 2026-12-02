@@ -42,7 +42,7 @@ fn interval_to_duration(seconds: u64) -> String {
 }
 
 fn download_subscription(url: &str, with_proxy: bool) -> anyhow::Result<Vec<JsonValue>> {
-    let mut response = crate::functions::restful::download::profile(url, with_proxy)?;
+    let mut response = crate::functions::http::download_profile(url, with_proxy)?;
     let mut buf = Vec::new();
     std::io::Read::read_to_end(&mut response, &mut buf)?;
 

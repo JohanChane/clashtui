@@ -156,15 +156,6 @@ fn read_keymap(path: &std::path::Path) -> anyhow::Result<serde_yml::Mapping> {
     }
 }
 
-pub fn init() -> anyhow::Result<()> {
-    std::fs::write(
-        crate::config::keymap_path(),
-        "# Optional overrides; unlisted bindings keep their defaults.\n\
-         # Example: logs: [{on: x, action: Clear, desc: Clear logs}]\n{}\n",
-    )?;
-    Ok(())
-}
-
 pub mod consts {
     pub const MOVE_UP: &str = "Move Up";
     pub const MOVE_DOWN: &str = "Move Down";

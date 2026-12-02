@@ -5,20 +5,6 @@ use ratatui::{
 
 use super::dev::*;
 
-macro_rules! get_name {
-    ($self:expr, $state:expr) => {
-        if let Some(idx) = $state.selected() {
-            if idx < $self.items.len() {
-                $self.items[idx].clone()
-            } else {
-                return;
-            }
-        } else {
-            return;
-        }
-    };
-}
-
 pub(crate) mod profile;
 pub(crate) mod template;
 
@@ -38,14 +24,18 @@ impl crate::tui::tab::TuiTab for FileTab {
         }
     }
 
-    fn handle_action(&mut self, action: crate::tui::key::Action) {
+    fn handle_action(
+        &mut self,
+        action: crate::tui::key::Action,
+        commands: &mut crate::tui::commands::Commands,
+    ) {
         use crate::tui::key::Action::{Profile, Template};
         match action {
             Profile(profile::Action::Switch) | Template(template::Action::Switch) => {
                 self.0.toggle_focus()
             }
-            Profile(action) => self.0.left_action(action),
-            Template(action) => self.0.right_action(action),
+            Profile(action) => self.0.left_action(action, commands),
+            Template(action) => self.0.right_action(action, commands),
             _ => unreachable!("action routed to the wrong page"),
         }
     }
@@ -60,6 +50,89 @@ impl crate::tui::tab::TuiTab for FileTab {
 
     fn sync(&mut self, now: std::time::Instant) {
         self.0.sync(now);
+    }
+}
+
+/// Match ratatui's clamping when a filter shrinks a list under its cursor.
+pub(super) fn selected<I: IntoIterator>(items: I, index: Option<usize>) -> Option<I::Item> {
+    items.into_iter().take(index?.saturating_add(1)).last()
+}
+
+pub(super) fn visible_names<'a>(
+    items: &'a [String],
+    filter: &'a Filter,
+) -> impl Iterator<Item = &'a String> {
+    items.iter().filter(move |name| filter.matches(name))
+}
+
+pub(super) fn finder_items(items: &[String], filter: &Filter) -> Vec<String> {
+    visible_names(items, filter).cloned().collect()
+}
+
+pub(super) fn selected_name<'a>(
+    items: &'a [String],
+    filter: &Filter,
+    state: &ListState,
+) -> Option<&'a String> {
+    selected(
+        items.iter().filter(|name| filter.matches(name)),
+        state.selected(),
+    )
+}
+
+pub(super) fn apply_finder_target(
+    items: &[String],
+    filter: &Filter,
+    jump_target: &std::cell::Cell<Option<String>>,
+    state: &mut ListState,
+) {
+    let visible_len = visible_names(items, filter).count();
+    if let Some(name) = jump_target.take()
+        && let Some(index) = visible_names(items, filter).position(|item| item == &name)
+    {
+        state.select(Some(index));
+    }
+
+    // Clamp cursor to valid range
+    if let Some(idx) = state.selected() {
+        if visible_len == 0 {
+            state.select(None);
+        } else if idx >= visible_len {
+            state.select(Some(visible_len - 1));
+        }
+    } else if visible_len > 0 {
+        state.select(Some(0));
+    }
+}
+
+pub(super) async fn prompt_filter<P: 'static>(
+    set: fn(&mut P, Filter),
+) -> crate::tui::page::CallBack<P> {
+    let filter = tri!(Input::prompt_filter().await, or_cancel);
+    wrapper(move |page: &mut P| set(page, filter))
+}
+
+pub(super) async fn prompt_find<P: 'static>(
+    title: &'static str,
+    items: Vec<String>,
+    set_target: fn(&mut P, Option<String>),
+) -> crate::tui::page::CallBack<P> {
+    let selected = FzfFinder::new(items.clone())
+        .with_title(title)
+        .build_and_send()
+        .await
+        .unwrap_or_default();
+    wrapper(move |page: &mut P| {
+        set_target(page, selected.and_then(|pos| items.get(pos).cloned()));
+    })
+}
+
+pub(super) fn path_text(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        crate::scripts::variables::sanitize_windows_path(&text)
+    } else {
+        text.into_owned()
     }
 }
 
@@ -85,7 +158,7 @@ mod tests {
             let Match::Execute(action) = input.feed(&"l".parse().unwrap(), current, current) else {
                 panic!("the pane switch must resolve to an action");
             };
-            tab.handle_action(action);
+            tab.handle_action(action, &mut crate::tui::commands::Commands::default());
             assert_eq!(tab.input_scope(), scope);
             let result = input.feed(&"x".parse().unwrap(), scope, scope);
             if scope == Scope::Template {
