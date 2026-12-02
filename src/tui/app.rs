@@ -262,9 +262,19 @@ impl App {
         }
     }
 
+    fn is_srvctl_shown(&self) -> bool {
+        self.hub.shown_index() == actions::TabTarget::CoreSrvCtl as usize
+    }
+
+    fn should_poll_status(&self, core: crate::config::CoreType) -> bool {
+        self.is_srvctl_shown()
+            || (core == crate::config::CONFIG.core_type() && monitor::is_api_unreachable())
+    }
+
     fn invalidate_service_status(&mut self, core: crate::config::CoreType) {
         self.status_due[core.index()] = std::time::Instant::now();
         monitor::set_service_status(core, None);
+        monitor::clear_api_unreachable();
         event::emit(event::CoreEvent::ServiceCommandDone);
     }
 
@@ -372,10 +382,16 @@ impl App {
                             log::warn!("{core}: status_core: {}", commands::error_text(error));
                         }
                     }
-                    monitor::set_service_status(
-                        *core,
-                        Some(result.as_ref().map(|report| report.state).map_err(|_| ())),
-                    );
+                    if self.should_poll_status(*core) {
+                        let status =
+                            Some(result.as_ref().map(|report| report.state).map_err(|_| ()));
+                        if monitor::set_service_status(*core, status)
+                            && *core == crate::config::CONFIG.core_type()
+                            && monitor::is_api_unreachable()
+                        {
+                            self.hub.notify_service_status();
+                        }
+                    }
                 }
             }
             self.commands.acknowledge(event.task());
@@ -383,25 +399,32 @@ impl App {
         if self.switched_core.is_some() {
             return;
         }
+        let now = std::time::Instant::now();
+        if !self.is_srvctl_shown() {
+            self.next_status = crate::config::CONFIG.core_type().index();
+        }
+        for core in crate::config::CoreType::ALL {
+            if !self.should_poll_status(core) {
+                monitor::set_service_status(core, None);
+                self.status_due[core.index()] = now;
+            }
+        }
         if !self.commands.is_busy() {
             if let Some(profile) = self.pending_apply.take() {
                 if let Err(error) = self.commands.apply_profile(profile, false) {
                     Confirm::err(format!("Apply failed: {error:#}"));
                 }
-            } else {
-                let now = std::time::Instant::now();
-                if let Some(core) = (0..2)
-                    .map(|offset| crate::config::CoreType::ALL[(self.next_status + offset) % 2])
-                    .find(|core| self.status_due[core.index()] <= now)
+            } else if let Some(core) = (0..2)
+                .map(|offset| crate::config::CoreType::ALL[(self.next_status + offset) % 2])
+                .find(|core| self.should_poll_status(*core) && self.status_due[core.index()] <= now)
+            {
+                self.next_status = (core.index() + 1) % 2;
+                self.status_due[core.index()] = now + std::time::Duration::from_secs(5);
+                if let Err(error) = self
+                    .commands
+                    .submit(core, crate::scripts::ActionRequest::Status)
                 {
-                    self.next_status = (core.index() + 1) % 2;
-                    self.status_due[core.index()] = now + std::time::Duration::from_secs(5);
-                    if let Err(error) = self
-                        .commands
-                        .submit(core, crate::scripts::ActionRequest::Status)
-                    {
-                        log::warn!("{error:#}");
-                    }
+                    log::warn!("{error:#}");
                 }
             }
         }

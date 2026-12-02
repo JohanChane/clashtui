@@ -468,3 +468,367 @@ fn tabbar_uses_indices_with_rebound_and_unbound_shortcuts() {
     assert!(!screen.contains("1 Logs"));
     assert!(!screen.contains("z f File"));
 }
+
+fn drain_commands(app: &mut App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.commands.is_busy() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for commands to finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        app.sync();
+    }
+}
+
+#[test]
+fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
+    use crate::config::CoreType;
+    use crate::scripts::ServiceState;
+    const CHILD: &str = "CLASHTUI_TEST_STATUS_ON_DEMAND";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tui::app::tests::status_polling_is_on_demand_and_cleans_cache_on_tab_leave",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("clashtui-status-poll-{}", fastrand::u64(..)));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join(crate::scripts::config::FILE_NAME),
+        r#"{"root":".","actions":[]}"#,
+    )
+    .unwrap();
+    crate::config::init(Some(root.clone())).unwrap();
+    key::load().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let mut app = App::new();
+
+    let current = crate::config::CONFIG.core_type();
+    let other = CoreType::ALL[1 - current.index()];
+
+    // 1. Non-CoreSrvCtl tab while API is reachable (or before first failure): zero Status tasks.
+    assert!(!monitor::is_api_unreachable());
+    app.sync();
+    app.sync();
+    assert!(!app.commands.is_busy());
+    assert_eq!(monitor::service_status(current), None);
+    assert_eq!(monitor::service_status(other), None);
+
+    // 2. Non-CoreSrvCtl tab while API is unreachable: polls current core only, never other core.
+    monitor::set_api_unreachable(true);
+    let before = std::time::Instant::now();
+    app.sync();
+    assert!(app.commands.is_busy());
+    assert!(app.status_due[current.index()] > before);
+    assert!(app.status_due[other.index()] <= std::time::Instant::now());
+    drain_commands(&mut app);
+    assert_eq!(
+        monitor::service_status(current),
+        Some(Ok(ServiceState::Unsupported))
+    );
+    assert_eq!(monitor::service_status(other), None);
+    assert!(!app.commands.is_busy());
+
+    // 3. invalidate_service_status clears SERVICE_STATUS and API_UNREACHABLE so sync waits for probe.
+    app.invalidate_service_status(current);
+    assert!(!monitor::is_api_unreachable());
+    assert_eq!(monitor::service_status(current), None);
+    app.sync();
+    assert!(!app.commands.is_busy());
+
+    // 4. Entering CoreSrvCtl polls current core first, then other core immediately after.
+    app.switch_tab(TabTarget::CoreSrvCtl as u8);
+    let before = std::time::Instant::now();
+    app.sync();
+    assert!(app.commands.is_busy());
+    assert_eq!(app.next_status, other.index());
+    assert!(app.status_due[current.index()] > before);
+    assert!(app.status_due[other.index()] <= std::time::Instant::now());
+
+    // Wait for current core to finish; the same sync immediately dispatches other core.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while monitor::service_status(current).is_none() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        app.sync();
+    }
+    assert_eq!(
+        monitor::service_status(current),
+        Some(Ok(ServiceState::Unsupported))
+    );
+    assert!(
+        app.commands.is_busy() || monitor::service_status(other).is_some(),
+        "CoreSrvCtl should immediately poll the other core"
+    );
+    drain_commands(&mut app);
+    assert_eq!(
+        monitor::service_status(other),
+        Some(Ok(ServiceState::Unsupported))
+    );
+
+    // 5. Leaving CoreSrvCtl while a Status query is in flight clears both caches, resets next_status,
+    // and discards the in-flight Status result when it finishes.
+    monitor::set_service_status(current, Some(Ok(ServiceState::Active)));
+    monitor::set_service_status(other, Some(Ok(ServiceState::Inactive)));
+    app.next_status = current.index();
+    app.status_due[current.index()] = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    app.sync();
+    assert!(app.commands.is_busy());
+    assert_eq!(app.next_status, other.index());
+
+    app.switch_tab(TabTarget::Status as u8);
+    // Let the in-flight Status worker finish before sync polls it, ensuring CommandEvent::Status is filtered.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    app.sync();
+    drain_commands(&mut app);
+    assert_eq!(monitor::service_status(current), None);
+    assert_eq!(monitor::service_status(other), None);
+    assert_eq!(app.next_status, current.index());
+    assert!(app.status_due[current.index()] <= std::time::Instant::now());
+    assert!(app.status_due[other.index()] <= std::time::Instant::now());
+
+    // 6. Recovering API on non-CoreSrvCtl tab clears stale SERVICE_STATUS cache.
+    monitor::set_api_unreachable(true);
+    monitor::set_service_status(current, Some(Ok(ServiceState::Inactive)));
+    monitor::set_api_unreachable(false);
+    app.sync();
+    assert_eq!(monitor::service_status(current), None);
+    assert!(!app.commands.is_busy());
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() {
+    use crate::config::CoreType;
+    use crate::scripts::ServiceState;
+    use crate::tui::event::{CoreEvent, CoreStatus, Event};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU8;
+    use std::time::{Duration, Instant};
+
+    const CHILD: &str = "CLASHTUI_TEST_MONITOR_WAKE_AND_STALE";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tui::app::tests::monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    const MODE_OFFLINE: u8 = 0;
+    const MODE_MIHOMO: u8 = 1;
+    const MODE_SINGBOX: u8 = 2;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mode = Arc::new(AtomicU8::new(MODE_MIHOMO));
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_mode = Arc::clone(&mode);
+    let server_stop = Arc::clone(&stop);
+    let server = std::thread::spawn(move || {
+        while !server_stop.load(Ordering::Acquire) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            if server_stop.load(Ordering::Acquire) {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let response: &[u8] = match server_mode.load(Ordering::Acquire) {
+                MODE_MIHOMO => {
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"version\":\"v1.18.0\"}"
+                }
+                MODE_SINGBOX => {
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"version\":\"sing-box 1.13.11\"}"
+                }
+                _ => {
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                }
+            };
+            let _ = stream.write_all(response);
+            let _ = stream.flush();
+        }
+    });
+
+    let root = std::env::temp_dir().join(format!("clashtui-monitor-wake-{}", fastrand::u64(..)));
+    std::fs::create_dir_all(root.join("mihomo")).unwrap();
+    std::fs::write(root.join("config.yaml"), "{}\n").unwrap();
+    std::fs::write(
+        root.join("mihomo").join("core_override_config.yaml"),
+        format!("external-controller: {addr}\n"),
+    )
+    .unwrap();
+    let state_file = root.join("state.txt");
+    std::fs::write(&state_file, "inactive\n").unwrap();
+    #[cfg(unix)]
+    let status_cmd = serde_json::json!({
+        "program": "/bin/sh",
+        "args": ["-c", "cat state.txt"],
+        "interactive": false
+    });
+    #[cfg(windows)]
+    let status_cmd = serde_json::json!({
+        "program": "cmd.exe",
+        "args": ["/c", "type", "state.txt"],
+        "interactive": false
+    });
+    std::fs::write(
+        root.join(crate::scripts::config::FILE_NAME),
+        serde_json::json!({
+            "root": ".",
+            "actions": [{ "id": "status_core", "cmd": status_cmd }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    crate::config::init(Some(root.clone())).unwrap();
+    key::load().unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let mut inbox = event::Inbox::open();
+        let mut app = App::new();
+
+        async fn recv_status(inbox: &mut event::Inbox, timeout: Duration) -> CoreStatus {
+            tokio::time::timeout(timeout, async {
+                loop {
+                    if let Some(Event::Core(CoreEvent::StatusChanged(status))) = inbox.recv().await
+                    {
+                        return status;
+                    }
+                }
+            })
+            .await
+            .expect("timed out waiting for StatusChanged")
+        }
+
+        async fn poll_status_via_sync(app: &mut App, core: CoreType, expected: ServiceState) {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                app.sync();
+                if monitor::service_status(core) == Some(Ok(expected)) && !app.commands.is_busy() {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {core} status {expected:?}, got {:?}",
+                    monitor::service_status(core)
+                );
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+
+        // Ready on startup -> API reachable, zero Status tasks submitted.
+        assert!(matches!(
+            recv_status(&mut inbox, Duration::from_secs(2)).await,
+            CoreStatus::Ready { .. }
+        ));
+        assert!(!monitor::is_api_unreachable());
+        app.sync();
+        assert!(!app.commands.is_busy());
+        assert_eq!(monitor::service_status(CoreType::Mihomo), None);
+
+        // Mismatch -> still API reachable, zero Status tasks submitted.
+        mode.store(MODE_SINGBOX, Ordering::Release);
+        app.on_event(Event::Core(CoreEvent::ConfigChanged));
+        assert!(matches!(
+            recv_status(&mut inbox, Duration::from_secs(2)).await,
+            CoreStatus::Mismatch {
+                running: CoreType::Singbox
+            }
+        ));
+        assert!(!monitor::is_api_unreachable());
+        app.sync();
+        assert!(!app.commands.is_busy());
+
+        // API goes offline -> Unreachable & API_UNREACHABLE = true.
+        mode.store(MODE_OFFLINE, Ordering::Release);
+        app.on_event(Event::Core(CoreEvent::ConfigChanged));
+        assert!(matches!(
+            recv_status(&mut inbox, Duration::from_secs(2)).await,
+            CoreStatus::Unreachable { .. }
+        ));
+        assert!(monitor::is_api_unreachable());
+
+        // App::sync submits status_core for current core only; Inactive wakes CoreMonitor immediately
+        // to switch to Stopped without waiting for the 2s PERIOD.
+        let started = Instant::now();
+        poll_status_via_sync(&mut app, CoreType::Mihomo, ServiceState::Inactive).await;
+        assert_eq!(monitor::service_status(CoreType::Singbox), None);
+        assert_eq!(
+            recv_status(&mut inbox, Duration::from_secs(1)).await,
+            CoreStatus::Stopped
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "expected immediate Wake::Status wakeup, took {:?}",
+            started.elapsed()
+        );
+
+        // External startup makes API Ready -> App::sync clears stale Inactive cache.
+        mode.store(MODE_MIHOMO, Ordering::Release);
+        app.on_event(Event::Core(CoreEvent::ConfigChanged));
+        assert!(matches!(
+            recv_status(&mut inbox, Duration::from_secs(2)).await,
+            CoreStatus::Ready { .. }
+        ));
+        assert!(!monitor::is_api_unreachable());
+        app.sync();
+        assert_eq!(monitor::service_status(CoreType::Mihomo), None);
+
+        // Subsequent API failure while process is alive must report Unreachable, NOT stale Stopped.
+        std::fs::write(&state_file, "active\n").unwrap();
+        mode.store(MODE_OFFLINE, Ordering::Release);
+        app.on_event(Event::Core(CoreEvent::ConfigChanged));
+        assert!(matches!(
+            recv_status(&mut inbox, Duration::from_secs(2)).await,
+            CoreStatus::Unreachable { .. }
+        ));
+        poll_status_via_sync(&mut app, CoreType::Mihomo, ServiceState::Active).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(matches!(monitor::status(), CoreStatus::Unreachable { .. }));
+    });
+
+    stop.store(true, Ordering::Release);
+    let _ = std::net::TcpStream::connect(addr);
+    server.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

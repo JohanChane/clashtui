@@ -56,6 +56,10 @@ impl Hub {
         self.tabs[self.shown].deliver(event);
     }
 
+    pub fn notify_service_status(&self) {
+        self.monitor.on_service_status();
+    }
+
     /// Each frame, all tabs apply callbacks and visible pages check Tick.
     pub fn sync(&mut self) {
         let now = Instant::now();

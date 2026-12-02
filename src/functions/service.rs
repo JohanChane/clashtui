@@ -128,6 +128,17 @@ pub fn reload_core_if_running(
     if cancel.load(Ordering::Acquire) {
         return Err(CommandError::cancelled().into());
     }
+    if core == CoreType::Mihomo {
+        let running = api_running(core);
+        if cancel.load(Ordering::Acquire) {
+            return Err(CommandError::cancelled().into());
+        }
+        if running {
+            reload_api()
+                .with_context(|| format!("Config saved, but cannot reload running {core}"))?;
+            return Ok(CoreReloadOutcome::ReloadedApi);
+        }
+    }
     let active = match &scripts_config {
         Ok(config) => {
             let ActionResult::Status(report) = execute(config, ActionRequest::Status)
@@ -143,17 +154,14 @@ pub fn reload_core_if_running(
             match report.state {
                 ServiceState::Active => true,
                 ServiceState::Inactive | ServiceState::Missing => false,
-                ServiceState::Unsupported => api_running(core),
+                ServiceState::Unsupported => core != CoreType::Mihomo && api_running(core),
             }
         }
         Err(script_error) => {
-            if !api_running(core) {
+            if core == CoreType::Mihomo || !api_running(core) {
                 return Ok(CoreReloadOutcome::Saved);
             }
-            if core == CoreType::Singbox {
-                bail!("Config saved, but cannot reload running {core}: {script_error:#}");
-            }
-            true
+            bail!("Config saved, but cannot reload running {core}: {script_error:#}");
         }
     };
 
@@ -401,11 +409,11 @@ mod tests {
             CoreType::Mihomo,
             Ok(&config),
             &cancel,
-            |_, request| match request {
-                ActionRequest::Status => Ok(status_report(ServiceState::Active)),
-                _ => panic!("mihomo must not run reload_core script"),
+            |_, _| panic!("mihomo online fast path must not run status_core"),
+            |core| {
+                assert_eq!(core, CoreType::Mihomo);
+                true
             },
-            |_| panic!("api probe should not run when status_core is Active"),
             || {
                 api_reloaded = true;
                 Ok(())
@@ -414,6 +422,30 @@ mod tests {
         .unwrap();
         assert!(matches!(outcome, CoreReloadOutcome::ReloadedApi));
         assert!(api_reloaded);
+
+        // When Mihomo API probe fails (offline or mismatched core) but service is active,
+        // fall back to status_core and still report reload_api failure.
+        let mut status_checked = false;
+        let error = reload_core_if_running(
+            CoreType::Mihomo,
+            Ok(&config),
+            &cancel,
+            |_, request| match request {
+                ActionRequest::Status => {
+                    status_checked = true;
+                    Ok(status_report(ServiceState::Active))
+                }
+                _ => panic!("mihomo must not run reload_core script"),
+            },
+            |_| false,
+            || bail!("connection refused"),
+        )
+        .unwrap_err();
+        assert!(status_checked);
+        assert_eq!(
+            format!("{error:#}"),
+            "Config saved, but cannot reload running mihomo: connection refused"
+        );
     }
 
     #[test]
@@ -426,6 +458,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         for core in CoreType::ALL {
             for state in [ServiceState::Inactive, ServiceState::Missing] {
+                let mut api_probes = 0;
                 let outcome = reload_core_if_running(
                     core,
                     Ok(&config),
@@ -434,11 +467,20 @@ mod tests {
                         ActionRequest::Status => Ok(status_report(state)),
                         _ => panic!("must not reload when service is {state:?}"),
                     },
-                    |_| panic!("must not probe API when status_core reported {state:?}"),
+                    |probed| {
+                        assert_eq!(
+                            probed,
+                            CoreType::Mihomo,
+                            "must not probe API for sing-box when status_core reported {state:?}"
+                        );
+                        api_probes += 1;
+                        false
+                    },
                     || panic!("must not reload API when service is {state:?}"),
                 )
                 .unwrap();
                 assert!(matches!(outcome, CoreReloadOutcome::Saved));
+                assert_eq!(api_probes, usize::from(core == CoreType::Mihomo));
             }
         }
     }
@@ -451,6 +493,25 @@ mod tests {
             ]}"#,
         );
         let cancel = AtomicBool::new(false);
+
+        let mut mihomo_probes = 0;
+        let outcome = reload_core_if_running(
+            CoreType::Mihomo,
+            Ok(&config),
+            &cancel,
+            |_, request| match request {
+                ActionRequest::Status => Ok(status_report(ServiceState::Unsupported)),
+                _ => panic!("must not reload when API is not running"),
+            },
+            |_| {
+                mihomo_probes += 1;
+                false
+            },
+            || panic!(),
+        )
+        .unwrap();
+        assert!(matches!(outcome, CoreReloadOutcome::Saved));
+        assert_eq!(mihomo_probes, 1);
 
         let outcome = reload_core_if_running(
             CoreType::Singbox,
@@ -497,16 +558,21 @@ mod tests {
         );
 
         for core in CoreType::ALL {
+            let mut probes = 0;
             let outcome = reload_core_if_running(
                 core,
                 Err(anyhow::anyhow!("missing scripts.json")),
                 &cancel,
                 |_, _| panic!(),
-                |_| false,
+                |_| {
+                    probes += 1;
+                    false
+                },
                 || panic!(),
             )
             .unwrap();
             assert!(matches!(outcome, CoreReloadOutcome::Saved));
+            assert_eq!(probes, 1);
         }
 
         // Running Mihomo can still reload over HTTP API without scripts.json; running sing-box cannot.
@@ -554,6 +620,25 @@ mod tests {
             },
             |_| false,
             || panic!(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            error.downcast_ref::<CommandError>().unwrap().kind,
+            CommandErrorKind::Cancelled
+        );
+
+        let cancel = AtomicBool::new(false);
+        let error = reload_core_if_running(
+            CoreType::Mihomo,
+            Ok(&config),
+            &cancel,
+            |_, _| panic!("cancelled reload must not execute status_core"),
+            |_| {
+                cancel.store(true, Ordering::Release);
+                true
+            },
+            || panic!("cancelled reload must not reload API"),
         )
         .err()
         .unwrap();

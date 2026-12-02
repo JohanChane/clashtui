@@ -837,20 +837,33 @@ esac
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let api_log = reload_log.clone();
+        let api_status = status_file.clone();
         std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
+            for mut stream in listener.incoming().flatten() {
                 let mut buf = [0u8; 1024];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
-                if req.starts_with("PUT /configs") {
+                let active = std::fs::read_to_string(&api_status)
+                    .map(|s| s.trim() == "active")
+                    .unwrap_or(false);
+                if req.starts_with("GET /version") {
+                    let response: &[u8] = if active {
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"version\":\"v1.18.0\"}"
+                    } else {
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    };
+                    let _ = stream.write_all(response);
+                } else if req.starts_with("PUT /configs") {
                     let mut f = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(&api_log)
                         .unwrap();
                     writeln!(f, "mihomo-reloaded").unwrap();
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                 }
-                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
             }
         });
 

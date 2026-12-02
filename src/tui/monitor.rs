@@ -1,22 +1,46 @@
 //! Continuously probe service and API status, combine them into CoreStatus, and broadcast changes.
 
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::config::CONFIG;
-use crate::config::CoreType;
+use crate::config::{CONFIG, CoreType};
+use crate::functions::restful::core_detect;
 use crate::scripts::ServiceState;
+use crate::tui::event::{CoreEvent, CoreStatus, Event, emit};
+
 static SERVICE_STATUS: RwLock<[Option<Result<ServiceState, ()>>; 2]> = RwLock::new([None; 2]);
-pub(super) fn set_service_status(core: CoreType, status: Option<Result<ServiceState, ()>>) {
-    SERVICE_STATUS.write().unwrap()[core.index()] = status;
+static API_UNREACHABLE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn is_api_unreachable() -> bool {
+    API_UNREACHABLE.load(Ordering::Acquire)
 }
+
+pub(super) fn clear_api_unreachable() {
+    API_UNREACHABLE.store(false, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(super) fn set_api_unreachable(unreachable: bool) {
+    API_UNREACHABLE.store(unreachable, Ordering::Release);
+}
+
+/// Update cached service status; write and return true only when the value changed.
+pub(super) fn set_service_status(core: CoreType, status: Option<Result<ServiceState, ()>>) -> bool {
+    if SERVICE_STATUS.read().unwrap()[core.index()] == status {
+        return false;
+    }
+    let slot = &mut SERVICE_STATUS.write().unwrap()[core.index()];
+    let changed = *slot != status;
+    *slot = status;
+    changed
+}
+
 pub(in crate::tui) fn service_status(core: CoreType) -> Option<Result<ServiceState, ()>> {
     SERVICE_STATUS.read().unwrap()[core.index()]
 }
-use crate::functions::restful::core_detect;
-use crate::tui::event::{CoreEvent, CoreStatus, Event, emit};
 
 const PERIOD: Duration = Duration::from_secs(2);
 /// Confirmation window after a service command: probe rapidly without treating Unreachable as final.
@@ -37,6 +61,8 @@ enum Wake {
     Service,
     /// Runtime configuration changed: probe immediately.
     Config,
+    /// Service status changed while API was unreachable: re-evaluate immediately.
+    Status,
 }
 
 /// Foreground handle for CoreMonitor, owned by Hub. The run task probes in the background.
@@ -60,6 +86,10 @@ impl CoreMonitor {
         };
         let _ = self.wake.send(reason);
     }
+
+    pub fn on_service_status(&self) {
+        let _ = self.wake.send(Wake::Status);
+    }
 }
 
 async fn run(mut woken: UnboundedReceiver<Wake>) {
@@ -74,13 +104,16 @@ async fn run(mut woken: UnboundedReceiver<Wake>) {
         let period = if settling { SETTLE_PERIOD } else { PERIOD };
         tokio::select! {
             _ = tokio::time::sleep(period) => {}
-            Some(reason) = woken.recv() => {
-                if let Wake::Service = reason {
+            reason = woken.recv() => match reason {
+                Some(Wake::Service) => {
                     // A service command invalidates the previous result; pages immediately stop using stale data.
                     // The next transition from Unknown refreshes pages even after a quick restart.
+                    clear_api_unreachable();
                     publish(CoreStatus::Unknown);
                     settle_until = Some(Instant::now() + SETTLE);
                 }
+                Some(Wake::Config | Wake::Status) => {}
+                None => break,
             }
         }
     }
@@ -103,14 +136,44 @@ fn publish(status: CoreStatus) {
 /// Probe the API first; use the command scheduler's service snapshot on failure.
 fn probe() -> CoreStatus {
     match core_detect::probe() {
-        Ok((running, _)) if running != CONFIG.core_type() => CoreStatus::Mismatch { running },
-        Ok((_, version)) => CoreStatus::Ready { version },
-        Err(error) => match SERVICE_STATUS.read().unwrap()[CONFIG.core_type().index()] {
-            Some(Ok(ServiceState::Inactive | ServiceState::Missing)) => CoreStatus::Stopped,
-            // The service is running, or its state is unknown (e.g. system-level launchd on macOS).
-            _ => CoreStatus::Unreachable {
-                reason: error.to_string(),
-            },
-        },
+        Ok((running, _)) if running != CONFIG.core_type() => {
+            API_UNREACHABLE.store(false, Ordering::Release);
+            CoreStatus::Mismatch { running }
+        }
+        Ok((_, version)) => {
+            API_UNREACHABLE.store(false, Ordering::Release);
+            CoreStatus::Ready { version }
+        }
+        Err(error) => {
+            API_UNREACHABLE.store(true, Ordering::Release);
+            match SERVICE_STATUS.read().unwrap()[CONFIG.core_type().index()] {
+                Some(Ok(ServiceState::Inactive | ServiceState::Missing)) => CoreStatus::Stopped,
+                // The service is running, or its state is unknown (e.g. system-level launchd on macOS).
+                _ => CoreStatus::Unreachable {
+                    reason: error.to_string(),
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_service_status_reports_only_changes() {
+        let core = CoreType::Mihomo;
+        set_service_status(core, None);
+        assert!(!set_service_status(core, None));
+        assert!(set_service_status(core, Some(Ok(ServiceState::Inactive))));
+        assert_eq!(service_status(core), Some(Ok(ServiceState::Inactive)));
+        assert!(!set_service_status(core, Some(Ok(ServiceState::Inactive))));
+        assert!(set_service_status(core, Some(Ok(ServiceState::Active))));
+        assert_eq!(service_status(core), Some(Ok(ServiceState::Active)));
+        assert!(set_service_status(core, Some(Err(()))));
+        assert!(!set_service_status(core, Some(Err(()))));
+        assert!(set_service_status(core, None));
+        assert!(!set_service_status(core, None));
     }
 }
