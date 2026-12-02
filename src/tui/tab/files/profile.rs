@@ -181,45 +181,14 @@ pub(in crate::tui) enum Operation {
 pub(super) struct Profile {
     items: Vec<String>,
     atime: Vec<String>,
-    filter: Option<String>,
+    filter: Filter,
     updating: HashSet<String>,
     jump_target: Cell<Option<String>>,
 }
 
 impl Profile {
-    fn visible_names(&self) -> impl Iterator<Item = &String> {
-        let filter = self.filter.as_deref();
-        self.items
-            .iter()
-            .filter(move |name| filter.is_none_or(|pat| name.contains(pat)))
-    }
-
-    fn finder_items(&self) -> Vec<String> {
-        self.visible_names().cloned().collect()
-    }
-
     fn selected_name(&self, state: &ListState) -> Option<&String> {
-        super::selected(self.visible_names(), state.selected())
-    }
-
-    fn apply_finder_target(&self, state: &mut ListState) {
-        let visible_len = self.visible_names().count();
-        if let Some(name) = self.jump_target.take()
-            && let Some(index) = self.visible_names().position(|item| item == &name)
-        {
-            state.select(Some(index));
-        }
-
-        // Clamp cursor to valid range
-        if let Some(idx) = state.selected() {
-            if visible_len == 0 {
-                state.select(None);
-            } else if idx >= visible_len {
-                state.select(Some(visible_len - 1));
-            }
-        } else if visible_len > 0 {
-            state.select(Some(0));
-        }
+        super::selected_name(&self.items, &self.filter, state)
     }
 }
 
@@ -288,8 +257,16 @@ impl Page for Profile {
             Action::GoTop => state.select_first(),
             Action::GoBottom => state.select_last(),
             Action::Operation(action) => match action {
-                Operation::Search | Operation::Import => action.act(String::new()).spawn_at(cx),
-                Operation::FzfFind => actions::fzf_find(self.finder_items()).spawn_at(cx),
+                Operation::Search => {
+                    super::prompt_filter(|p: &mut Self, f| p.filter = f).spawn_at(cx)
+                }
+                Operation::Import => action.act(String::new()).spawn_at(cx),
+                Operation::FzfFind => super::prompt_find(
+                    "Find Profile",
+                    super::finder_items(&self.items, &self.filter),
+                    |p: &mut Self, target| p.jump_target.set(target),
+                )
+                .spawn_at(cx),
                 Operation::UpdateAll => {
                     for name in &self.items {
                         self.updating.insert(name.clone());
@@ -316,14 +293,14 @@ impl Page for Profile {
     }
 
     fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, is_focused: bool) {
-        self.apply_finder_target(state);
+        super::apply_finder_target(&self.items, &self.filter, &self.jump_target, state);
 
         let theme = Theme::get();
         let section = theme.section("file");
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 
-        let block = Footer::new().filter(self.filter.as_deref()).apply(
+        let block = Footer::new().filter(self.filter.as_str()).apply(
             Block::bordered()
                 .border_style(if is_focused {
                     section.border
@@ -347,7 +324,7 @@ impl Page for Profile {
             .items
             .iter()
             .zip(self.atime.iter())
-            .filter(|(value, _)| self.filter.as_deref().is_none_or(|pat| value.contains(pat)))
+            .filter(|(value, _)| self.filter.matches(value))
             .map(|(value, extra)| {
                 let mut spans = Vec::with_capacity(5);
 
@@ -382,7 +359,7 @@ mod actions {
     impl Operation {
         pub(super) async fn act(self, name: String) -> CB {
             match self {
-                Self::Search => search().await,
+                Self::Search => unreachable!("Search handled directly"),
                 Self::Import => import().await,
                 Self::Edit => unreachable!("Edit is submitted through Commands"),
                 Self::Delete => delete(name).await,
@@ -400,35 +377,8 @@ mod actions {
         }
     }
 
-    type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
+    type CB = crate::tui::page::CallBack<Profile>;
     type C = Profile;
-
-    async fn search() -> CB {
-        let filter = tri!(
-            Input::new()
-                .with_title("Filter".to_owned())
-                .build_and_send()
-                .await,
-            or_cancel
-        );
-
-        wrapper(|content: &mut C| {
-            content.filter = (!filter.is_empty()).then_some(filter);
-        })
-    }
-
-    pub(super) async fn fzf_find(items: Vec<String>) -> CB {
-        let selected = FzfFinder::new(items.clone())
-            .with_title("Find Profile")
-            .build_and_send()
-            .await
-            .unwrap_or_default();
-
-        wrapper(move |content: &mut C| {
-            let target = selected.and_then(|pos| items.get(pos).cloned());
-            content.jump_target.set(target);
-        })
-    }
 
     async fn import() -> CB {
         let name = tri!(
@@ -799,7 +749,7 @@ mod tests {
         let mut profile = Profile {
             items: ["first", "selected", "last"].map(String::from).to_vec(),
             atime: vec![String::new(); 3],
-            filter: Some("selected".into()),
+            filter: Filter::new("selected"),
             ..Default::default()
         };
         let state = ListState::default().with_selected(Some(99));
@@ -807,9 +757,9 @@ mod tests {
             profile.selected_name(&state).map(String::as_str),
             Some("selected")
         );
-        profile.filter = Some("no matches".into());
+        profile.filter = Filter::new("no matches");
         assert!(profile.selected_name(&state).is_none());
-        profile.filter = None;
+        profile.filter = Filter::default();
         assert!(profile.selected_name(&ListState::default()).is_none());
         assert_eq!(
             profile.selected_name(&state).map(String::as_str),
@@ -820,19 +770,27 @@ mod tests {
     #[test]
     fn filtered_finder_scopes_profiles_preserves_filter_and_selects_visible_index() {
         let profile = Profile {
-            items: ["alpha", "hk-01", "beta", "hk-02"]
+            items: ["alpha", "HK-01", "beta", "hk-02"]
                 .map(String::from)
                 .to_vec(),
             atime: vec![String::new(); 4],
-            filter: Some("hk".into()),
+            filter: Filter::new("hk"),
             ..Default::default()
         };
-        assert_eq!(profile.finder_items(), vec!["hk-01", "hk-02"]);
+        assert_eq!(
+            super::super::finder_items(&profile.items, &profile.filter),
+            vec!["HK-01", "hk-02"]
+        );
 
         let mut state = ListState::default().with_selected(Some(0));
         profile.jump_target.set(Some("hk-02".into()));
-        profile.apply_finder_target(&mut state);
-        assert_eq!(profile.filter.as_deref(), Some("hk"));
+        super::super::apply_finder_target(
+            &profile.items,
+            &profile.filter,
+            &profile.jump_target,
+            &mut state,
+        );
+        assert_eq!(profile.filter.as_str(), Some("hk"));
         assert_eq!(state.selected(), Some(1));
         assert_eq!(
             profile.selected_name(&state).map(String::as_str),

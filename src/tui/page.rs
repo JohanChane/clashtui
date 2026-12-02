@@ -11,7 +11,7 @@ pub(in crate::tui) use split::{Side, Split};
 
 use crate::tui::event::Event;
 
-type CallBack<P> = Box<dyn FnOnce(&mut P) + Send>;
+pub(in crate::tui) type CallBack<P> = Box<dyn FnOnce(&mut P) + Send>;
 pub(in crate::tui) type FutureSet<P> = tokio::task::JoinSet<CallBack<P>>;
 
 /// A page with its own Action, key scope, and event handling.

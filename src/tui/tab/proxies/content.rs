@@ -12,16 +12,14 @@ pub(super) struct Proxies {
     pub error: Option<String>,
     pub testing_since: Option<Instant>,
     pub jump_target: Cell<Option<SelectionKey>>,
-    pub filter: Option<String>,
+    pub filter: Filter,
 }
 
 type SelectionKey = (String, Option<String>, NodeType);
 
 impl Proxies {
     pub(super) fn matches_filter(&self, node: &NodeItem) -> bool {
-        self.filter
-            .as_deref()
-            .is_none_or(|pat| node.name.to_lowercase().contains(&pat.to_lowercase()))
+        self.filter.matches(&node.name)
     }
 
     pub(super) fn filtered_indices(&self) -> Vec<usize> {
@@ -326,15 +324,9 @@ impl Page for Proxies {
             super::Action::TestAllDelay => self.test_all_delay(cx),
             super::Action::Search => {
                 async move {
-                    let filter = tri!(
-                        Input::new()
-                            .with_title("Filter".to_owned())
-                            .build_and_send()
-                            .await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter().await, or_cancel);
                     wrapper(move |content: &mut Self| {
-                        content.filter = (!filter.is_empty()).then_some(filter);
+                        content.filter = filter;
                     })
                 }
                 .spawn_at(cx);
@@ -572,7 +564,7 @@ mod tests {
     fn filtered_finder_and_navigation_preserve_filter_and_tree_selection_across_renders() {
         let (mut content, _) = load_fixture();
         content.tree.expand_all(&content.proxies);
-        content.filter = Some("hajimi".into());
+        content.filter = Filter::new("hajimi");
 
         let expected = content.filtered_indices();
         assert!(
@@ -597,7 +589,7 @@ mod tests {
                 .draw(|frame| host.render(frame, frame.area(), true))
                 .unwrap();
         }
-        assert_eq!(host.page().filter.as_deref(), Some("hajimi"));
+        assert_eq!(host.page().filter.as_str(), Some("hajimi"));
 
         let mut cmds = crate::tui::commands::Commands::default();
         host.handle_action(super::super::Action::MoveUp, &mut cmds);
@@ -609,7 +601,7 @@ mod tests {
         let mut direct_state = ListState::default().with_selected(Some(second_idx));
         let (mut direct_content, _) = load_fixture();
         direct_content.tree.expand_all(&direct_content.proxies);
-        direct_content.filter = Some("hajimi".into());
+        direct_content.filter = Filter::new("hajimi");
         for _ in 0..2 {
             terminal
                 .draw(|frame| direct_content.render(frame, frame.area(), &mut direct_state, true))

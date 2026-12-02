@@ -11,7 +11,7 @@ mod dev {
 
     pub(in crate::tui) use crate::tui::event::{CoreEvent, CoreStatus, Event, FileEvent, emit};
     pub(in crate::tui) use crate::tui::page::{Cx, FutureSetExt, Page, do_nothing, wrapper};
-    pub(in crate::tui) use crate::tui::utils::human_bytes;
+    pub(in crate::tui) use crate::tui::utils::{Filter, human_bytes};
     pub(in crate::tui) use crate::tui::{monitor, ops};
 }
 

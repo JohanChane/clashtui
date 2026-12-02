@@ -143,7 +143,7 @@ impl Default for Logs {
             scroll: Cell::new(0),
             jump_target: Cell::new(None),
             error: None,
-            filter: None,
+            filter: Filter::default(),
             paused: Arc::new(AtomicBool::new(true)),
             ws_pending: None,
             subscription_level: Arc::new(Mutex::new("info".to_owned())),
@@ -156,7 +156,7 @@ struct Logs {
     scroll: Cell<usize>,
     jump_target: Cell<Option<u64>>,
     error: Option<String>,
-    filter: Option<String>,
+    filter: Filter,
     paused: Arc<AtomicBool>,
     ws_pending: Option<Arc<Mutex<Vec<LogEntry>>>>,
     subscription_level: Arc<Mutex<String>>,
@@ -315,15 +315,9 @@ impl Page for Logs {
             }
             Action::Search => {
                 async move {
-                    let filter = tri!(
-                        Input::new()
-                            .with_title("Filter".to_owned())
-                            .build_and_send()
-                            .await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter().await, or_cancel);
                     wrapper(move |content: &mut Logs| {
-                        content.filter = (!filter.is_empty()).then_some(filter);
+                        content.filter = filter;
                     })
                 }
                 .spawn_at(cx);
@@ -341,7 +335,8 @@ impl Page for Logs {
                         .unwrap_or_default();
                     wrapper(move |content: &mut Logs| {
                         content
-                            .set_finder_target(selected.and_then(|index| ids.get(index).copied()));
+                            .jump_target
+                            .set(selected.and_then(|index| ids.get(index).copied()));
                     })
                 }
                 .spawn_at(cx);
@@ -363,7 +358,7 @@ impl Page for Logs {
             .iter_with_ids()
             .filter_map(|(id, entry)| {
                 let line = Self::format_entry(entry);
-                self.matches_filter(&line).then_some((id, line))
+                self.filter.matches(&line).then_some((id, line))
             })
             .collect();
 
@@ -378,7 +373,7 @@ impl Page for Logs {
         }
         let level = self.subscription_level.lock().unwrap().clone();
         let block = Footer::new()
-            .filter(self.filter.as_deref())
+            .filter(self.filter.as_str())
             .paused(self.paused.load(Ordering::Relaxed))
             .status(level)
             .apply(
@@ -415,14 +410,10 @@ impl Logs {
         format!("{} {} {}", entry.time, entry.type_, entry.payload)
     }
 
-    fn matches_filter(&self, line: &str) -> bool {
-        self.filter.as_deref().is_none_or(|pat| line.contains(pat))
-    }
-
     fn visible_count(&self) -> usize {
         self.buffer
             .iter_from_head()
-            .filter(|entry| self.matches_filter(&Self::format_entry(entry)))
+            .filter(|entry| self.filter.matches(&Self::format_entry(entry)))
             .count()
     }
 
@@ -433,13 +424,9 @@ impl Logs {
             .iter_with_ids()
             .filter_map(|(id, entry)| {
                 let line = Self::format_entry(entry);
-                self.matches_filter(&line).then_some((line, id))
+                self.filter.matches(&line).then_some((line, id))
             })
             .unzip()
-    }
-
-    fn set_finder_target(&mut self, id: Option<u64>) {
-        self.jump_target.set(id);
     }
 
     fn connect(&mut self) {
@@ -586,7 +573,7 @@ mod tests {
         use ratatui::style::Modifier;
 
         let mut logs = Logs {
-            filter: Some("tun".into()),
+            filter: Filter::new("tun"),
             ..Logs::default()
         };
         let mut terminal =
@@ -613,7 +600,7 @@ mod tests {
         );
         assert!(!buf[(col("info"), 9)].modifier.contains(Modifier::REVERSED));
 
-        logs.filter = None;
+        logs.filter = Filter::default();
         logs.paused.store(false, Ordering::Relaxed);
         terminal
             .draw(|frame| logs.render(frame, frame.area(), &mut (), true))
@@ -766,12 +753,12 @@ mod tests {
             queue("during finder", &pending, &logs.paused);
             logs.drain();
             assert_eq!(logs.buffer.count(), if paused { 1 } else { 2 });
-            logs.set_finder_target(Some(ids[0]));
+            logs.jump_target.set(Some(ids[0]));
             draw(&logs);
             assert_eq!(logs.scroll.get(), 0);
             assert_eq!(logs.paused.load(Ordering::Relaxed), paused);
 
-            logs.set_finder_target(None);
+            logs.jump_target.set(None);
             draw(&logs);
             assert_eq!(logs.scroll.get(), 0);
             assert_eq!(logs.paused.load(Ordering::Relaxed), paused);
@@ -789,7 +776,7 @@ mod tests {
             });
         }
         let (_, ids) = logs.finder_snapshot();
-        logs.set_finder_target(Some(ids[20]));
+        logs.jump_target.set(Some(ids[20]));
         // Simulate a Tick after the finder callback, before the next render.
         for _ in 0..10 {
             logs.buffer.push(LogEntry {
@@ -803,7 +790,7 @@ mod tests {
         assert_eq!(logs.buffer.iter_with_ids().nth(10).unwrap().0, ids[20]);
 
         // An evicted target must not redirect the cursor to a replacement row.
-        logs.set_finder_target(Some(ids[0]));
+        logs.jump_target.set(Some(ids[0]));
         draw(&logs);
         assert_eq!(logs.scroll.get(), 10);
     }
@@ -819,7 +806,7 @@ mod tests {
         queue("old first", &pending, &logs.paused);
         queue("old second", &pending, &logs.paused);
         let (_, ids) = logs.finder_snapshot();
-        logs.set_finder_target(Some(ids[1]));
+        logs.jump_target.set(Some(ids[1]));
         logs.buffer.clear();
         queue("new first", &pending, &logs.paused);
         queue("new second", &pending, &logs.paused);
@@ -853,23 +840,23 @@ mod tests {
     #[test]
     fn filtered_finder_and_clear_preserve_filter_and_jump_within_visible_rows() {
         let mut logs = Logs::default();
-        for payload in ["noise 0", "tun alpha", "noise 1", "tun beta", "noise 2"] {
+        for payload in ["noise 0", "TUN alpha", "noise 1", "tun beta", "noise 2"] {
             logs.buffer.push(LogEntry {
                 type_: "info".into(),
                 payload: payload.into(),
                 time: "12:00:00".into(),
             });
         }
-        logs.filter = Some("tun".into());
+        logs.filter = Filter::new("tun");
 
         let (names, ids) = logs.finder_snapshot();
         assert_eq!(names.len(), 2);
-        assert!(names[0].ends_with("tun alpha"));
+        assert!(names[0].ends_with("TUN alpha"));
         assert!(names[1].ends_with("tun beta"));
 
-        logs.set_finder_target(Some(ids[1]));
+        logs.jump_target.set(Some(ids[1]));
         draw(&logs);
-        assert_eq!(logs.filter.as_deref(), Some("tun"));
+        assert_eq!(logs.filter.as_str(), Some("tun"));
         assert_eq!(logs.scroll.get(), 1);
 
         let mut host = crate::tui::page::Host::new(logs);
@@ -884,6 +871,6 @@ mod tests {
         host.handle_action(Action::Clear, &mut cmds);
         assert!(host.page().buffer.is_empty());
         assert_eq!(host.page().scroll.get(), 0);
-        assert_eq!(host.page().filter.as_deref(), Some("tun"));
+        assert_eq!(host.page().filter.as_str(), Some("tun"));
     }
 }

@@ -81,7 +81,7 @@ pub(in crate::tui) enum Operation {
 #[derive(Default)]
 pub(super) struct Template {
     items: Vec<String>,
-    filter: Option<String>,
+    filter: Filter,
     jump_target: Cell<Option<String>>,
 }
 
@@ -134,8 +134,15 @@ impl Page for Template {
             Action::Operation(action) => {
                 log::debug!("Template::Operation: {action:?}");
                 match action {
-                    Operation::Search => action.act(String::new()).spawn_at(cx),
-                    Operation::FzfFind => actions::fzf_find(self.finder_items()).spawn_at(cx),
+                    Operation::Search => {
+                        super::prompt_filter(|t: &mut Self, f| t.filter = f).spawn_at(cx)
+                    }
+                    Operation::FzfFind => super::prompt_find(
+                        "Find Template",
+                        super::finder_items(&self.items, &self.filter),
+                        |t: &mut Self, target| t.jump_target.set(target),
+                    )
+                    .spawn_at(cx),
                     _ => {
                         let Some(name) = self.selected_name(state).cloned() else {
                             return;
@@ -149,30 +156,14 @@ impl Page for Template {
     }
 
     fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, is_focused: bool) {
-        let visible_len = self.visible_names().count();
-        if let Some(name) = self.jump_target.take()
-            && let Some(index) = self.visible_names().position(|item| item == &name)
-        {
-            state.select(Some(index));
-        }
-
-        // Clamp cursor to valid range
-        if let Some(idx) = state.selected() {
-            if visible_len == 0 {
-                state.select(None);
-            } else if idx >= visible_len {
-                state.select(Some(visible_len - 1));
-            }
-        } else if visible_len > 0 {
-            state.select(Some(0));
-        }
+        super::apply_finder_target(&self.items, &self.filter, &self.jump_target, state);
 
         let theme = Theme::get();
         let section = theme.section("file");
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 
-        let block = Footer::new().filter(self.filter.as_deref()).apply(
+        let block = Footer::new().filter(self.filter.as_str()).apply(
             Block::bordered()
                 .border_style(if is_focused {
                     section.border
@@ -182,16 +173,7 @@ impl Page for Template {
                 .title(Self::TITLE),
         );
 
-        let iter = self
-            .items
-            .iter()
-            // filter content now
-            .filter_map(|value| {
-                self.filter
-                    .as_deref()
-                    .is_none_or(|pat| value.contains(pat))
-                    .then_some(value.as_str())
-            });
+        let iter = super::visible_names(&self.items, &self.filter).map(String::as_str);
         let widget = List::from_iter(iter)
             .block(block)
             .highlight_style(if is_focused {
@@ -204,19 +186,8 @@ impl Page for Template {
 }
 
 impl Template {
-    fn visible_names(&self) -> impl Iterator<Item = &String> {
-        let filter = self.filter.as_deref();
-        self.items
-            .iter()
-            .filter(move |name| filter.is_none_or(|pat| name.contains(pat)))
-    }
-
-    fn finder_items(&self) -> Vec<String> {
-        self.visible_names().cloned().collect()
-    }
-
     fn selected_name(&self, state: &ListState) -> Option<&String> {
-        super::selected(self.visible_names(), state.selected())
+        super::selected_name(&self.items, &self.filter, state)
     }
 
     fn reload(&mut self, cx: &mut Cx<Self>) {
@@ -239,13 +210,13 @@ mod actions {
                 Self::Edit => unreachable!("Edit is submitted through Commands"),
                 Self::EditProviders => unreachable!("Edit is submitted through Commands"),
                 Self::Preview => preview(name).await,
-                Self::Search => search().await,
+                Self::Search => unreachable!("Search handled directly"),
                 Self::FzfFind => unreachable!("FzfFind handled directly"),
             }
         }
     }
 
-    type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
+    type CB = crate::tui::page::CallBack<Template>;
     type C = Template;
 
     async fn generate(name: String) -> CB {
@@ -297,33 +268,6 @@ mod actions {
             .build_and_send();
         do_nothing()
     }
-
-    async fn search() -> CB {
-        let filter = tri!(
-            Input::new()
-                .with_title("Filter".to_owned())
-                .build_and_send()
-                .await,
-            or_cancel
-        );
-
-        wrapper(|content: &mut C| {
-            content.filter = (!filter.is_empty()).then_some(filter);
-        })
-    }
-
-    pub(super) async fn fzf_find(items: Vec<String>) -> CB {
-        let selected = FzfFinder::new(items.clone())
-            .with_title("Find Template")
-            .build_and_send()
-            .await
-            .unwrap_or_default();
-
-        wrapper(move |content: &mut C| {
-            let target = selected.and_then(|pos| items.get(pos).cloned());
-            content.jump_target.set(target);
-        })
-    }
 }
 
 #[cfg(test)]
@@ -357,16 +301,16 @@ mod tests {
         let content = Template {
             items: vec![
                 "base.yaml".into(),
-                "singbox-tun.json".into(),
+                "SingBox-tun.json".into(),
                 "other.yaml".into(),
                 "singbox-mixed.json".into(),
             ],
-            filter: Some("singbox".into()),
+            filter: Filter::new("singbox"),
             ..Template::default()
         };
         assert_eq!(
-            content.finder_items(),
-            vec!["singbox-tun.json", "singbox-mixed.json"]
+            super::super::finder_items(&content.items, &content.filter),
+            vec!["SingBox-tun.json", "singbox-mixed.json"]
         );
 
         let mut state = ListState::default().with_selected(Some(0));
@@ -375,7 +319,7 @@ mod tests {
         terminal
             .draw(|frame| content.render(frame, frame.area(), &mut state, true))
             .unwrap();
-        assert_eq!(content.filter.as_deref(), Some("singbox"));
+        assert_eq!(content.filter.as_str(), Some("singbox"));
         assert_eq!(state.selected(), Some(1));
         assert_eq!(
             content.selected_name(&state).map(String::as_str),
@@ -389,7 +333,7 @@ mod tests {
 
         let content = Template {
             items: vec!["my-tpl".into()],
-            filter: Some(" tpl".into()),
+            filter: Filter::new(" tpl"),
             ..Template::default()
         };
         let mut state = ListState::default();

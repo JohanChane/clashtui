@@ -132,13 +132,8 @@ struct DisplayRow {
 }
 
 impl DisplayRow {
-    fn matches_filter(&self, filter: Option<&str>) -> bool {
-        filter.is_none_or(|pat| {
-            self.host.contains(pat)
-                || self.rule.contains(pat)
-                || self.chains.contains(pat)
-                || self.id.contains(pat)
-        })
+    fn matches_filter(&self, filter: &Filter) -> bool {
+        filter.matches_any([&self.host, &self.rule, &self.chains, &self.id])
     }
 }
 
@@ -151,7 +146,7 @@ struct Connections {
     error: Option<String>,
     last_bytes: HashMap<String, (u64, u64)>,
     sort_state: SortState,
-    filter: Option<String>,
+    filter: Filter,
     paused: bool,
 }
 
@@ -315,19 +310,13 @@ impl Page for Connections {
                 .spawn_at(cx);
             }
             Action::TerminateAll => {
-                let (use_bulk, ids): (bool, Vec<String>) = if self.filter.is_some() {
+                let (use_bulk, ids): (bool, Vec<String>) = if self.filter.is_active() {
                     (false, self.visible_rows().map(|r| r.id.clone()).collect())
                 } else {
                     (true, Vec::new())
                 };
 
-                let count = if self.filter.is_some() {
-                    ids.len()
-                } else {
-                    self.display_rows.len()
-                };
-
-                if count == 0 {
+                if (use_bulk && self.display_rows.is_empty()) || (!use_bulk && ids.is_empty()) {
                     return;
                 }
 
@@ -369,15 +358,9 @@ impl Page for Connections {
             }
             Action::Search => {
                 async move {
-                    let filter = tri!(
-                        Input::new()
-                            .with_title("Filter".to_owned())
-                            .build_and_send()
-                            .await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter().await, or_cancel);
                     wrapper(move |content: &mut Connections| {
-                        content.filter = (!filter.is_empty()).then_some(filter);
+                        content.filter = filter;
                         content.clamp_row();
                     })
                 }
@@ -414,7 +397,7 @@ impl Page for Connections {
             .title(Self::TITLE);
 
         let footer = Footer::new()
-            .filter(self.filter.as_deref())
+            .filter(self.filter.as_str())
             .paused(self.paused);
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.display_rows.is_empty() {
@@ -486,7 +469,7 @@ impl Page for Connections {
             .collect();
 
         let filtered_count = rows.len();
-        let count_text = if self.filter.is_some() {
+        let count_text = if self.filter.is_active() {
             format!(
                 "{}/{} conns{}",
                 filtered_count,
@@ -529,10 +512,9 @@ impl Page for Connections {
 
 impl Connections {
     fn visible_rows(&self) -> impl Iterator<Item = &DisplayRow> {
-        let filter = self.filter.as_deref();
         self.display_rows
             .iter()
-            .filter(move |r| r.matches_filter(filter))
+            .filter(|r| r.matches_filter(&self.filter))
     }
 
     fn finder_snapshot(&self) -> (Vec<String>, Vec<String>) {
@@ -724,7 +706,7 @@ mod tests {
         let mut r0 = row("c0");
         r0.host = "other.example:443".into();
         let mut r1 = row("c1");
-        r1.host = "api.github.com:443".into();
+        r1.host = "API.GitHub.com:443".into();
         let mut r2 = row("c2");
         r2.host = "other2.example:80".into();
         let mut r3 = row("c3");
@@ -732,7 +714,7 @@ mod tests {
 
         let content = Connections {
             display_rows: vec![r0, r1, r2, r3],
-            filter: Some("github".into()),
+            filter: Filter::new("github"),
             ..Connections::default()
         };
         let (names, ids) = content.finder_snapshot();
@@ -741,7 +723,7 @@ mod tests {
 
         content.jump_target.set(Some(ids[1].clone()));
         content.apply_finder_target();
-        assert_eq!(content.filter.as_deref(), Some("github"));
+        assert_eq!(content.filter.as_str(), Some("github"));
         assert_eq!(content.row.get(), Some(1));
     }
 
@@ -751,7 +733,7 @@ mod tests {
 
         let content = Connections {
             display_rows: vec![row("1"), row("2")],
-            filter: Some("same".into()),
+            filter: Filter::new("same"),
             paused: true,
             sort_state: SortState {
                 column: Some(SortColumn::DlSpeed),
@@ -788,7 +770,7 @@ mod tests {
 
         let err_content = Connections {
             error: Some("Core is not running".into()),
-            filter: Some("api".into()),
+            filter: Filter::new("api"),
             paused: true,
             ..Connections::default()
         };

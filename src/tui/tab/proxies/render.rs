@@ -48,7 +48,7 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
     let filtered_indices = content.filtered_indices();
 
     let mut current = state.selected().unwrap_or(0);
-    let filter_cursor = if content.filter.is_some() {
+    let filter_cursor = if content.filter.is_active() {
         if filtered_indices.is_empty() {
             None
         } else {
@@ -93,7 +93,7 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
 
     let block = Footer::new()
         .left(left)
-        .filter(content.filter.as_deref())
+        .filter(content.filter.as_str())
         .status(sort_label)
         .apply(block);
 
@@ -192,7 +192,7 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
         .block(block)
         .highlight_style(section.highlight);
 
-    if content.filter.is_some() {
+    if content.filter.is_active() {
         let mut view_state = ListState::default()
             .with_offset(state.offset())
             .with_selected(filter_cursor.filter(|&fc| fc < items_len));
@@ -254,7 +254,7 @@ mod tests {
             tree,
             proxies: catalog,
             error: Some("Multiple proxies named node; test the parent group instead".into()),
-            filter: Some("hk".into()),
+            filter: Filter::new("hk"),
             testing_since: None,
             ..Default::default()
         };

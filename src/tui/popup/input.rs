@@ -70,6 +70,14 @@ impl Input {
     pub fn with_title(self, title: String) -> MsgBuilder<Self> {
         MsgBuilder::new(self, title)
     }
+    pub(in crate::tui) async fn prompt_filter()
+    -> Result<crate::tui::utils::Filter, tokio::sync::oneshot::error::RecvError> {
+        Self::new()
+            .with_title("Filter".to_owned())
+            .build_and_send()
+            .await
+            .map(crate::tui::utils::Filter::new)
+    }
 }
 
 impl Input {
