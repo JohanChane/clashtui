@@ -38,7 +38,7 @@
         "server": "local"
       }
     ],
-    "strategy": "prefer_ipv4"
+    "strategy": "ipv4_only"
   },
   "outbounds": [
     {

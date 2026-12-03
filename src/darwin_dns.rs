@@ -749,14 +749,8 @@ mod tests {
         assert_eq!(
             parse_tun_dns_spec(&tpl),
             ParseOutcome::Enabled(TunDnsSpec {
-                tun_addrs: vec![
-                    "172.18.0.1".parse().unwrap(),
-                    "fdfe:dcba:9876::1".parse().unwrap(),
-                ],
-                dns_servers: vec![
-                    "172.18.0.2".parse().unwrap(),
-                    "fdfe:dcba:9876::2".parse().unwrap(),
-                ],
+                tun_addrs: vec!["172.18.0.1".parse().unwrap()],
+                dns_servers: vec!["172.18.0.2".parse().unwrap()],
             })
         );
 
