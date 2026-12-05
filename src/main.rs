@@ -84,26 +84,8 @@ fn main() {
 
     perms::check_startup_perms();
 
-    if let Err(e) = tui::init() {
-        eprintln!(
-            "Error: Failed to initialize TUI: {}",
-            command::format_error(&e)
-        );
-        std::process::exit(1);
-    }
-
-    let serve_res = tui::App::serve();
-    let restore_res = tui::restore();
-
-    if let Err(e) = serve_res {
+    if let Err(e) = tui::run() {
         eprintln!("Error: {}", command::format_error(&e));
-        std::process::exit(1);
-    }
-    if let Err(e) = restore_res {
-        eprintln!(
-            "Error: Failed to restore terminal: {}",
-            command::format_error(&e)
-        );
         std::process::exit(1);
     }
 }

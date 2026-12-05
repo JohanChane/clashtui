@@ -126,15 +126,19 @@ impl Page for SettingsContent {
                     if let Some(mode) = self.modes.get(idx) {
                         let mode = *mode;
                         self.mode_selector_visible = false;
+                        let ui = cx.ui().clone();
+                        let monitor = cx.monitor().clone();
                         async move {
-                            if monitor::status().ready().is_err() {
+                            if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
                             let payload = serde_json::json!({"mode": mode.to_string()}).to_string();
-                            let result =
-                                tokio::task::spawn_blocking(move || ops::config::patch(payload))
-                                    .await
-                                    .unwrap();
+                            let ui_bg = ui.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                ops::config::patch(payload, &ui_bg)
+                            })
+                            .await
+                            .unwrap();
                             match result {
                                 Ok(_) => {
                                     let new_val = mode.to_string();
@@ -143,7 +147,7 @@ impl Page for SettingsContent {
                                     })
                                 }
                                 Err(e) => {
-                                    Confirm::err(e);
+                                    Confirm::err(&ui, e);
                                     do_nothing()
                                 }
                             }
@@ -175,16 +179,20 @@ impl Page for SettingsContent {
                     if let Some(stack) = self.tun_stacks.get(idx) {
                         let stack = *stack;
                         self.tun_selector_visible = false;
+                        let ui = cx.ui().clone();
+                        let monitor = cx.monitor().clone();
                         async move {
-                            if monitor::status().ready().is_err() {
+                            if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
                             let payload = serde_json::json!({"tun": {"stack": stack.to_string()}})
                                 .to_string();
-                            let result =
-                                tokio::task::spawn_blocking(move || ops::config::patch(payload))
-                                    .await
-                                    .unwrap();
+                            let ui_bg = ui.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                ops::config::patch(payload, &ui_bg)
+                            })
+                            .await
+                            .unwrap();
                             match result {
                                 Ok(_) => {
                                     let new_val = stack.to_string();
@@ -193,7 +201,7 @@ impl Page for SettingsContent {
                                     })
                                 }
                                 Err(e) => {
-                                    Confirm::err(e);
+                                    Confirm::err(&ui, e);
                                     do_nothing()
                                 }
                             }
@@ -226,21 +234,25 @@ impl Page for SettingsContent {
                     SettingsOp::AllowLan => {
                         let new_val = !self.allow_lan;
                         self.allow_lan = new_val;
+                        let ui = cx.ui().clone();
+                        let monitor = cx.monitor().clone();
                         async move {
-                            if monitor::status().ready().is_err() {
+                            if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
                             let payload = serde_json::json!({"allow-lan": new_val}).to_string();
-                            let result =
-                                tokio::task::spawn_blocking(move || ops::config::patch(payload))
-                                    .await
-                                    .unwrap();
+                            let ui_bg = ui.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                ops::config::patch(payload, &ui_bg)
+                            })
+                            .await
+                            .unwrap();
                             match result {
                                 Ok(_) => wrapper(move |c: &mut SettingsContent| {
                                     c.allow_lan = new_val;
                                 }),
                                 Err(e) => {
-                                    Confirm::err(e);
+                                    Confirm::err(&ui, e);
                                     wrapper(move |c: &mut SettingsContent| {
                                         c.allow_lan = !new_val;
                                     })
@@ -252,22 +264,26 @@ impl Page for SettingsContent {
                     SettingsOp::TunEnable => {
                         let new_val = !self.tun_enable;
                         self.tun_enable = new_val;
+                        let ui = cx.ui().clone();
+                        let monitor = cx.monitor().clone();
                         async move {
-                            if monitor::status().ready().is_err() {
+                            if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
                             let payload =
                                 serde_json::json!({"tun": {"enable": new_val}}).to_string();
-                            let result =
-                                tokio::task::spawn_blocking(move || ops::config::patch(payload))
-                                    .await
-                                    .unwrap();
+                            let ui_bg = ui.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                ops::config::patch(payload, &ui_bg)
+                            })
+                            .await
+                            .unwrap();
                             match result {
                                 Ok(_) => wrapper(move |c: &mut SettingsContent| {
                                     c.tun_enable = new_val;
                                 }),
                                 Err(e) => {
-                                    Confirm::err(e);
+                                    Confirm::err(&ui, e);
                                     wrapper(move |c: &mut SettingsContent| {
                                         c.tun_enable = !new_val;
                                     })
@@ -280,8 +296,10 @@ impl Page for SettingsContent {
                         self.tun_selector_visible = true;
                     }
                     SettingsOp::FlushFakeIP => {
+                        let ui = cx.ui().clone();
+                        let monitor = cx.monitor().clone();
                         async move {
-                            if monitor::status().ready().is_err() {
+                            if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
                             let result = tokio::task::spawn_blocking(|| {
@@ -292,7 +310,7 @@ impl Page for SettingsContent {
                             match result {
                                 Ok(_) => do_nothing(),
                                 Err(e) => {
-                                    Confirm::err(e);
+                                    Confirm::err(&ui, e);
                                     do_nothing()
                                 }
                             }
@@ -300,8 +318,10 @@ impl Page for SettingsContent {
                         .spawn_at(cx);
                     }
                     SettingsOp::FlushDNSCache => {
+                        let ui = cx.ui().clone();
+                        let monitor = cx.monitor().clone();
                         async move {
-                            if monitor::status().ready().is_err() {
+                            if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
                             let result = tokio::task::spawn_blocking(|| {
@@ -312,7 +332,7 @@ impl Page for SettingsContent {
                             match result {
                                 Ok(_) => do_nothing(),
                                 Err(e) => {
-                                    Confirm::err(e);
+                                    Confirm::err(&ui, e);
                                     do_nothing()
                                 }
                             }
@@ -320,8 +340,10 @@ impl Page for SettingsContent {
                         .spawn_at(cx);
                     }
                     SettingsOp::UpdateGeo => {
+                        let ui = cx.ui().clone();
+                        let monitor = cx.monitor().clone();
                         async move {
-                            if monitor::status().ready().is_err() {
+                            if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
                             let result = tokio::task::spawn_blocking(|| {
@@ -332,7 +354,7 @@ impl Page for SettingsContent {
                             match result {
                                 Ok(_) => do_nothing(),
                                 Err(e) => {
-                                    Confirm::err(e);
+                                    Confirm::err(&ui, e);
                                     do_nothing()
                                 }
                             }
@@ -345,7 +367,14 @@ impl Page for SettingsContent {
         }
     }
 
-    fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, _focused: bool) {
+    fn render(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        state: &mut Self::State,
+        _focused: bool,
+        monitor: &MonitorView,
+    ) {
         if state.selected().is_none() && !self.ops.is_empty() {
             state.select(Some(0));
         }
@@ -353,7 +382,7 @@ impl Page for SettingsContent {
             .border_style(Theme::get().section("settings").border)
             .title(Self::TITLE);
 
-        if let Err(reason) = monitor::status().ready() {
+        if let Err(reason) = monitor.status().ready() {
             let widget = Paragraph::new(reason).block(block);
             f.render_widget(widget, area);
             return;
@@ -438,13 +467,14 @@ impl Page for SettingsContent {
 
 impl SettingsContent {
     fn load(&mut self, cx: &mut Cx<Self>) {
-        if monitor::status().ready().is_err() {
+        if cx.monitor().status().ready().is_err() {
             self.current_mode.clear();
             self.allow_lan = false;
             self.tun_enable = false;
             self.tun_stack.clear();
             return;
         }
+        let ui = cx.ui().clone();
         async move {
             let result = tokio::task::spawn_blocking(crate::functions::restful::config::fetch)
                 .await
@@ -467,7 +497,7 @@ impl SettingsContent {
                     })
                 }
                 Err(e) => {
-                    Confirm::err(e);
+                    Confirm::err(&ui, e);
                     do_nothing()
                 }
             }

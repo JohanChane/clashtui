@@ -1,9 +1,6 @@
 //! All events a page can receive. Match a variant in `on_event` to subscribe to it.
 
-use crate::config::{CONFIG, CoreType, database::Profile};
-
-mod bus;
-pub(in crate::tui) use bus::{Inbox, emit};
+use crate::config::{CoreType, database::Profile};
 
 /// All events a page can receive. Match a variant in on_event to subscribe to it.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,7 +15,7 @@ pub enum Event {
     /// Delivered at the Page::TICK interval while visible.
     Tick,
 
-    // Broadcasts: emit from anywhere; delivered to CoreMonitor and the visible tab.
+    // Broadcasts: emit through UiTx; delivered to CoreMonitor and the visible tab.
     Core(CoreEvent),
     File(FileEvent),
 }
@@ -55,7 +52,10 @@ pub enum CoreStatus {
     /// The service is running or its state is unknown, but the API is unreachable. Display reason to the user.
     Unreachable { reason: String },
     /// The API returned data from a different core.
-    Mismatch { running: CoreType },
+    Mismatch {
+        running: CoreType,
+        expected: CoreType,
+    },
     /// The API is available and belongs to the configured core.
     Ready { version: String },
 }
@@ -68,15 +68,14 @@ impl CoreStatus {
             Self::Unknown => Err("Detecting core...".into()),
             Self::Stopped => Err("Core service is not running".into()),
             Self::Unreachable { reason } => Err(reason.clone()),
-            Self::Mismatch { running } => Err(format!(
-                "API returned {running} data, but {} is configured",
-                CONFIG.current_core()
+            Self::Mismatch { running, expected } => Err(format!(
+                "API returned {running} data, but {expected} is configured"
             )),
         }
     }
 }
 
-/// Events that can be broadcast. Lifecycle events do not implement this, so emit(Event::Shown) cannot compile.
+/// Events that can be broadcast. Lifecycle events do not implement this, so `tx.emit(Event::Shown)` cannot compile.
 pub trait Broadcast: Into<Event> + Send + 'static {}
 impl Broadcast for CoreEvent {}
 impl Broadcast for FileEvent {}

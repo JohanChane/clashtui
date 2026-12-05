@@ -126,6 +126,14 @@ pub(in crate::tui) fn keymaps() -> &'static Keymaps {
         .expect("keymaps must be loaded before starting the TUI")
 }
 
+#[cfg(test)]
+pub(in crate::tui) fn default_keymaps() -> &'static Keymaps {
+    static DEFAULT: std::sync::LazyLock<Keymaps> = std::sync::LazyLock::new(|| {
+        Keymaps::from_config(serde_yml::Mapping::new(), "mihomo").unwrap()
+    });
+    &DEFAULT
+}
+
 pub fn load() -> anyhow::Result<()> {
     use anyhow::Context;
     let path = crate::config::keymap_path();

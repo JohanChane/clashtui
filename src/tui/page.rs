@@ -9,7 +9,9 @@ use ratatui::prelude::{Frame, Rect};
 
 pub(in crate::tui) use split::{Side, Split};
 
+use crate::tui::bus::UiTx;
 use crate::tui::event::Event;
+use crate::tui::monitor::MonitorView;
 
 type CallBack<P> = Box<dyn FnOnce(&mut P) + Send>;
 pub(in crate::tui) type FutureSet<P> = tokio::task::JoinSet<CallBack<P>>;
@@ -23,7 +25,7 @@ pub trait Page: Sized + 'static {
     /// Tick interval while visible. None disables periodic refreshes.
     const TICK: Option<Duration> = None;
 
-    fn tick_enabled(&self) -> bool {
+    fn tick_enabled(&self, _monitor: &MonitorView) -> bool {
         true
     }
     fn is_animating(&self) -> bool {
@@ -33,13 +35,22 @@ pub trait Page: Sized + 'static {
     fn on_event(&mut self, _event: &Event, _cx: &mut Cx<Self>) {}
     fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State);
     /// Single-page tabs always pass focused = true.
-    fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, focused: bool);
+    fn render(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        state: &mut Self::State,
+        focused: bool,
+        monitor: &MonitorView,
+    );
 }
 
 /// Handler context, created by Host before each handler call.
 pub struct Cx<'a, P> {
     tasks: &'a mut FutureSet<P>,
     commands: Option<&'a mut crate::tui::commands::Commands>,
+    ui: &'a UiTx,
+    monitor: &'a MonitorView,
 }
 
 impl<P: 'static> Cx<'_, P> {
@@ -47,6 +58,12 @@ impl<P: 'static> Cx<'_, P> {
         self.commands
             .as_deref_mut()
             .expect("commands are only submitted from actions")
+    }
+    pub(in crate::tui) fn ui(&self) -> &UiTx {
+        self.ui
+    }
+    pub(in crate::tui) fn monitor(&self) -> &MonitorView {
+        self.monitor
     }
     pub fn spawn(&mut self, task: impl Future<Output = CallBack<P>> + Send + 'static) {
         self.tasks.spawn(task);
@@ -80,6 +97,8 @@ pub fn do_nothing<P>() -> CallBack<P> {
 pub struct Host<P: Page> {
     page: P,
     state: P::State,
+    ui: UiTx,
+    monitor: MonitorView,
     /// Tasks spawned by on_event. The next Tick waits for all of them to finish.
     event_tasks: FutureSet<P>,
     /// Tasks spawned by on_action (popups, latency tests, etc.). They do not affect Tick.
@@ -88,23 +107,25 @@ pub struct Host<P: Page> {
     next_tick: Option<Instant>,
 }
 
-impl<P: Page + Default> Default for Host<P> {
-    /// Construct without spawning tasks. Hub delivers Init.
-    fn default() -> Self {
-        Self::new(P::default())
-    }
-}
-
 impl<P: Page> Host<P> {
-    pub fn new(page: P) -> Self {
+    pub(in crate::tui) fn new(page: P, ui: UiTx, monitor: MonitorView) -> Self {
         Self {
             page,
             state: P::State::default(),
+            ui,
+            monitor,
             event_tasks: FutureSet::new(),
             action_tasks: FutureSet::new(),
             shown: false,
             next_tick: None,
         }
+    }
+
+    pub(in crate::tui) fn default_with(ui: UiTx, monitor: MonitorView) -> Self
+    where
+        P: Default,
+    {
+        Self::new(P::default(), ui, monitor)
     }
 
     /// Deliver a lifecycle or broadcast event.
@@ -119,6 +140,8 @@ impl<P: Page> Host<P> {
         let mut cx = Cx {
             tasks: &mut self.event_tasks,
             commands: None,
+            ui: &self.ui,
+            monitor: &self.monitor,
         };
         self.page.on_event(event, &mut cx);
     }
@@ -131,12 +154,15 @@ impl<P: Page> Host<P> {
         let mut cx = Cx {
             tasks: &mut self.action_tasks,
             commands: Some(commands),
+            ui: &self.ui,
+            monitor: &self.monitor,
         };
         self.page.on_action(action, &mut cx, &mut self.state);
     }
 
     pub fn render(&mut self, f: &mut Frame, area: Rect, focused: bool) {
-        self.page.render(f, area, &mut self.state, focused);
+        self.page
+            .render(f, area, &mut self.state, focused, &self.monitor);
     }
 
     /// Called each frame: apply completed task callbacks, then check whether Tick is due.
@@ -154,7 +180,7 @@ impl<P: Page> Host<P> {
     /// Use two task sets instead of tagging tasks: Tick only checks whether event_tasks is empty.
     fn poll_tick(&mut self, now: Instant) {
         let Some(period) = P::TICK else { return };
-        if !self.shown || !self.page.tick_enabled() || !self.event_tasks.is_empty() {
+        if !self.shown || !self.page.tick_enabled(&self.monitor) || !self.event_tasks.is_empty() {
             self.next_tick = None;
             return;
         }
@@ -163,7 +189,10 @@ impl<P: Page> Host<P> {
             Some(due) if now >= due => {
                 self.next_tick = None;
                 self.deliver(&Event::Tick);
-                if self.shown && self.page.tick_enabled() && self.event_tasks.is_empty() {
+                if self.shown
+                    && self.page.tick_enabled(&self.monitor)
+                    && self.event_tasks.is_empty()
+                {
                     self.next_tick = Some(now + period);
                 }
             }
@@ -222,13 +251,13 @@ mod tests {
 
         fn on_action(&mut self, _: (), _: &mut Cx<Self>, _: &mut ()) {}
 
-        fn render(&self, _: &mut Frame, _: Rect, _: &mut (), _: bool) {}
+        fn render(&self, _: &mut Frame, _: Rect, _: &mut (), _: bool, _: &MonitorView) {}
     }
 
     #[tokio::test]
     async fn ticks_only_while_shown() {
         let t0 = Instant::now();
-        let mut host = Host::<Probe>::default();
+        let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
         host.sync(t0 + Duration::from_secs(5));
         assert_eq!(host.page().ticks, 0);
 
@@ -247,7 +276,7 @@ mod tests {
         use crate::tui::event::{CoreEvent, FileEvent};
 
         let now = Instant::now();
-        let mut host = Host::<Probe>::default();
+        let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
         host.deliver(&Event::Shown);
         host.deliver(&Event::Core(CoreEvent::ConnectionsClosed));
         assert_eq!(host.page().broadcasts, 1);
@@ -265,7 +294,7 @@ mod tests {
     #[tokio::test]
     async fn event_tasks_delay_ticks_but_action_tasks_do_not() {
         let now = Instant::now();
-        let mut host = Host::<Probe>::default();
+        let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
         host.deliver(&Event::Shown);
         host.sync(now);
 

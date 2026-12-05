@@ -246,8 +246,8 @@ impl Page for Connections {
     const TITLE: &str = "Connections";
     const TICK: Option<Duration> = Some(Duration::from_secs(1));
 
-    fn tick_enabled(&self) -> bool {
-        !self.paused && monitor::status().ready().is_ok()
+    fn tick_enabled(&self, monitor: &MonitorView) -> bool {
+        !self.paused && monitor.status().ready().is_ok()
     }
 
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
@@ -345,11 +345,16 @@ impl Page for Connections {
                 }
 
                 if use_bulk {
+                    let ui = cx.ui().clone();
                     async move {
+                        let ui_bg = ui.clone();
                         tri!(
-                            tokio::task::spawn_blocking(ops::connections::close_all)
-                                .await
-                                .unwrap()
+                            &ui,
+                            tokio::task::spawn_blocking(move || ops::connections::close_all(
+                                &ui_bg
+                            ))
+                            .await
+                            .unwrap()
                         );
                         do_nothing()
                     }
@@ -379,12 +384,10 @@ impl Page for Connections {
                 self.apply_sort();
             }
             Action::Search => {
+                let ui = cx.ui().clone();
                 async move {
                     let filter = tri!(
-                        Input::new()
-                            .with_title("Filter".to_owned())
-                            .build_and_send()
-                            .await,
+                        Input::new().with_title("Filter".to_owned()).send(&ui).await,
                         or_cancel
                     );
                     wrapper(move |content: &mut Connections| {
@@ -403,10 +406,11 @@ impl Page for Connections {
                     .iter()
                     .map(|r| format!("{} | {} | {}", r.host, r.rule, r.chains))
                     .collect();
+                let ui = cx.ui().clone();
                 async move {
                     let selected = FzfFinder::new(names)
                         .with_title("Find Connection")
-                        .build_and_send()
+                        .send(&ui)
                         .await
                         .unwrap_or_default();
                     wrapper(move |content: &mut Connections| {
@@ -421,7 +425,14 @@ impl Page for Connections {
         }
     }
 
-    fn render(&self, f: &mut Frame, area: Rect, _state: &mut Self::State, _focused: bool) {
+    fn render(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        _state: &mut Self::State,
+        _focused: bool,
+        _monitor: &MonitorView,
+    ) {
         self.apply_finder_target();
         let theme = Theme::get();
         let section = theme.section("connections");
@@ -566,7 +577,7 @@ impl Connections {
     }
 
     fn reload(&mut self, cx: &mut Cx<Self>) {
-        if let Err(reason) = monitor::status().ready() {
+        if let Err(reason) = cx.monitor().status().ready() {
             self.conns.clear();
             self.display_rows.clear();
             self.last_bytes.clear();
@@ -799,8 +810,9 @@ mod tests {
         assert_eq!(content.last_bytes, snapshot_bytes);
 
         // Offline reload clears last_bytes along with conns and display_rows.
-        assert!(monitor::status().ready().is_err());
-        let mut host = crate::tui::page::Host::new(content);
+        let monitor = MonitorView::default();
+        assert!(monitor.status().ready().is_err());
+        let mut host = crate::tui::page::Host::new(content, UiTx::noop(), monitor);
         host.deliver(&Event::Shown);
         assert!(host.page().last_bytes.is_empty());
         assert!(host.page().display_rows.is_empty());

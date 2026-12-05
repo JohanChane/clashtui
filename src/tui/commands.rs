@@ -1,7 +1,7 @@
 //! One command task, including cleanup and result consumption, at a time.
 use crate::{
     command::{self, CommandResult, CommandSpec, ProcessOutput},
-    config::{CoreType, database::Profile},
+    config::{CoreSection, CoreType, database::Profile},
     functions::service::{self, CoreReloadOutcome},
     scripts::{
         self, ActionRequest, ActionResult, ExecPhase, OutputMode, ScriptConfig, StatusReport,
@@ -11,14 +11,13 @@ use anyhow::{Result, ensure};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     thread,
 };
 
-pub type TaskId = u64;
+use super::bus::{UiMsg, UiRx, UiTx};
+use super::term::{CancelToken, TerminalClient};
+
 #[derive(Debug)]
 pub struct ScriptTarget {
     pub core: CoreType,
@@ -27,52 +26,36 @@ pub struct ScriptTarget {
     pub copy: bool,
     pub changes_service: bool,
 }
+
 #[derive(Debug)]
 pub enum CommandEvent {
     Script {
-        task: TaskId,
         target: ScriptTarget,
         result: Result<ActionResult>,
     },
     Status {
-        task: TaskId,
         core: CoreType,
         result: Result<StatusReport>,
     },
     Checked {
-        task: TaskId,
         name: String,
         result: Result<()>,
     },
     CoreSwitched {
-        task: TaskId,
         src: CoreType,
         dst: CoreType,
         result: Result<()>,
     },
     ProfileApplied {
-        task: TaskId,
         core: CoreType,
         saved: bool,
         result: Result<CoreReloadOutcome>,
     },
     Failed {
-        task: TaskId,
         error: String,
     },
 }
-impl CommandEvent {
-    pub fn task(&self) -> TaskId {
-        match self {
-            Self::Script { task, .. }
-            | Self::Status { task, .. }
-            | Self::Checked { task, .. }
-            | Self::CoreSwitched { task, .. }
-            | Self::ProfileApplied { task, .. }
-            | Self::Failed { task, .. } => *task,
-        }
-    }
-}
+
 enum Job {
     Script(CoreType, ActionRequest),
     Check(Profile),
@@ -82,19 +65,24 @@ enum Job {
         require_check: bool,
     },
 }
+
 impl Job {
     fn is_query(&self) -> bool {
         matches!(self, Self::Script(_, ActionRequest::Status))
     }
+
     fn is_copy(&self) -> bool {
         matches!(self, Self::Script(_, ActionRequest::Copy(_)))
     }
+
     fn execute(
         self,
-        task: TaskId,
         scripts_config: &std::result::Result<ScriptConfig, String>,
-        cancel: &AtomicBool,
+        sections: &[CoreSection; 2],
+        term: &TerminalClient,
+        cancel: &CancelToken,
     ) -> CommandEvent {
+        let cancel_flag = cancel.flag();
         let scripts_ref = || {
             scripts_config
                 .as_ref()
@@ -102,27 +90,29 @@ impl Job {
         };
         match self {
             Self::SwitchCore(src, dst) => {
+                let section = &sections[src.index()];
                 let result = scripts_ref().and_then(|config| {
                     service::switch_core(
                         src,
-                        cancel,
+                        &cancel_flag,
                         |request| {
                             let action_id = request.id().to_owned();
-                            service::execute_script(config, src, request, cancel, |mode, spec| {
-                                run(task, src, &action_id, mode, spec, cancel)
-                            })
+                            service::execute_script_in(
+                                config,
+                                src,
+                                section,
+                                request,
+                                &cancel_flag,
+                                |mode, spec| run(term, src, &action_id, mode, spec, cancel),
+                            )
                         },
                         || crate::config::CONFIG.switch_next_core(dst),
                     )
                 });
-                CommandEvent::CoreSwitched {
-                    task,
-                    src,
-                    dst,
-                    result,
-                }
+                CommandEvent::CoreSwitched { src, dst, result }
             }
             Self::Script(core, request) => {
+                let section = &sections[core.index()];
                 let query = matches!(request, ActionRequest::Status);
                 let changes_service = matches!(request, ActionRequest::Run(_))
                     && scripts_config
@@ -136,28 +126,28 @@ impl Job {
                     changes_service,
                 };
                 let result = scripts_ref().and_then(|config| {
-                    service::execute_script(config, core, request, cancel, |mode, spec| {
-                        run(task, core, &target.id, mode, spec, cancel)
-                    })
+                    service::execute_script_in(
+                        config,
+                        core,
+                        section,
+                        request,
+                        &cancel_flag,
+                        |mode, spec| run(term, core, &target.id, mode, spec, cancel),
+                    )
                 });
                 if query {
                     CommandEvent::Status {
-                        task,
                         core,
                         result: result.and_then(ActionResult::into_status),
                     }
                 } else {
-                    CommandEvent::Script {
-                        task,
-                        target,
-                        result,
-                    }
+                    CommandEvent::Script { target, result }
                 }
             }
             Self::Check(profile) => {
                 let name = profile.name.clone();
-                let result = crate::functions::core_check::check_profile(&profile, cancel);
-                CommandEvent::Checked { task, name, result }
+                let result = crate::functions::core_check::check_profile(&profile, &cancel_flag);
+                CommandEvent::Checked { name, result }
             }
             Self::ApplyProfile {
                 profile,
@@ -167,32 +157,36 @@ impl Job {
                 let (core, out_path) = match crate::functions::file::profile::save_profile_selection(
                     profile,
                     require_check,
-                    cancel,
+                    &cancel_flag,
                 ) {
                     Ok(saved) => saved,
                     Err(error) => {
                         return CommandEvent::ProfileApplied {
-                            task,
                             core: fallback_core,
                             saved: false,
                             result: Err(error),
                         };
                     }
                 };
+                let section = &sections[core.index()];
                 let result = service::reload_core_if_running(
                     core,
                     scripts_config.as_ref().map_err(String::as_str),
                     &out_path,
-                    cancel,
+                    &cancel_flag,
                     |config, request| {
                         let action_id = request.id().to_owned();
-                        service::execute_script(config, core, request, cancel, |mode, spec| {
-                            run(task, core, &action_id, mode, spec, cancel)
-                        })
+                        service::execute_script_in(
+                            config,
+                            core,
+                            section,
+                            request,
+                            &cancel_flag,
+                            |mode, spec| run(term, core, &action_id, mode, spec, cancel),
+                        )
                     },
                 );
                 CommandEvent::ProfileApplied {
-                    task,
                     core,
                     saved: true,
                     result,
@@ -202,70 +196,107 @@ impl Job {
     }
 }
 
-struct FinishGuard(Arc<AtomicBool>);
-impl Drop for FinishGuard {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-        super::app::WAKE_UI.notify_one();
-    }
-}
-
 struct Active {
-    id: TaskId,
     query: bool,
     copy: bool,
     discard: bool,
-    done: Arc<AtomicBool>,
-    worker: thread::JoinHandle<CommandEvent>,
+    worker: thread::JoinHandle<()>,
 }
+
 pub struct Commands {
     scripts: Arc<std::result::Result<ScriptConfig, String>>,
+    sections: Arc<[CoreSection; 2]>,
+    tx: UiTx,
+    term: TerminalClient,
     active: Option<Active>,
     pending_user: Option<Job>,
-    awaiting: Option<TaskId>,
-    cancel: Arc<AtomicBool>,
+    cancel: CancelToken,
     closing: bool,
-    next: TaskId,
 }
-impl Default for Commands {
-    fn default() -> Self {
-        Self::new(Arc::new(Err("Scripts have not been initialized".into())))
-    }
-}
+
 impl Commands {
-    pub fn new(scripts: Arc<std::result::Result<ScriptConfig, String>>) -> Self {
+    pub(in crate::tui) fn new(
+        scripts: Arc<std::result::Result<ScriptConfig, String>>,
+        sections: [CoreSection; 2],
+        tx: UiTx,
+        term: TerminalClient,
+        cancel: CancelToken,
+    ) -> Self {
         Self {
             scripts,
+            sections: Arc::new(sections),
+            tx,
+            term,
             active: None,
             pending_user: None,
-            awaiting: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel,
             closing: false,
-            next: 0,
         }
     }
-    pub fn cancellation(&self) -> Arc<AtomicBool> {
-        self.cancel.clone()
+
+    #[cfg(test)]
+    pub(in crate::tui) fn new_for_test(
+        scripts: Arc<std::result::Result<ScriptConfig, String>>,
+        tx: UiTx,
+        term: TerminalClient,
+    ) -> Self {
+        Self::new(
+            scripts,
+            [CoreSection::default(), CoreSection::default()],
+            tx,
+            term,
+            CancelToken::new().unwrap(),
+        )
     }
+
+    pub fn has_scripts(&self) -> bool {
+        self.scripts.is_ok()
+    }
+
     pub fn is_busy(&self) -> bool {
-        self.active.is_some() || self.awaiting.is_some()
+        self.active.is_some()
     }
+
     pub fn submit(&mut self, core: CoreType, request: ActionRequest) -> Result<()> {
         self.enqueue(Job::Script(core, request))
     }
+
     pub fn switch_core(&mut self, src: CoreType, dst: CoreType) -> Result<()> {
         ensure!(src != dst, "Already using {dst}");
         self.enqueue(Job::SwitchCore(src, dst))
     }
+
     pub fn check_profile(&mut self, profile: Profile) -> Result<()> {
         self.enqueue(Job::Check(profile))
     }
+
     pub fn apply_profile(&mut self, profile: Profile, require_check: bool) -> Result<()> {
         self.enqueue(Job::ApplyProfile {
             profile,
             require_check,
         })
     }
+
+    /// Re-apply an updated active profile: preempts a background `status_core` query immediately
+    /// or queues in `pending_user` if another user command is active.
+    pub fn apply_profile_background(&mut self, profile: Profile) -> Result<()> {
+        ensure!(!self.closing, "Commands are shutting down");
+        let job = Job::ApplyProfile {
+            profile,
+            require_check: false,
+        };
+        if let Some(active) = &mut self.active {
+            if active.query {
+                active.discard = true;
+                self.cancel.cancel();
+            }
+            self.pending_user = Some(job);
+            return Ok(());
+        }
+        self.start(job);
+        Ok(())
+    }
+
     fn enqueue(&mut self, job: Job) -> Result<()> {
         ensure!(!self.closing, "Commands are shutting down");
         if let Some(active) = &mut self.active {
@@ -276,7 +307,7 @@ impl Commands {
             }
             if active.query && !job.is_query() && self.pending_user.is_none() {
                 active.discard = true;
-                self.cancel.store(true, Ordering::Release);
+                self.cancel.cancel();
                 self.pending_user = Some(job);
                 return Ok(());
             }
@@ -285,110 +316,127 @@ impl Commands {
         self.start(job);
         Ok(())
     }
+
     fn start(&mut self, job: Job) {
-        self.next += 1;
-        let id = self.next;
-        self.cancel
-            .store(command::shutdown_requested(), Ordering::Release);
+        self.cancel.reset();
         let cancel = self.cancel.clone();
         let scripts = Arc::clone(&self.scripts);
-        let done = Arc::new(AtomicBool::new(false));
-        let worker_done = Arc::clone(&done);
+        let sections = Arc::clone(&self.sections);
+        let tx = self.tx.clone();
+        let term = self.term.clone();
+        let query = job.is_query();
+        let copy = job.is_copy();
         self.active = Some(Active {
-            id,
-            query: job.is_query(),
-            copy: job.is_copy(),
+            query,
+            copy,
             discard: false,
-            done,
             worker: thread::spawn(move || {
-                let _finish = FinishGuard(worker_done);
-                job.execute(id, &scripts, &cancel)
+                let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    job.execute(&scripts, &sections, &term, &cancel)
+                }))
+                .unwrap_or_else(|_| CommandEvent::Failed {
+                    error: "Command worker panicked".into(),
+                });
+                tx.command_done(event);
             }),
         });
     }
-    pub fn poll(&mut self) -> Option<CommandEvent> {
-        if !self.active.as_ref()?.done.load(Ordering::Acquire) {
-            return None;
-        }
-        let active = self.active.take().unwrap();
-        let event = active
-            .worker
-            .join()
-            .unwrap_or_else(|_| CommandEvent::Failed {
-                task: active.id,
-                error: "Command worker panicked".into(),
-            });
-        self.awaiting = Some(active.id);
+
+    /// Reap the finished worker when `UiMsg::CommandDone` arrives.
+    /// Returns `None` if the worker was a preempted query whose result must be discarded.
+    pub(in crate::tui) fn finish(&mut self, event: CommandEvent) -> Option<CommandEvent> {
+        let active = self.active.take()?;
+        let _ = active.worker.join();
         if active.discard {
-            // Discard only after reaping the worker; the next job cannot observe
-            // an old status result after it has started.
-            drop(event);
-            self.acknowledge(active.id);
+            self.start_pending();
             None
         } else {
             Some(event)
         }
     }
-    pub fn acknowledge(&mut self, task: TaskId) {
-        if self.awaiting != Some(task) {
-            return;
-        }
-        self.awaiting = None;
+
+    /// Launch any queued `pending_user` job after `App` has processed the prior `CommandEvent`.
+    pub(in crate::tui) fn start_pending(&mut self) {
         if !self.closing
+            && self.active.is_none()
             && let Some(job) = self.pending_user.take()
         {
             self.start(job);
         }
     }
+
     pub fn cancel(&mut self) {
         self.pending_user = None;
-        self.cancel.store(true, Ordering::Release);
+        self.cancel.cancel();
     }
+
     pub fn begin_shutdown(&mut self) {
         self.closing = true;
         self.cancel();
     }
-    pub fn is_drained(&self) -> bool {
-        !self.is_busy() && self.pending_user.is_none()
-    }
-}
-impl Drop for Commands {
-    fn drop(&mut self) {
+
+    /// Event-driven shutdown: cancels any in-flight command and waits on `UiRx` for completion
+    /// without polling sleeps.
+    pub(in crate::tui) async fn shutdown(&mut self, rx: &mut UiRx) {
         self.begin_shutdown();
-        // Terminal acquire and Enter waits observe cancel without needing App.
+        while self.is_busy() {
+            match rx.recv().await {
+                Some(UiMsg::CommandDone(event)) => {
+                    let _ = self.finish(event);
+                }
+                Some(UiMsg::TerminalLease(req)) => req.cancel(),
+                Some(_) => {}
+                None => break,
+            }
+        }
         if let Some(active) = self.active.take() {
             let _ = active.worker.join();
         }
     }
 }
+
+impl Drop for Commands {
+    fn drop(&mut self) {
+        self.begin_shutdown();
+        if let Some(active) = self.active.take() {
+            let _ = active.worker.join();
+        }
+    }
+}
+
 fn run(
-    task: TaskId,
+    term: &TerminalClient,
     core: CoreType,
     id: &str,
     phase: ExecPhase,
     spec: CommandSpec,
-    cancel: &AtomicBool,
+    cancel: &CancelToken,
 ) -> CommandResult<ProcessOutput> {
+    let cancel_flag = cancel.flag();
     match phase {
-        ExecPhase::Background => command::run(spec, cancel),
-        ExecPhase::Interactive { escalated } => super::term::with_terminal(
-            task,
+        ExecPhase::Background => command::run(spec, &cancel_flag),
+        ExecPhase::Interactive { escalated } => term.with_terminal(
             cancel,
             |output: &ProcessOutput| !escalated || !output.status.success(),
-            || service::run_with_banners(core, id, phase, spec, cancel),
+            || service::run_with_banners(core, id, phase, spec, &cancel_flag),
         ),
     }
 }
 
-/// Called only by App on the render thread, before it acknowledges the event.
-pub fn present(
+/// Present a finished script action on the UI thread.
+pub(in crate::tui) fn present(
+    tx: &UiTx,
     target: &ScriptTarget,
     result: Result<ActionResult>,
 ) -> Result<Option<&'static str>> {
-    present_action(target, result?)
+    present_action(tx, target, result?)
 }
 
-pub fn present_action(target: &ScriptTarget, result: ActionResult) -> Result<Option<&'static str>> {
+pub(in crate::tui) fn present_action(
+    tx: &UiTx,
+    target: &ScriptTarget,
+    result: ActionResult,
+) -> Result<Option<&'static str>> {
     let ActionResult::Completed { display, process } = result else {
         return Ok(None);
     };
@@ -427,7 +475,7 @@ pub fn present_action(target: &ScriptTarget, result: ActionResult) -> Result<Opt
     if !diagnostic.is_empty() {
         super::popup::Confirm::title(title)
             .with_prompt(diagnostic)
-            .build_and_send();
+            .send(tx);
     }
     Ok((target.copy && display == OutputMode::RawStdout).then_some(
         if output.captured.stdout.is_empty() {
@@ -441,114 +489,93 @@ pub fn present_action(target: &ScriptTarget, result: ActionResult) -> Result<Opt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
+    use crate::tui::bus::UiBus;
+    use crate::tui::term::Coordinator;
+    use std::sync::mpsc;
+
+    fn test_commands() -> (Commands, UiRx, Coordinator) {
+        let (tx, rx) = UiBus::channel();
+        let (coordinator, client) = Coordinator::new(tx.clone());
+        let commands = Commands::new_for_test(
+            Arc::new(Err("Scripts have not been initialized".into())),
+            tx,
+            client,
+        );
+        (commands, rx, coordinator)
+    }
+
     fn fake_query(commands: &mut Commands) -> mpsc::Sender<()> {
         let (send, receive) = mpsc::channel();
-        let done = Arc::new(AtomicBool::new(false));
-        let worker_done = Arc::clone(&done);
-        commands.next = 1;
+        let tx = commands.tx.clone();
         commands.active = Some(Active {
-            id: 1,
             query: true,
             copy: false,
             discard: false,
-            done,
             worker: thread::spawn(move || {
-                let _finish = FinishGuard(worker_done);
                 receive.recv().unwrap();
-                CommandEvent::Status {
-                    task: 1,
+                tx.command_done(CommandEvent::Status {
                     core: CoreType::Mihomo,
                     result: Ok(StatusReport {
                         state: scripts::ServiceState::Active,
                         diagnostic: None,
                     }),
-                }
+                });
             }),
         });
         send
     }
-    fn wait_finished(commands: &Commands) {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !commands
-            .active
-            .as_ref()
-            .unwrap()
-            .done
-            .load(Ordering::Acquire)
-        {
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-    #[test]
-    fn completion_holds_slot_until_app_acknowledges() {
-        let mut commands = Commands::default();
-        fake_query(&mut commands).send(()).unwrap();
-        wait_finished(&commands);
-        let event = commands.poll().unwrap();
-        assert!(commands.is_busy());
-        assert!(
-            commands
-                .submit(CoreType::Mihomo, ActionRequest::Run("custom".into()))
-                .is_err()
-        );
-        commands.acknowledge(event.task() + 1);
-        assert!(commands.is_busy());
-        commands.acknowledge(event.task());
-        assert!(!commands.is_busy());
-    }
-    #[test]
-    fn user_request_waits_for_preempted_query_to_be_reaped_and_discarded() {
-        let mut commands = Commands::default();
+
+    #[tokio::test]
+    async fn user_request_preempts_query_and_runs_after_discard() {
+        let (mut commands, mut rx, _coord) = test_commands();
         let release = fake_query(&mut commands);
         commands
             .submit(CoreType::Mihomo, ActionRequest::Run("custom".into()))
             .unwrap();
-        assert!(commands.cancel.load(Ordering::Acquire));
-        assert_eq!(commands.active.as_ref().unwrap().id, 1);
-        assert!(commands.poll().is_none());
+        assert!(commands.cancel.is_cancelled());
+        assert!(commands.is_busy());
         release.send(()).unwrap();
-        wait_finished(&commands);
+
+        let Some(UiMsg::CommandDone(event)) = rx.recv().await else {
+            panic!("expected CommandDone");
+        };
         assert!(
-            commands.poll().is_none(),
+            commands.finish(event).is_none(),
             "preempted report must not reach App"
         );
-        assert_eq!(commands.active.as_ref().unwrap().id, 2);
-        commands.begin_shutdown();
-        wait_finished(&commands);
-        if let Some(event) = commands.poll() {
-            commands.acknowledge(event.task());
-        }
-        assert!(commands.is_drained());
+        // Queued user job should now be active.
+        assert!(commands.is_busy());
+        commands.shutdown(&mut rx).await;
+        assert!(!commands.is_busy());
+        assert!(commands.pending_user.is_none());
     }
-    #[test]
-    fn shutdown_drops_pending_work_before_reaping_query() {
-        let mut commands = Commands::default();
+
+    #[tokio::test]
+    async fn shutdown_drops_pending_work_before_reaping_query() {
+        let (mut commands, mut rx, _coord) = test_commands();
         let release = fake_query(&mut commands);
         commands
             .submit(CoreType::Mihomo, ActionRequest::Copy("text".into()))
             .unwrap();
         commands.begin_shutdown();
         release.send(()).unwrap();
-        wait_finished(&commands);
-        assert!(commands.poll().is_none());
-        assert!(commands.is_drained());
+        commands.shutdown(&mut rx).await;
+        assert!(!commands.is_busy());
+        assert!(commands.pending_user.is_none());
         assert!(
             commands
                 .submit(CoreType::Mihomo, ActionRequest::Status)
                 .is_err()
         );
     }
+
     #[test]
     fn failed_terminal_output_never_reaches_terminal_and_silent_hides_it() {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt;
         #[cfg(windows)]
         use std::os::windows::process::ExitStatusExt;
+        let tx = UiTx::noop();
         let target = ScriptTarget {
             core: CoreType::Mihomo,
             id: "copy".into(),
@@ -573,7 +600,7 @@ mod tests {
                     },
                 }),
             });
-            let text = present(&target, result).unwrap_err().to_string();
+            let text = present(&tx, &target, result).unwrap_err().to_string();
             assert!(!text.contains('\x1b'));
             assert_eq!(text.contains("diagnostic"), display != OutputMode::Silent);
             assert_eq!(text.contains("private"), display != OutputMode::Silent);
@@ -586,6 +613,7 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         #[cfg(windows)]
         use std::os::windows::process::ExitStatusExt;
+        let tx = UiTx::noop();
         let target = ScriptTarget {
             core: CoreType::Singbox,
             id: "reload_core".into(),
@@ -604,6 +632,6 @@ mod tests {
                 },
             }),
         });
-        assert_eq!(present(&target, result).unwrap(), None);
+        assert_eq!(present(&tx, &target, result).unwrap(), None);
     }
 }

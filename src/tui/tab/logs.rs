@@ -252,7 +252,12 @@ struct RawLogMessage {
     payload: Option<String>,
 }
 
-fn queue_log_message(text: &str, pending: &Mutex<Vec<LogEntry>>, control: &Mutex<LogControl>) {
+fn queue_log_message(
+    text: &str,
+    pending: &Mutex<Vec<LogEntry>>,
+    control: &Mutex<LogControl>,
+    ui: &UiTx,
+) {
     // Do not retain messages while paused or when the core is not ready.
     if !control.lock().unwrap().can_connect() {
         return;
@@ -275,6 +280,8 @@ fn queue_log_message(text: &str, pending: &Mutex<Vec<LogEntry>>, control: &Mutex
             let overflow = queue.len() - LOG_BUFFER_SIZE;
             queue.drain(..overflow);
         }
+        drop(queue);
+        ui.logs_arrived();
     }
 }
 
@@ -283,6 +290,7 @@ fn read_log_messages(
     control: &Mutex<LogControl>,
     connected_level: &str,
     pending: &Mutex<Vec<LogEntry>>,
+    ui: &UiTx,
 ) {
     loop {
         // Exit immediately if paused, core became unavailable, or desired level changed.
@@ -294,7 +302,7 @@ fn read_log_messages(
                 if !control.lock().unwrap().active_for(connected_level) {
                     return;
                 }
-                queue_log_message(&text, pending, control);
+                queue_log_message(&text, pending, control, ui);
             }
             Ok(tungstenite::Message::Close(_)) => return,
             Err(tungstenite::Error::Io(ref e))
@@ -316,6 +324,8 @@ fn spawn_ws_logs(
     secret: Option<String>,
     pending: Arc<Mutex<Vec<LogEntry>>>,
     control: Arc<(Mutex<LogControl>, Condvar)>,
+    monitor: MonitorView,
+    ui: UiTx,
 ) {
     std::thread::spawn(move || {
         let ws_scheme = if controller.starts_with("https") {
@@ -338,7 +348,7 @@ fn spawn_ws_logs(
                 guard.level.clone()
             };
 
-            if monitor::status().ready().is_err() {
+            if monitor.status().ready().is_err() {
                 let mut ctrl = lock.lock().unwrap();
                 ctrl.ready = false;
                 ctrl.paused = true;
@@ -358,11 +368,11 @@ fn spawn_ws_logs(
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                     }
 
-                    read_log_messages(|| ws.read(), lock, &current_level, &pending);
+                    read_log_messages(|| ws.read(), lock, &current_level, &pending, &ui);
                     let _ = ws.close(None);
                 }
                 Err(e) => {
-                    if lock.lock().unwrap().can_connect() && monitor::status().ready().is_ok() {
+                    if lock.lock().unwrap().can_connect() && monitor.status().ready().is_ok() {
                         log::warn!("WebSocket connect error: {e}");
                     }
                 }
@@ -386,19 +396,19 @@ impl Page for Logs {
     const TITLE: &str = "Logs";
     const TICK: Option<Duration> = Some(Duration::from_secs(1));
 
-    fn tick_enabled(&self) -> bool {
+    fn tick_enabled(&self, _monitor: &MonitorView) -> bool {
         !self.control.0.lock().unwrap().paused
     }
 
-    fn on_event(&mut self, event: &Event, _cx: &mut Cx<Self>) {
+    fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
         match event {
-            Event::Init => self.connect(),
+            Event::Init => self.connect(cx.monitor().clone(), cx.ui().clone()),
             Event::Tick => self.drain(),
             Event::Shown | Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
-                if monitor::status().ready().is_ok() {
+                if cx.monitor().status().ready().is_ok() {
                     self.drain();
                 }
-                self.check_core();
+                self.check_core(cx.monitor());
             }
             _ => {}
         }
@@ -423,12 +433,10 @@ impl Page for Logs {
                 }
             }
             Action::Search => {
+                let ui = cx.ui().clone();
                 async move {
                     let filter = tri!(
-                        Input::new()
-                            .with_title("Filter".to_owned())
-                            .build_and_send()
-                            .await,
+                        Input::new().with_title("Filter".to_owned()).send(&ui).await,
                         or_cancel
                     );
                     wrapper(move |content: &mut Logs| {
@@ -441,7 +449,7 @@ impl Page for Logs {
                 let now_paused = {
                     let (lock, cvar) = &*self.control;
                     let mut ctrl = lock.lock().unwrap();
-                    ctrl.ready = monitor::status().ready().is_ok();
+                    ctrl.ready = cx.monitor().status().ready().is_ok();
                     ctrl.paused = !ctrl.paused;
                     let now_paused = ctrl.paused;
                     drop(ctrl);
@@ -454,10 +462,11 @@ impl Page for Logs {
             }
             Action::FzfFind => {
                 let (names, ids) = self.finder_snapshot();
+                let ui = cx.ui().clone();
                 async move {
                     let selected = FzfFinder::new(names)
                         .with_title("Find Log")
-                        .build_and_send()
+                        .send(&ui)
                         .await
                         .unwrap_or_default();
                     wrapper(move |content: &mut Logs| {
@@ -479,7 +488,14 @@ impl Page for Logs {
         }
     }
 
-    fn render(&self, f: &mut Frame, area: Rect, _state: &mut Self::State, _focused: bool) {
+    fn render(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        _state: &mut Self::State,
+        _focused: bool,
+        _monitor: &MonitorView,
+    ) {
         // Tick and other callbacks may have changed the buffer after confirmation.
         if let Some(id) = self.jump_target.take()
             && let Some(index) = self
@@ -548,7 +564,7 @@ impl Logs {
         }
     }
 
-    fn connect(&mut self) {
+    fn connect(&mut self, monitor: MonitorView, ui: UiTx) {
         if self.ws_pending.is_some() {
             return;
         }
@@ -556,9 +572,9 @@ impl Logs {
         self.ws_pending = Some(Arc::clone(&pending));
         let controller = CONFIG.controller_for_core().to_owned();
         let secret = CONFIG.secret_for_core().map(|s| s.to_owned());
-        self.control.0.lock().unwrap().ready = monitor::status().ready().is_ok();
+        self.control.0.lock().unwrap().ready = monitor.status().ready().is_ok();
         let control = Arc::clone(&self.control);
-        spawn_ws_logs(controller, secret, pending, control);
+        spawn_ws_logs(controller, secret, pending, control, monitor, ui);
         self.error = Some("Log capture is paused".to_owned());
     }
 
@@ -581,9 +597,9 @@ impl Logs {
 
     /// Keep the subscription level independent of core availability and configuration.
     /// When unavailable, clear logs and pause; when ready, clear the error.
-    fn check_core(&mut self) {
+    fn check_core(&mut self, monitor: &MonitorView) {
         let (lock, cvar) = &*self.control;
-        if let Err(reason) = monitor::status().ready() {
+        if let Err(reason) = monitor.status().ready() {
             {
                 let mut ctrl = lock.lock().unwrap();
                 ctrl.ready = false;
@@ -650,6 +666,7 @@ mod tests {
     fn unavailable_core_discards_stream_messages() {
         let pending = Mutex::new(Vec::new());
         let control = active_control("info");
+        let ui = UiTx::noop();
         read_log_messages(
             || {
                 // Core transitions to unavailable while read() is returning a frame.
@@ -661,13 +678,15 @@ mod tests {
             &control,
             "info",
             &pending,
+            &ui,
         );
         assert!(pending.lock().unwrap().is_empty());
     }
 
     #[test]
     fn unavailable_core_clears_pending_logs_without_changing_subscription() {
-        assert!(monitor::status().ready().is_err());
+        let monitor = MonitorView::default();
+        assert!(monitor.status().ready().is_err());
         let pending = Arc::new(Mutex::new(Vec::new()));
         let mut logs = Logs {
             ws_pending: Some(Arc::clone(&pending)),
@@ -679,7 +698,7 @@ mod tests {
         logs.drain();
         queue("pending", &pending, &logs.control.0);
 
-        logs.check_core();
+        logs.check_core(&monitor);
 
         assert!(logs.buffer.is_empty());
         assert!(pending.lock().unwrap().is_empty());
@@ -691,12 +710,17 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_level_survives_tab_and_core_config_events() {
-        let mut host = crate::tui::page::Host::<Logs>::default();
-        assert_eq!(host.page().control.0.lock().unwrap().level, "info");
-        host.handle_action(
-            Action::ToggleDebug,
-            &mut crate::tui::commands::Commands::default(),
+        let mut host =
+            crate::tui::page::Host::<Logs>::default_with(UiTx::noop(), MonitorView::default());
+        let (tx, _rx) = crate::tui::bus::UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let mut commands = crate::tui::commands::Commands::new_for_test(
+            Arc::new(Err("no scripts".into())),
+            tx,
+            client,
         );
+        assert_eq!(host.page().control.0.lock().unwrap().level, "info");
+        host.handle_action(Action::ToggleDebug, &mut commands);
         for event in [
             Event::Hidden,
             Event::Shown,
@@ -721,6 +745,7 @@ mod tests {
     #[test]
     fn stream_state_changes_are_detected_on_messages_and_timeouts() {
         use tungstenite::{Error, Message};
+        let ui = UiTx::noop();
         for response in [
             Ok(Message::Text(r#"{"type":"info","payload":"busy"}"#.into())),
             Ok(Message::Ping(Vec::new().into())),
@@ -744,6 +769,7 @@ mod tests {
                 &control,
                 "info",
                 &pending,
+                &ui,
             );
             assert_eq!(reads, 1);
             assert!(!control.lock().unwrap().paused);
@@ -762,6 +788,7 @@ mod tests {
             &control,
             "info",
             &pending,
+            &ui,
         );
         assert_eq!(reads, 1);
         assert!(pending.lock().unwrap().is_empty());
@@ -769,6 +796,7 @@ mod tests {
 
     #[test]
     fn state_changed_during_connect_is_detected_before_reading() {
+        let ui = UiTx::noop();
         for ctrl in [
             LogControl {
                 paused: false,
@@ -791,6 +819,7 @@ mod tests {
                 &Mutex::new(ctrl),
                 "info",
                 &Mutex::new(Vec::new()),
+                &ui,
             );
         }
     }
@@ -808,6 +837,8 @@ mod tests {
             None,
             Arc::clone(&pending),
             Arc::clone(&control),
+            MonitorView::default(),
+            UiTx::noop(),
         );
 
         // Paused + offline (startup default), and unpaused while still offline: zero connections.
@@ -825,7 +856,7 @@ mod tests {
 
     fn queue(payload: &str, pending: &Mutex<Vec<LogEntry>>, control: &Mutex<LogControl>) {
         let text = serde_json::json!({"type": "info", "payload": payload}).to_string();
-        queue_log_message(&text, pending, control);
+        queue_log_message(&text, pending, control, &UiTx::noop());
     }
 
     #[test]
@@ -895,10 +926,11 @@ mod tests {
     }
 
     fn draw(logs: &Logs) {
+        let monitor = MonitorView::default();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
         terminal
-            .draw(|frame| logs.render(frame, frame.area(), &mut (), true))
+            .draw(|frame| logs.render(frame, frame.area(), &mut (), true, &monitor))
             .unwrap();
     }
 

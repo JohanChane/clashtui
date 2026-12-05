@@ -277,6 +277,18 @@ impl Config {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn ensure_test_init() {
+    let _ = _CONFIG.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!(
+            "clashtui-shared-test-cfg-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        Config::load_for_test(root).expect("test config init failed")
+    });
+}
+
 pub const DEFAULT_HTTP_TIMEOUT: u64 = 5;
 
 pub fn init(base_path: Option<PathBuf>) -> Result<()> {

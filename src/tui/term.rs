@@ -1,21 +1,15 @@
-use super::commands::TaskId;
+use super::bus::UiTx;
 use super::input::InputReader;
 use crate::command::{CommandError, CommandResult};
-use anyhow::{Context, Result, bail};
-use std::time::Duration;
+use anyhow::{Context, Result};
 use std::{
     io::Write,
     sync::{
-        Mutex, MutexGuard,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
 };
-use tokio::sync::{mpsc as async_mpsc, oneshot};
-
-static TERMINAL_LOCK: Mutex<()> = Mutex::new(());
-static COORDINATOR: Mutex<Option<async_mpsc::UnboundedSender<Request>>> = Mutex::new(None);
-static EXTERNAL: AtomicBool = AtomicBool::new(false);
+use tokio::sync::{oneshot, watch};
 
 mod raw_mode {
     #[cfg(unix)]
@@ -56,6 +50,230 @@ mod raw_mode {
             let _ = restore();
             original_hook(panic);
         }));
+    }
+}
+
+/// RAII guard for the TUI raw-mode + alternate-screen session.
+/// Guarantees terminal restoration on normal exit, `Err` return, or panic.
+pub(in crate::tui) struct TerminalSession {
+    restored: bool,
+}
+
+impl TerminalSession {
+    pub fn enter() -> Result<Self> {
+        raw_mode::setup()?;
+        raw_mode::set_panic_hook();
+        Ok(Self { restored: false })
+    }
+
+    pub fn restore(&mut self) -> Result<()> {
+        if !self.restored {
+            self.restored = true;
+            raw_mode::restore()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        if !self.restored {
+            self.restored = true;
+            let _ = raw_mode::restore();
+        }
+    }
+}
+
+#[cfg(unix)]
+struct CancelWake {
+    read_fd: std::os::fd::OwnedFd,
+    write_fd: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+impl CancelWake {
+    fn new() -> std::io::Result<Self> {
+        use std::os::fd::FromRawFd;
+
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let read_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) };
+        let write_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[1]) };
+        for fd in [fds[0], fds[1]] {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            if fd_flags < 0
+                || unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) } < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(Self { read_fd, write_fd })
+    }
+
+    fn signal(&self) {
+        use std::os::fd::AsRawFd;
+        let byte = 1u8;
+        let _ = unsafe { libc::write(self.write_fd.as_raw_fd(), (&byte as *const u8).cast(), 1) };
+    }
+
+    fn drain(&self) {
+        use std::os::fd::AsRawFd;
+        let mut buf = [0u8; 64];
+        loop {
+            let n =
+                unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+        }
+    }
+
+    fn raw_fd(&self) -> libc::c_int {
+        use std::os::fd::AsRawFd;
+        self.read_fd.as_raw_fd()
+    }
+}
+
+#[cfg(windows)]
+struct CancelWake {
+    handle: isize,
+}
+
+#[cfg(windows)]
+impl CancelWake {
+    fn new() -> std::io::Result<Self> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            handle: handle as isize,
+        })
+    }
+
+    fn signal(&self) {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::Threading::SetEvent;
+        unsafe {
+            let _ = SetEvent(self.handle as HANDLE);
+        }
+    }
+
+    fn drain(&self) {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::Threading::ResetEvent;
+        unsafe {
+            let _ = ResetEvent(self.handle as HANDLE);
+        }
+    }
+
+    fn raw_handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.handle as windows_sys::Win32::Foundation::HANDLE
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CancelWake {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        unsafe {
+            let _ = CloseHandle(self.handle as HANDLE);
+        }
+    }
+}
+
+struct CancelInner {
+    flag: Arc<AtomicBool>,
+    watch: watch::Sender<bool>,
+    waiter: Mutex<Option<Arc<Condvar>>>,
+    wake: CancelWake,
+}
+
+/// Event-driven cancellation token shared by `Commands`, `Signals`, and terminal handoffs.
+/// Avoids polling loops across async `tokio::select!`, blocking condvars, and OS terminal waits.
+#[derive(Clone)]
+pub(in crate::tui) struct CancelToken(Arc<CancelInner>);
+
+impl CancelToken {
+    pub fn new() -> Result<Self> {
+        let wake = CancelWake::new().context("Failed to create cancel wake handle")?;
+        let (watch, _) = watch::channel(false);
+        Ok(Self(Arc::new(CancelInner {
+            flag: Arc::new(AtomicBool::new(false)),
+            watch,
+            waiter: Mutex::new(None),
+            wake,
+        })))
+    }
+
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0.flag)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.flag.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.0.flag.store(true, Ordering::Release);
+        self.notify();
+    }
+
+    /// Propagate an external update to `flag()` (e.g., from a signal handler) to all waiters.
+    pub fn notify(&self) {
+        let cancelled = self.is_cancelled();
+        self.0.watch.send_replace(cancelled);
+        if cancelled {
+            self.0.wake.signal();
+        }
+        if let Some(cvar) = self.0.waiter.lock().unwrap().as_ref() {
+            cvar.notify_all();
+        }
+    }
+
+    pub fn reset(&self) {
+        let shutdown = crate::command::shutdown_requested();
+        self.0.flag.store(shutdown, Ordering::Release);
+        if shutdown {
+            self.0.wake.signal();
+        } else {
+            self.0.wake.drain();
+        }
+        self.0.watch.send_replace(shutdown);
+    }
+
+    pub async fn cancelled(&self) {
+        let mut rx = self.0.watch.subscribe();
+        let _ = rx.wait_for(|&cancelled| cancelled).await;
+    }
+
+    fn set_waiter(&self, cvar: Option<Arc<Condvar>>) {
+        *self.0.waiter.lock().unwrap() = cvar;
+    }
+
+    #[cfg(unix)]
+    fn wake_fd(&self) -> libc::c_int {
+        self.0.wake.raw_fd()
+    }
+
+    #[cfg(windows)]
+    fn wake_handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.0.wake.raw_handle()
+    }
+}
+
+struct WaiterGuard<'a>(&'a CancelToken);
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set_waiter(None);
     }
 }
 
@@ -118,68 +336,217 @@ impl TerminalState {
     }
 }
 
-pub fn setup() -> Result<()> {
-    raw_mode::setup()?;
-    raw_mode::set_panic_hook();
-    Ok(())
+struct LeaseReply {
+    slot: Mutex<Option<CommandResult<TerminalState>>>,
+    cvar: Arc<Condvar>,
 }
 
-pub fn teardown() {
-    let _ = raw_mode::restore();
+impl LeaseReply {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slot: Mutex::new(None),
+            cvar: Arc::new(Condvar::new()),
+        })
+    }
+
+    fn send(&self, value: CommandResult<TerminalState>) -> bool {
+        let mut slot = self.slot.lock().unwrap();
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(value);
+        self.cvar.notify_all();
+        true
+    }
 }
 
-#[cfg(unix)]
-pub(crate) fn is_external() -> bool {
-    EXTERNAL.load(Ordering::SeqCst)
-}
-
-pub(super) struct Request {
-    task: TaskId,
-    ready: mpsc::SyncSender<CommandResult<TerminalState>>,
+pub(in crate::tui) struct LeaseRequest {
+    reply: Arc<LeaseReply>,
     released: oneshot::Receiver<()>,
 }
 
-pub(super) struct Coordinator {
-    requests: async_mpsc::UnboundedReceiver<Request>,
+impl LeaseRequest {
+    pub fn cancel(self) {
+        self.reply.send(Err(CommandError::cancelled()));
+    }
+}
+
+/// Clonable handle passed to `Commands` and `Signals` to request exclusive terminal leases.
+#[derive(Clone)]
+pub(in crate::tui) struct TerminalClient {
+    tx: UiTx,
+    lock: Arc<Mutex<()>>,
+    external: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
+}
+
+impl TerminalClient {
+    pub fn is_external(&self) -> bool {
+        self.external.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub fn set_external_for_test(&self, active: bool) {
+        self.external.store(active, Ordering::Release);
+    }
+
+    pub fn with_terminal<T>(
+        &self,
+        cancel: &CancelToken,
+        pause_on_ok: impl FnOnce(&T) -> bool,
+        job: impl FnOnce() -> CommandResult<T>,
+    ) -> CommandResult<T> {
+        let lease = self.acquire(cancel)?;
+        if cancel.is_cancelled() {
+            return Err(CommandError::cancelled());
+        }
+        let result = job();
+        if let Err(error) = lease.normal_modes.restore() {
+            return Err(match result {
+                Err(original) => original.with_cleanup(error),
+                Ok(_) => CommandError::io(error),
+            });
+        }
+        if let Err(error) = &result {
+            eprintln!("{error}");
+        }
+        if should_pause(
+            &result,
+            pause_on_ok,
+            cancel.is_cancelled(),
+            crate::command::shutdown_requested(),
+        ) {
+            println!("Press Enter to return to clashtui...");
+            let _ = std::io::stdout().flush();
+            if let Err(error) = wait_for_enter(cancel) {
+                return Err(match result {
+                    Err(original) => original.with_cleanup(error),
+                    Ok(_) => CommandError::io(error),
+                });
+            }
+        }
+        drop(lease);
+        result
+    }
+
+    #[cfg(unix)]
+    pub(super) fn suspend(&self, cancel: &CancelToken) -> Result<()> {
+        let _lease = self.acquire(cancel)?;
+        if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    fn acquire(&self, cancel: &CancelToken) -> CommandResult<TerminalLease> {
+        if cancel.is_cancelled() || self.closed.load(Ordering::Acquire) {
+            return Err(CommandError::cancelled());
+        }
+        let _guard = match self.lock.try_lock() {
+            Ok(lock) => lock,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(CommandError::io(anyhow::anyhow!(
+                    "Another terminal operation is running"
+                )));
+            }
+        };
+        let reply = LeaseReply::new();
+        let (release, released) = oneshot::channel();
+        cancel.set_waiter(Some(Arc::clone(&reply.cvar)));
+        let _waiter_guard = WaiterGuard(cancel);
+
+        if self
+            .tx
+            .terminal_lease(LeaseRequest {
+                reply: Arc::clone(&reply),
+                released,
+            })
+            .is_err()
+        {
+            return Err(CommandError::cancelled());
+        }
+
+        let mut slot = reply.slot.lock().unwrap();
+        let normal_modes = loop {
+            if let Some(result) = slot.take() {
+                break result?;
+            }
+            if cancel.is_cancelled() || self.closed.load(Ordering::Acquire) {
+                // Mark slot cancelled so a late handoff sees the request was abandoned.
+                *slot = Some(Err(CommandError::cancelled()));
+                return Err(CommandError::cancelled());
+            }
+            slot = reply.cvar.wait(slot).unwrap();
+        };
+        drop(slot);
+        drop(_waiter_guard);
+
+        if cancel.is_cancelled() {
+            return Err(CommandError::cancelled());
+        }
+        Ok(TerminalLease {
+            _lock: Arc::clone(&self.lock),
+            release: Some(release),
+            normal_modes,
+        })
+    }
+}
+
+struct TerminalLease {
+    _lock: Arc<Mutex<()>>,
+    release: Option<oneshot::Sender<()>>,
+    normal_modes: TerminalState,
+}
+
+impl Drop for TerminalLease {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
+    }
+}
+
+/// Main-loop side of terminal handoff, paired 1:1 with a [`TerminalClient`].
+pub(in crate::tui) struct Coordinator {
+    external: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
 }
 
 impl Coordinator {
-    pub fn register() -> Result<Self> {
-        let (sender, requests) = async_mpsc::unbounded_channel();
-        let mut current = COORDINATOR.lock().unwrap_or_else(|e| e.into_inner());
-        if current.is_some() {
-            bail!("Terminal coordinator already registered");
-        }
-        *current = Some(sender);
-        Ok(Self { requests })
-    }
-
-    pub async fn next(&mut self) -> Option<Request> {
-        self.requests.recv().await
+    pub fn new(tx: UiTx) -> (Self, TerminalClient) {
+        let external = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicBool::new(false));
+        let client = TerminalClient {
+            tx,
+            lock: Arc::new(Mutex::new(())),
+            external: Arc::clone(&external),
+            closed: Arc::clone(&closed),
+        };
+        (Self { external, closed }, client)
     }
 
     pub fn close(&mut self) {
-        *COORDINATOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.requests.close();
-        while let Ok(request) = self.requests.try_recv() {
-            let _ = request.ready.send(Err(CommandError::cancelled()));
-        }
+        self.closed.store(true, Ordering::Release);
     }
 
     pub async fn handoff(
         &mut self,
-        request: Request,
+        request: LeaseRequest,
         input: &mut InputReader,
-        cancel: &AtomicBool,
+        cancel: &CancelToken,
     ) -> Result<()> {
-        log::trace!("Terminal handoff for task {}", request.task);
+        if self.closed.load(Ordering::Acquire) || cancel.is_cancelled() {
+            request.cancel();
+            return Ok(());
+        }
         let paused = tokio::select! {
             result = input.pause() => result,
-            _ = wait_cancel(cancel) => Err(CommandError::cancelled().into()),
+            _ = cancel.cancelled() => Err(CommandError::cancelled().into()),
         };
         if let Err(error) = paused {
             input.resume();
-            let _ = request.ready.send(Err(CommandError::io(error)));
+            request.reply.send(Err(CommandError::io(error)));
             return Ok(());
         }
         let state = match raw_mode::restore().and_then(|()| TerminalState::capture()) {
@@ -187,18 +554,21 @@ impl Coordinator {
             Err(error) => {
                 let _ = raw_mode::setup();
                 input.resume();
-                let _ = request.ready.send(Err(CommandError::io(error)));
+                request.reply.send(Err(CommandError::io(error)));
                 return Ok(());
             }
         };
-        let mut restore = RestoreTerminal(Some(state.clone()));
-        EXTERNAL.store(true, Ordering::SeqCst);
-        if !cancel.load(Ordering::Acquire) && request.ready.send(Ok(state)).is_ok() {
+        let mut restore = RestoreTerminal {
+            state: Some(state.clone()),
+            external: Arc::clone(&self.external),
+        };
+        self.external.store(true, Ordering::SeqCst);
+        if !cancel.is_cancelled() && request.reply.send(Ok(state)) {
             // Draw and input polling stay stopped until the worker releases ownership.
             let _ = request.released.await;
         }
-        EXTERNAL.store(false, Ordering::SeqCst);
-        let modes = restore.0.take().unwrap().restore();
+        self.external.store(false, Ordering::SeqCst);
+        let modes = restore.state.take().unwrap().restore();
         let setup = raw_mode::setup();
         input.resume();
         modes.context("Failed to restore terminal modes")?;
@@ -210,95 +580,22 @@ impl Coordinator {
 impl Drop for Coordinator {
     fn drop(&mut self) {
         self.close();
-        EXTERNAL.store(false, Ordering::SeqCst);
+        self.external.store(false, Ordering::SeqCst);
     }
 }
 
-struct RestoreTerminal(Option<TerminalState>);
+struct RestoreTerminal {
+    state: Option<TerminalState>,
+    external: Arc<AtomicBool>,
+}
+
 impl Drop for RestoreTerminal {
     fn drop(&mut self) {
-        if let Some(state) = self.0.take() {
-            EXTERNAL.store(false, Ordering::SeqCst);
+        if let Some(state) = self.state.take() {
+            self.external.store(false, Ordering::SeqCst);
             let _ = state.restore();
             let _ = raw_mode::setup();
         }
-    }
-}
-
-struct TerminalLease {
-    _lock: MutexGuard<'static, ()>,
-    tui: TuiLease,
-}
-
-struct TuiLease {
-    release: Option<oneshot::Sender<()>>,
-    normal_modes: TerminalState,
-}
-
-impl TerminalLease {
-    fn acquire(task: TaskId, cancel: &AtomicBool) -> CommandResult<Self> {
-        if cancel.load(Ordering::Acquire) {
-            return Err(CommandError::cancelled());
-        }
-        let lock = match TERMINAL_LOCK.try_lock() {
-            Ok(lock) => lock,
-            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                return Err(CommandError::io(anyhow::anyhow!(
-                    "Another terminal operation is running"
-                )));
-            }
-        };
-        let coordinator = COORDINATOR
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let coordinator = coordinator.ok_or_else(CommandError::cancelled)?;
-        let (ready, receiver) = mpsc::sync_channel(1);
-        let (release, released) = oneshot::channel();
-        coordinator
-            .send(Request {
-                task,
-                ready,
-                released,
-            })
-            .map_err(|_| CommandError::cancelled())?;
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err(CommandError::cancelled());
-            }
-            match receiver.recv_timeout(Duration::from_millis(10)) {
-                Ok(result) => {
-                    let normal_modes = result?;
-                    if cancel.load(Ordering::Acquire) {
-                        return Err(CommandError::cancelled());
-                    }
-                    return Ok(Self {
-                        _lock: lock,
-                        tui: TuiLease {
-                            release: Some(release),
-                            normal_modes,
-                        },
-                    });
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => (),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CommandError::cancelled()),
-            }
-        }
-    }
-}
-
-impl Drop for TerminalLease {
-    fn drop(&mut self) {
-        if let Some(release) = self.tui.release.take() {
-            let _ = release.send(());
-        }
-    }
-}
-
-async fn wait_cancel(cancel: &AtomicBool) {
-    while !cancel.load(Ordering::Acquire) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -317,56 +614,8 @@ fn should_pause<T>(
     }
 }
 
-pub fn with_terminal<T>(
-    task: TaskId,
-    cancel: &AtomicBool,
-    pause_on_ok: impl FnOnce(&T) -> bool,
-    job: impl FnOnce() -> CommandResult<T>,
-) -> CommandResult<T> {
-    let lease = TerminalLease::acquire(task, cancel)?;
-    if cancel.load(Ordering::Acquire) {
-        return Err(CommandError::cancelled());
-    }
-    let result = job();
-    if let Err(error) = lease.tui.normal_modes.restore() {
-        return Err(match result {
-            Err(original) => original.with_cleanup(error),
-            Ok(_) => CommandError::io(error),
-        });
-    }
-    if let Err(error) = &result {
-        eprintln!("{error}");
-    }
-    if should_pause(
-        &result,
-        pause_on_ok,
-        cancel.load(Ordering::Acquire),
-        crate::command::shutdown_requested(),
-    ) {
-        println!("Press Enter to return to clashtui...");
-        let _ = std::io::stdout().flush();
-        if let Err(error) = wait_for_enter(cancel) {
-            return Err(match result {
-                Err(original) => original.with_cleanup(error),
-                Ok(_) => CommandError::io(error),
-            });
-        }
-    }
-    drop(lease);
-    result
-}
-
 #[cfg(unix)]
-pub(super) fn suspend(cancel: &AtomicBool) -> Result<()> {
-    let _lease = TerminalLease::acquire(0, cancel)?;
-    if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn wait_for_enter(cancel: &AtomicBool) -> Result<()> {
+fn wait_for_enter(cancel: &CancelToken) -> Result<()> {
     use std::io::{self, IsTerminal};
     if !io::stdin().is_terminal() {
         return Ok(());
@@ -386,13 +635,21 @@ fn wait_for_enter(cancel: &AtomicBool) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     let _restore = RestoreFlags(flags);
-    while !cancel.load(Ordering::Acquire) {
-        let mut fd = libc::pollfd {
-            fd: libc::STDIN_FILENO,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+    let wake_fd = cancel.wake_fd();
+    while !cancel.is_cancelled() {
+        let mut fds = [
+            libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
         if ready < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
@@ -400,7 +657,10 @@ fn wait_for_enter(cancel: &AtomicBool) -> Result<()> {
             }
             return Err(error.into());
         }
-        if ready > 0 {
+        if fds[1].revents & libc::POLLIN != 0 {
+            break;
+        }
+        if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
             let mut buffer = [0u8; 256];
             let count =
                 unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
@@ -429,21 +689,22 @@ fn wait_for_enter(cancel: &AtomicBool) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn wait_for_enter(cancel: &AtomicBool) -> Result<()> {
+fn wait_for_enter(cancel: &CancelToken) -> Result<()> {
     use std::io::{self, IsTerminal};
     use windows_sys::Win32::{
-        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::WAIT_OBJECT_0,
         System::{
             Console::{GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, STD_INPUT_HANDLE},
-            Threading::WaitForSingleObject,
+            Threading::{INFINITE, WaitForMultipleObjects},
         },
     };
     if !io::stdin().is_terminal() {
         return Ok(());
     }
     let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-    while !cancel.load(Ordering::Acquire) {
-        match unsafe { WaitForSingleObject(input, 50) } {
+    let handles = [input, cancel.wake_handle()];
+    while !cancel.is_cancelled() {
+        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } {
             WAIT_OBJECT_0 => {
                 let mut record = INPUT_RECORD::default();
                 let mut read = 0;
@@ -458,7 +719,7 @@ fn wait_for_enter(cancel: &AtomicBool) -> Result<()> {
                     return Ok(());
                 }
             }
-            WAIT_TIMEOUT => (),
+            x if x == WAIT_OBJECT_0 + 1 => break,
             _ => return Err(io::Error::last_os_error().into()),
         }
     }
@@ -468,51 +729,51 @@ fn wait_for_enter(cancel: &AtomicBool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    static SERIAL: Mutex<()> = Mutex::new(());
+    use crate::tui::bus::{UiBus, UiMsg};
 
-    #[test]
-    fn waiting_handoff_cancels_without_a_main_loop_acknowledgement() {
-        let _serial = SERIAL.lock().unwrap();
-        let mut coordinator = Coordinator::register().unwrap();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let task_cancel = cancel.clone();
+    #[tokio::test]
+    async fn waiting_handoff_cancels_immediately_without_main_loop_ack() {
+        let (tx, mut rx) = UiBus::channel();
+        let (_coordinator, client) = Coordinator::new(tx);
+        let cancel = CancelToken::new().unwrap();
+        let worker_cancel = cancel.clone();
         let worker = std::thread::spawn(move || {
-            with_terminal(
-                42,
-                &task_cancel,
+            client.with_terminal(
+                &worker_cancel,
                 |_| true,
                 || -> CommandResult<()> { panic!("cancelled job started") },
             )
         });
-        let request = coordinator.requests.blocking_recv().unwrap();
-        assert_eq!(request.task, 42);
-        cancel.store(true, Ordering::Release);
+        let Some(UiMsg::TerminalLease(request)) = rx.recv().await else {
+            panic!("expected TerminalLease");
+        };
+        cancel.cancel();
         assert_eq!(
             worker.join().unwrap().unwrap_err().kind,
             crate::command::CommandErrorKind::Cancelled
         );
-        // A late coordinator cannot authorize a worker which already cancelled.
-        assert!(request.ready.send(Err(CommandError::cancelled())).is_err());
+        // A late coordinator cannot authorize a worker that already cancelled.
+        assert!(!request.reply.send(Err(CommandError::cancelled())));
     }
-    #[test]
-    fn coordinator_close_unblocks_queued_handoff_as_cancelled() {
-        let _serial = SERIAL.lock().unwrap();
-        let mut coordinator = Coordinator::register().unwrap();
-        let worker = std::thread::spawn(|| {
-            with_terminal(
-                43,
-                &AtomicBool::new(false),
+
+    #[tokio::test]
+    async fn coordinator_close_unblocks_queued_handoff_as_cancelled() {
+        let (tx, mut rx) = UiBus::channel();
+        let (mut coordinator, client) = Coordinator::new(tx);
+        let cancel = CancelToken::new().unwrap();
+        let worker_cancel = cancel.clone();
+        let worker = std::thread::spawn(move || {
+            client.with_terminal(
+                &worker_cancel,
                 |_| true,
                 || -> CommandResult<()> { panic!("closed coordinator started job") },
             )
         });
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while coordinator.requests.is_empty() {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let Some(UiMsg::TerminalLease(request)) = rx.recv().await else {
+            panic!("expected TerminalLease");
+        };
         coordinator.close();
+        request.cancel();
         assert_eq!(
             worker.join().unwrap().unwrap_err().kind,
             crate::command::CommandErrorKind::Cancelled
@@ -537,12 +798,12 @@ mod tests {
         let err_io: CommandResult<std::process::ExitStatus> =
             Err(CommandError::io(anyhow::anyhow!("boom")));
 
-        // interactive: true (escalated = false) pauses on both success and failure.
+        // mode: "interactive" (escalated = false) pauses on both success and failure.
         assert!(should_pause(&ok_zero, |_| true, false, false));
         assert!(should_pause(&ok_fail, |_| true, false, false));
         assert!(should_pause(&err_io, |_| true, false, false));
 
-        // interactive: "auto" escalated skips pause on exit 0, keeps pause on nonzero/error.
+        // mode: "auto" escalated skips pause on exit 0, keeps pause on nonzero/error.
         assert!(!should_pause(&ok_zero, |s| !s.success(), false, false));
         assert!(should_pause(&ok_fail, |s| !s.success(), false, false));
         assert!(should_pause(&err_io, |s| !s.success(), false, false));

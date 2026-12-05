@@ -2,7 +2,9 @@ use ratatui::layout::{Constraint::Ratio, Layout};
 use ratatui::prelude::{Frame, Rect};
 
 use super::{Host, Page};
+use crate::tui::bus::UiTx;
 use crate::tui::event::Event;
+use crate::tui::monitor::MonitorView;
 
 /// Two-pane container. Deliver events to both panes and actions only to the focused pane.
 pub struct Split<L: Page, R: Page> {
@@ -18,17 +20,19 @@ pub enum Side {
     Right,
 }
 
-impl<L: Page + Default, R: Page + Default> Default for Split<L, R> {
-    fn default() -> Self {
+impl<L: Page, R: Page> Split<L, R> {
+    pub(in crate::tui) fn default_with(ui: UiTx, monitor: MonitorView) -> Self
+    where
+        L: Default,
+        R: Default,
+    {
         Self {
-            left: Host::default(),
-            right: Host::default(),
+            left: Host::default_with(ui.clone(), monitor.clone()),
+            right: Host::default_with(ui, monitor),
             focus: Side::Left,
         }
     }
-}
 
-impl<L: Page, R: Page> Split<L, R> {
     pub fn deliver(&mut self, event: &Event) {
         self.left.deliver(event);
         self.right.deliver(event);

@@ -21,10 +21,11 @@ impl Proxies {
             .iter()
             .map(|(_, index)| self.selection_key(&ListState::default().with_selected(Some(*index))))
             .collect();
+        let ui = cx.ui().clone();
         async move {
             let selected = FzfFinder::new(names)
                 .with_title(prompt.into())
-                .build_and_send()
+                .send(&ui)
                 .await
                 .unwrap_or_default();
             // Map fzf positional index back to tree index
@@ -43,7 +44,7 @@ impl Proxies {
 
 impl Proxies {
     pub fn select_inline(&mut self, group: String, node: String, cx: &mut Cx<Self>) {
-        if self.unavailable() {
+        if self.unavailable(cx.monitor()) {
             return;
         }
         let t_secs = crate::config::CONFIG.http_timeout().max(1) + 3;
@@ -81,7 +82,7 @@ impl Proxies {
     }
 
     pub fn test_delay(&mut self, name: String, ntype: NodeType, cx: &mut Cx<Self>) {
-        if self.unavailable() {
+        if self.unavailable(cx.monitor()) {
             return;
         }
         let timeout = crate::config::CONFIG.http_timeout() * 1000;
@@ -195,7 +196,7 @@ impl Proxies {
     }
 
     pub fn test_all_delay(&mut self, cx: &mut Cx<Self>) {
-        if self.unavailable() {
+        if self.unavailable(cx.monitor()) {
             return;
         }
         let folders: Vec<String> = self
@@ -289,8 +290,8 @@ impl Proxies {
         .spawn_at(cx);
     }
 
-    fn unavailable(&mut self) -> bool {
-        match monitor::status().ready() {
+    fn unavailable(&mut self, monitor: &MonitorView) -> bool {
+        match monitor.status().ready() {
             Ok(()) => false,
             Err(reason) => {
                 self.proxies = proxies::ProxyCatalog::default();
@@ -302,7 +303,7 @@ impl Proxies {
     }
 
     pub fn reload(&mut self, cx: &mut Cx<Self>) {
-        if self.unavailable() {
+        if self.unavailable(cx.monitor()) {
             return;
         }
         async {

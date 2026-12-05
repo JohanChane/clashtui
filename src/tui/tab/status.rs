@@ -64,8 +64,8 @@ impl Page for Status {
     const TITLE: &str = "Status";
     const TICK: Option<Duration> = Some(Duration::from_secs(5));
 
-    fn tick_enabled(&self) -> bool {
-        monitor::status().ready().is_ok()
+    fn tick_enabled(&self, monitor: &MonitorView) -> bool {
+        monitor.status().ready().is_ok()
     }
 
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
@@ -76,7 +76,7 @@ impl Page for Status {
                 if matches!(event, Event::Core(CoreEvent::ConfigChanged)) {
                     self.inbound_stamp = None;
                 }
-                match monitor::status() {
+                match cx.monitor().status() {
                     CoreStatus::Ready { version } => {
                         self.version = Some(version);
                         self.error = None;
@@ -93,7 +93,14 @@ impl Page for Status {
         match action {}
     }
 
-    fn render(&self, f: &mut Frame, area: Rect, _state: &mut Self::State, _focused: bool) {
+    fn render(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        _state: &mut Self::State,
+        _focused: bool,
+        _monitor: &MonitorView,
+    ) {
         let block = Block::bordered()
             .border_style(Theme::get().section("status").border)
             .title(Self::TITLE);

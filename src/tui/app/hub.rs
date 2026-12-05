@@ -1,8 +1,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::config::CoreType;
 use crate::scripts::ScriptConfig;
+use crate::tui::bus::UiTx;
 use crate::tui::event::Event;
+use crate::tui::monitor::MonitorView;
 use crate::tui::tab::TuiTab;
 use crate::tui::tab::prelude::*;
 
@@ -13,16 +16,21 @@ pub(in crate::tui::app) struct Hub {
 }
 
 impl Hub {
-    pub fn new(scripts: Arc<Result<ScriptConfig, String>>) -> Self {
+    pub fn new(
+        core: CoreType,
+        scripts: Arc<Result<ScriptConfig, String>>,
+        ui: UiTx,
+        monitor: MonitorView,
+    ) -> Self {
         Self {
             tabs: vec![
-                StatusTab::default().into(),
-                FileTab::default().into(),
-                ProxiesTab::default().into(),
-                ConnectionsTab::default().into(),
-                LogsTab::default().into(),
-                SettingsTab::default().into(),
-                CoreSrvCtlTab::new(scripts).into(),
+                StatusTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                FileTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                ProxiesTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                ConnectionsTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                LogsTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                SettingsTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                CoreSrvCtlTab::new(core, scripts, ui, monitor).into(),
             ],
             shown: 0,
         }

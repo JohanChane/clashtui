@@ -34,9 +34,27 @@ pub fn execute_script(
     cancel: &AtomicBool,
     run: impl FnMut(ExecPhase, CommandSpec) -> CommandResult<ProcessOutput>,
 ) -> Result<ActionResult> {
+    execute_script_in(
+        config,
+        core,
+        CONFIG.cfg_file.section(core),
+        request,
+        cancel,
+        run,
+    )
+}
+
+pub fn execute_script_in(
+    config: &ScriptConfig,
+    core: CoreType,
+    section: &crate::config::CoreSection,
+    request: ActionRequest,
+    cancel: &AtomicBool,
+    run: impl FnMut(ExecPhase, CommandSpec) -> CommandResult<ProcessOutput>,
+) -> Result<ActionResult> {
     let env = ScriptEnv {
         core,
-        section: CONFIG.cfg_file.section(core),
+        section,
         stdin_is_terminal: std::io::stdin().is_terminal(),
     };
     config.execute(env, request, cancel, || resolve_core_proxy_port(core), run)

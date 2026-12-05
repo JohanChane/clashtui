@@ -23,10 +23,10 @@ impl Confirm {
             title,
         )
     }
-    pub fn err(e: impl std::fmt::Display) {
+    pub(in crate::tui) fn err(ui: &UiTx, e: impl std::fmt::Display) {
         Self::title("Error".to_owned())
             .with_prompt(e.to_string())
-            .build_and_send();
+            .send(ui);
     }
 }
 

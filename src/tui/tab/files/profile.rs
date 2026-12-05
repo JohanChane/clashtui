@@ -2,7 +2,7 @@ use crate::functions::file::profile::db;
 use crate::functions::http;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, atomic::Ordering};
+use std::sync::Mutex;
 
 use ratatui::style::Style;
 
@@ -182,6 +182,7 @@ pub(super) struct Profile {
     atime: Vec<String>,
     filter: Option<String>,
     updating: HashSet<String>,
+    updating_since: Option<std::time::Instant>,
     jump_target: Cell<Option<String>>,
 }
 
@@ -224,6 +225,7 @@ impl Page for Profile {
     }
 
     fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State) {
+        let ui = cx.ui().clone();
         let commands = cx.commands();
         match action {
             Action::CopySubscription
@@ -257,7 +259,7 @@ impl Page for Profile {
                     }
                 })();
                 if let Err(error) = result {
-                    Confirm::err(format!("{error:#}"));
+                    Confirm::err(&ui, format!("{error:#}"));
                 }
             }
             Action::Switch => {}
@@ -269,31 +271,44 @@ impl Page for Profile {
             Action::Operation(action) => match action {
                 Operation::Traffic => {
                     let name = get_name!(self, state);
-                    actions::show_traffic(name).spawn_at(cx);
+                    actions::show_traffic(name, ui).spawn_at(cx);
                 }
                 Operation::FzfFind => {
                     let items = self.items.clone();
-                    actions::fzf_find(items).spawn_at(cx)
+                    actions::fzf_find(items, ui).spawn_at(cx)
                 }
-                Operation::Import => action.act(String::new()).spawn_at(cx),
+                Operation::Import => action.act(String::new(), ui).spawn_at(cx),
                 Operation::UpdateAll => {
+                    if !self.items.is_empty() {
+                        self.updating_since
+                            .get_or_insert_with(std::time::Instant::now);
+                    }
                     for name in &self.items {
                         self.updating.insert(name.clone());
                     }
-                    actions::update_all(self.items.clone()).spawn_at(cx)
+                    actions::update_all(self.items.clone(), ui).spawn_at(cx)
                 }
                 _ => {
                     let name = get_name!(self, state);
                     if matches!(action, Operation::Update) {
+                        self.updating_since
+                            .get_or_insert_with(std::time::Instant::now);
                         self.updating.insert(name.clone());
                     }
-                    action.act(name).spawn_at(cx)
+                    action.act(name, ui).spawn_at(cx)
                 }
             },
         }
     }
 
-    fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, is_focused: bool) {
+    fn render(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        state: &mut Self::State,
+        is_focused: bool,
+        _monitor: &MonitorView,
+    ) {
         if let Some(name) = self.jump_target.take()
             && let Some(index) = self.items.iter().position(|item| item == &name)
         {
@@ -332,8 +347,10 @@ impl Page for Profile {
 
         let current =
             crate::config::CONFIG.current_profile_name(crate::config::CONFIG.current_core());
-        let spinner_chars = ['/', '-', '\\', '|'];
-        let spinner_idx = (crate::tui::app::SPINNER_FRAME.load(Ordering::Relaxed) as usize) % 4;
+        let spin = spinner_char(
+            self.updating_since
+                .map_or(0, |since| (since.elapsed().as_millis() / 100) as u8),
+        );
 
         let iter = self
             .items
@@ -344,7 +361,7 @@ impl Page for Profile {
                 let mut spans = Vec::with_capacity(5);
 
                 if self.updating.contains(value.as_str()) {
-                    spans.push(Span::raw(format!("{} ", spinner_chars[spinner_idx])));
+                    spans.push(Span::raw(format!("{spin} ")));
                 } else if current.as_deref() == Some(value.as_str()) {
                     spans.push(Span::raw("* ").style(section.border));
                 } else {
@@ -372,17 +389,17 @@ mod actions {
     use super::*;
 
     impl Operation {
-        pub(super) async fn act(self, name: String) -> CB {
+        pub(super) async fn act(self, name: String, ui: UiTx) -> CB {
             match self {
-                Self::Search => search().await,
-                Self::Import => import().await,
+                Self::Search => search(ui).await,
+                Self::Import => import(ui).await,
                 Self::Edit => unreachable!("Edit is submitted through Commands"),
-                Self::Delete => delete(name).await,
-                Self::Preview => preview(name).await,
-                Self::Update => update(name).await,
+                Self::Delete => delete(name, ui).await,
+                Self::Preview => preview(name, ui).await,
+                Self::Update => update(name, ui).await,
                 Self::Check => unreachable!("Check is submitted through Commands"),
-                Self::ToggleNoPp => toggle_no_pp(name).await,
-                Self::ToggleUpdateWithProxy => toggle_update_with_proxy(name).await,
+                Self::ToggleNoPp => toggle_no_pp(name, ui).await,
+                Self::ToggleUpdateWithProxy => toggle_update_with_proxy(name, ui).await,
                 Self::Traffic => {
                     unreachable!("traffic handled in handle_action directly")
                 }
@@ -395,12 +412,9 @@ mod actions {
     type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
     type C = Profile;
 
-    async fn search() -> CB {
+    async fn search(ui: UiTx) -> CB {
         let filter = tri!(
-            Input::new()
-                .with_title("Filter".to_owned())
-                .build_and_send()
-                .await,
+            Input::new().with_title("Filter".to_owned()).send(&ui).await,
             or_cancel
         );
 
@@ -409,10 +423,10 @@ mod actions {
         })
     }
 
-    pub(super) async fn fzf_find(items: Vec<String>) -> CB {
+    pub(super) async fn fzf_find(items: Vec<String>, ui: UiTx) -> CB {
         let selected = FzfFinder::new(items.clone())
             .with_title("Find Profile")
-            .build_and_send()
+            .send(&ui)
             .await
             .unwrap_or_default();
 
@@ -425,18 +439,15 @@ mod actions {
         })
     }
 
-    async fn import() -> CB {
+    async fn import(ui: UiTx) -> CB {
         let name = tri!(
-            Input::new()
-                .with_title("Name".to_owned())
-                .build_and_send()
-                .await,
+            Input::new().with_title("Name".to_owned()).send(&ui).await,
             or_cancel
         );
         let source = tri!(
             Input::new()
                 .with_title("URL or File Path".to_owned())
-                .build_and_send()
+                .send(&ui)
                 .await,
             or_cancel
         );
@@ -449,58 +460,67 @@ mod actions {
         match import_result {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => {
-                Confirm::err(e);
+                Confirm::err(&ui, e);
                 return do_nothing();
             }
             Err(e) => {
-                Confirm::err(e);
+                Confirm::err(&ui, e);
                 return do_nothing();
             }
         }
 
-        emit(FileEvent::ProfilesChanged);
+        ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn toggle_no_pp(name: String) -> CB {
+    async fn toggle_no_pp(name: String, ui: UiTx) -> CB {
         {
-            let pf = tri!(db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found")));
+            let pf = tri!(
+                &ui,
+                db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found"))
+            );
             if pf.core == crate::config::CoreType::Singbox {
-                Confirm::err(anyhow::anyhow!(
-                    "no_pp is not applicable for sing-box profiles (proxy-provider not supported)"
-                ));
+                Confirm::err(
+                    &ui,
+                    anyhow::anyhow!(
+                        "no_pp is not applicable for sing-box profiles (proxy-provider not supported)"
+                    ),
+                );
                 return do_nothing();
             }
         }
-        tri!(db::toggle_no_pp(&name));
-        emit(FileEvent::ProfilesChanged);
+        tri!(&ui, db::toggle_no_pp(&name));
+        ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn toggle_update_with_proxy(name: String) -> CB {
-        tri!(db::toggle_update_with_proxy(&name));
-        emit(FileEvent::ProfilesChanged);
+    async fn toggle_update_with_proxy(name: String, ui: UiTx) -> CB {
+        tri!(&ui, db::toggle_update_with_proxy(&name));
+        ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn delete(name: String) -> CB {
+    async fn delete(name: String, ui: UiTx) -> CB {
         let rx = Confirm::title("Delete profile?".to_string())
             .with_prompt(format!("Delete {name}?\nEnter to confirm, Esc to cancel"))
-            .build_and_send();
+            .send(&ui);
         if rx.await.is_err() {
             return do_nothing();
         }
 
         let pf = db::get(name).unwrap();
-        tri!(db::remove(pf));
+        tri!(&ui, db::remove(pf));
 
-        emit(FileEvent::ProfilesChanged);
+        ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn preview(name: String) -> CB {
+    async fn preview(name: String, ui: UiTx) -> CB {
         let mut lines = Vec::with_capacity(512);
-        let pf = tri!(db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found: {name}")));
+        let pf = tri!(
+            &ui,
+            db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found: {name}"))
+        );
         lines.push(
             pf.dtype
                 .get_domain()
@@ -508,7 +528,7 @@ mod actions {
         );
         lines.push(Default::default());
 
-        let content = tri!(std::fs::read_to_string(pf.local_path()));
+        let content = tri!(&ui, std::fs::read_to_string(pf.local_path()));
         if content.is_empty() {
             lines.push("Profile file is empty. Please update it.".to_owned());
         } else {
@@ -517,12 +537,12 @@ mod actions {
 
         Confirm::title("Preview".to_owned())
             .with_prompt(lines.join("\n"))
-            .build_and_send();
+            .send(&ui);
 
         do_nothing()
     }
 
-    async fn update(name: String) -> CB {
+    async fn update(name: String, ui: UiTx) -> CB {
         let with_proxy = db::get(&name)
             .map(|pf| pf.update_with_proxy)
             .unwrap_or(false);
@@ -532,10 +552,13 @@ mod actions {
         {
             fetch_traffic_for_url(url, with_proxy);
         }
-        let result = ops::profile::update(db::get(&name).unwrap(), with_proxy).await;
+        let result = ops::profile::update(db::get(&name).unwrap(), with_proxy, ui.clone()).await;
 
         wrapper(move |content: &mut C| {
             content.updating.remove(&name);
+            if content.updating.is_empty() {
+                content.updating_since = None;
+            }
             match result {
                 Ok(upd) => {
                     let mut msg = format!("Updated: {}", upd.name);
@@ -547,20 +570,20 @@ mod actions {
                     }
                     Confirm::title("Updated".to_owned())
                         .with_prompt(msg)
-                        .build_and_send();
+                        .send(&ui);
                 }
-                Err(e) => Confirm::err(e),
+                Err(e) => Confirm::err(&ui, e),
             }
         })
     }
 
-    pub(super) async fn update_all(names: Vec<String>) -> CB {
+    pub(super) async fn update_all(names: Vec<String>, ui: UiTx) -> CB {
         let mut results = Vec::with_capacity(names.len());
         for name in &names {
             let with_proxy = db::get(name)
                 .map(|pf| pf.update_with_proxy)
                 .unwrap_or(false);
-            let result = ops::profile::update(db::get(name).unwrap(), with_proxy).await;
+            let result = ops::profile::update(db::get(name).unwrap(), with_proxy, ui.clone()).await;
             results.push((name.clone(), result));
         }
 
@@ -588,6 +611,9 @@ mod actions {
                     }
                 }
             }
+            if content.updating.is_empty() {
+                content.updating_since = None;
+            }
             let title = if has_errors {
                 "Updated (some failed)"
             } else {
@@ -595,11 +621,11 @@ mod actions {
             };
             Confirm::title(title.to_owned())
                 .with_prompt(msgs.join("\n"))
-                .build_and_send();
+                .send(&ui);
         })
     }
 
-    pub(super) async fn show_traffic(name: String) -> CB {
+    pub(super) async fn show_traffic(name: String, ui: UiTx) -> CB {
         use crate::config::database::ProfileType;
         use crate::functions::file::net_resource::{ExtractNetResources, ResourceSection};
 
@@ -703,7 +729,7 @@ mod actions {
 
         Confirm::dismiss_any("Traffic".to_owned())
             .with_prompt(lines.join("\n"))
-            .build_and_send();
+            .send(&ui);
 
         do_nothing()
     }

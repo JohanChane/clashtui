@@ -9,22 +9,15 @@ mod dev {
     pub use crate::tui::popup::prelude::*;
     pub(crate) use crate::tui::theme::Theme;
 
-    pub(in crate::tui) use crate::tui::event::{CoreEvent, CoreStatus, Event, FileEvent, emit};
+    pub(in crate::tui) use crate::tui::bus::UiTx;
+    pub(in crate::tui) use crate::tui::event::{CoreEvent, CoreStatus, Event, FileEvent};
+    pub(in crate::tui) use crate::tui::monitor::MonitorView;
+    pub(in crate::tui) use crate::tui::ops;
     pub(in crate::tui) use crate::tui::page::{Cx, FutureSetExt, Page, do_nothing, wrapper};
-    pub(in crate::tui) use crate::tui::utils::human_bytes;
-    pub(in crate::tui) use crate::tui::{monitor, ops};
+    pub(in crate::tui) use crate::tui::utils::{human_bytes, spinner_char};
 }
 
 macro_rules! tri {
-    ($e:expr) => {
-        match $e {
-            Ok(v) => v,
-            Err(e) => {
-                Confirm::err(e);
-                return do_nothing();
-            }
-        }
-    };
     ($e:expr, or_cancel) => {
         match $e {
             Ok(v) => v,
@@ -43,12 +36,31 @@ macro_rules! tri {
             }
         }
     };
+    ($ui:expr, $e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(e) => {
+                Confirm::err($ui, e);
+                return do_nothing();
+            }
+        }
+    };
 }
 
 macro_rules! newtype_tab {
     ($(#[$m:meta])* $tab:ident($inner:ident), $scope:ident) => {
+        newtype_tab!($(#[$m])* $tab($inner), $scope, custom);
+        impl $tab {
+            pub(in crate::tui) fn with_ctx(
+                ui: crate::tui::bus::UiTx,
+                monitor: crate::tui::monitor::MonitorView,
+            ) -> Self {
+                Self(crate::tui::page::Host::default_with(ui, monitor))
+            }
+        }
+    };
+    ($(#[$m:meta])* $tab:ident($inner:ident), $scope:ident, custom) => {
         $(#[$m])*
-        #[derive(Default)]
         pub struct $tab(crate::tui::page::Host<$inner>);
         impl crate::tui::tab::TuiTab for $tab {
             fn title(&self) -> &'static str { $inner::TITLE }
@@ -83,8 +95,15 @@ macro_rules! newtype_tab {
     };
     (@no_action $(#[$m:meta])* $tab:ident($inner:ident)) => {
         $(#[$m])*
-        #[derive(Default)]
         pub struct $tab(crate::tui::page::Host<$inner>);
+        impl $tab {
+            pub(in crate::tui) fn with_ctx(
+                ui: crate::tui::bus::UiTx,
+                monitor: crate::tui::monitor::MonitorView,
+            ) -> Self {
+                Self(crate::tui::page::Host::default_with(ui, monitor))
+            }
+        }
         impl crate::tui::tab::TuiTab for $tab {
             fn title(&self) -> &'static str { $inner::TITLE }
             fn input_scope(&self) -> crate::tui::key::Scope { crate::tui::key::Scope::App }

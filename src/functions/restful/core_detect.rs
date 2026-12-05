@@ -58,11 +58,6 @@ pub fn probe_core(core: CoreType) -> Result<(CoreType, String)> {
     )
 }
 
-/// Probe `GET /version` for the currently selected core.
-pub fn probe() -> Result<(CoreType, String)> {
-    probe_core(CONFIG.current_core())
-}
-
 /// Verify that the running API at `expected`'s controller actually serves `expected`.
 pub fn ensure_core_matches(expected: CoreType) -> Result<String> {
     let (running, version) = probe_core(expected)?;

@@ -97,6 +97,7 @@ impl Page for Template {
     }
 
     fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State) {
+        let ui = cx.ui().clone();
         let commands = cx.commands();
         match action {
             Action::CopyPath | Action::Operation(Operation::Edit | Operation::EditProviders) => {
@@ -125,7 +126,7 @@ impl Page for Template {
                     )
                 })();
                 if let Err(error) = result {
-                    Confirm::err(format!("{error:#}"));
+                    Confirm::err(&ui, format!("{error:#}"));
                 }
             }
             Action::Switch => {}
@@ -139,19 +140,26 @@ impl Page for Template {
                 match action {
                     Operation::FzfFind => {
                         let items = self.items.clone();
-                        actions::fzf_find(items).spawn_at(cx);
+                        actions::fzf_find(items, ui).spawn_at(cx);
                     }
                     _ => {
                         let name = get_name!(self, state);
                         log::debug!("Template::Operation name={name}");
-                        action.act(name).spawn_at(cx);
+                        action.act(name, ui).spawn_at(cx);
                     }
                 }
             }
         }
     }
 
-    fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, is_focused: bool) {
+    fn render(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        state: &mut Self::State,
+        is_focused: bool,
+        _monitor: &MonitorView,
+    ) {
         if let Some(name) = self.jump_target.take()
             && let Some(index) = self.items.iter().position(|item| item == &name)
         {
@@ -211,8 +219,9 @@ impl Page for Template {
 
 impl Template {
     fn reload(&mut self, cx: &mut Cx<Self>) {
-        async {
-            let templates = tri!(get_all_templates());
+        let ui = cx.ui().clone();
+        async move {
+            let templates = tri!(&ui, get_all_templates());
             wrapper(move |content: &mut Self| content.items = templates)
         }
         .spawn_at(cx);
@@ -223,14 +232,14 @@ mod actions {
     use super::*;
 
     impl Operation {
-        pub(super) async fn act(self, name: String) -> CB {
+        pub(super) async fn act(self, name: String, ui: UiTx) -> CB {
             match self {
-                Self::Generate => generate(name).await,
-                Self::Delete => delete(name).await,
+                Self::Generate => generate(name, ui).await,
+                Self::Delete => delete(name, ui).await,
                 Self::Edit => unreachable!("Edit is submitted through Commands"),
                 Self::EditProviders => unreachable!("Edit is submitted through Commands"),
-                Self::Preview => preview(name).await,
-                Self::Search => search().await,
+                Self::Preview => preview(name, ui).await,
+                Self::Search => search(ui).await,
                 Self::FzfFind => unreachable!("FzfFind handled directly"),
             }
         }
@@ -239,7 +248,7 @@ mod actions {
     type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
     type C = Template;
 
-    async fn generate(name: String) -> CB {
+    async fn generate(name: String, ui: UiTx) -> CB {
         let profile_name = format!("{name}.tpl");
         let core = crate::config::CONFIG.current_core();
         match tokio::task::spawn_blocking(move || apply_template(core, &name, &profile_name, false))
@@ -247,22 +256,22 @@ mod actions {
         {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
-                Confirm::err(e);
+                Confirm::err(&ui, e);
                 return do_nothing();
             }
             Err(e) => {
-                Confirm::err(e);
+                Confirm::err(&ui, e);
                 return do_nothing();
             }
         }
-        emit(FileEvent::ProfilesChanged);
+        ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn delete(name: String) -> CB {
+    async fn delete(name: String, ui: UiTx) -> CB {
         let rx = Confirm::title("Delete template?".to_string())
             .with_prompt(format!("Delete {name}?\nEnter to confirm, Esc to cancel"))
-            .build_and_send();
+            .send(&ui);
         if rx.await.is_err() {
             return do_nothing();
         }
@@ -272,20 +281,20 @@ mod actions {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                Confirm::err(e);
+                Confirm::err(&ui, e);
                 return do_nothing();
             }
         }
 
-        let templates = tri!(get_all_templates());
+        let templates = tri!(&ui, get_all_templates());
         wrapper(move |content: &mut C| {
             content.items = templates;
         })
     }
 
-    async fn preview(name: String) -> CB {
+    async fn preview(name: String, ui: UiTx) -> CB {
         let path = crate::config::templates_dir(crate::config::CONFIG.current_core()).join(&name);
-        let content = tri!(std::fs::read_to_string(&path));
+        let content = tri!(&ui, std::fs::read_to_string(&path));
         let prompt = if content.is_empty() {
             "Template file is empty.".to_owned()
         } else {
@@ -293,16 +302,13 @@ mod actions {
         };
         Confirm::title(format!("Preview: {name}"))
             .with_prompt(prompt)
-            .build_and_send();
+            .send(&ui);
         do_nothing()
     }
 
-    async fn search() -> CB {
+    async fn search(ui: UiTx) -> CB {
         let filter = tri!(
-            Input::new()
-                .with_title("Filter".to_owned())
-                .build_and_send()
-                .await,
+            Input::new().with_title("Filter".to_owned()).send(&ui).await,
             or_cancel
         );
 
@@ -311,10 +317,10 @@ mod actions {
         })
     }
 
-    pub(super) async fn fzf_find(items: Vec<String>) -> CB {
+    pub(super) async fn fzf_find(items: Vec<String>, ui: UiTx) -> CB {
         let selected = FzfFinder::new(items.clone())
             .with_title("Find Template")
-            .build_and_send()
+            .send(&ui)
             .await
             .unwrap_or_default();
 
@@ -340,16 +346,17 @@ mod tests {
             ..Template::default()
         };
         let mut state = ListState::default().with_selected(Some(0));
+        let monitor = MonitorView::default();
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
         content.jump_target.set(Some("second".into()));
         terminal
-            .draw(|frame| content.render(frame, frame.area(), &mut state, true))
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &monitor))
             .unwrap();
         assert_eq!(state.selected(), Some(1));
 
         content.jump_target.set(Some("removed".into()));
         terminal
-            .draw(|frame| content.render(frame, frame.area(), &mut state, true))
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &monitor))
             .unwrap();
         assert_eq!(state.selected(), Some(1));
     }

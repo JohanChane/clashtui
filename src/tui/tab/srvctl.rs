@@ -6,11 +6,20 @@ use crate::{
 use ratatui::widgets::ListItem;
 use std::sync::Arc;
 
-newtype_tab!(CoreSrvCtlTab(SrvCtlContent), Srvctl);
+newtype_tab!(CoreSrvCtlTab(SrvCtlContent), Srvctl, custom);
 
 impl CoreSrvCtlTab {
-    pub fn new(scripts: Arc<Result<ScriptConfig, String>>) -> Self {
-        Self(crate::tui::page::Host::new(SrvCtlContent::new(scripts)))
+    pub(in crate::tui) fn new(
+        core: CoreType,
+        scripts: Arc<Result<ScriptConfig, String>>,
+        ui: UiTx,
+        monitor: MonitorView,
+    ) -> Self {
+        Self(crate::tui::page::Host::new(
+            SrvCtlContent::new(core, scripts),
+            ui,
+            monitor,
+        ))
     }
 }
 
@@ -53,16 +62,19 @@ struct SrvCtlContent {
 
 impl Default for SrvCtlContent {
     fn default() -> Self {
-        Self::new(Arc::new(Err("Scripts have not been initialized".into())))
+        Self::new(
+            CoreType::default(),
+            Arc::new(Err("Scripts have not been initialized".into())),
+        )
     }
 }
 
 impl SrvCtlContent {
-    fn new(scripts: Arc<Result<ScriptConfig, String>>) -> Self {
+    fn new(core: CoreType, scripts: Arc<Result<ScriptConfig, String>>) -> Self {
         Self {
             scripts,
             entries: Vec::new(),
-            core: CoreType::default(),
+            core,
             error: None,
         }
     }
@@ -76,7 +88,6 @@ impl Page for SrvCtlContent {
         if *event != Event::Init {
             return;
         }
-        self.core = crate::config::CONFIG.current_core();
         match self.scripts.as_ref() {
             Ok(config) => self.entries = config.menu(self.core).cloned().collect(),
             Err(error) => self.error = Some(error.clone()),
@@ -86,6 +97,7 @@ impl Page for SrvCtlContent {
         if self.error.is_some() {
             return;
         }
+        let ui = cx.ui().clone();
         let commands = cx.commands();
         if state.selected().is_none() {
             state.select(Some(0));
@@ -103,19 +115,26 @@ impl Page for SrvCtlContent {
                 if state.selected() == Some(self.entries.len()) {
                     let dst = CoreType::ALL[1 - self.core.index()];
                     if let Err(error) = commands.switch_core(self.core, dst) {
-                        Confirm::err(format!("Failed to switch core to {dst}: {error:#}"));
+                        Confirm::err(&ui, format!("Failed to switch core to {dst}: {error:#}"));
                     }
                 } else if let Some(entry) =
                     state.selected().and_then(|index| self.entries.get(index))
                     && let Err(error) =
                         commands.submit(self.core, ActionRequest::Run(entry.id.clone()))
                 {
-                    Confirm::err(format!("{error:#}"));
+                    Confirm::err(&ui, format!("{error:#}"));
                 }
             }
         }
     }
-    fn render(&self, frame: &mut Frame, area: Rect, state: &mut Self::State, _: bool) {
+    fn render(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        state: &mut Self::State,
+        _: bool,
+        monitor: &MonitorView,
+    ) {
         use ratatui::{
             text::{Line, Span},
             widgets::Paragraph,
@@ -130,7 +149,7 @@ impl Page for SrvCtlContent {
             if !status.is_empty() {
                 status.push(Span::raw("   "));
             }
-            let report = monitor::service_status(core);
+            let report = monitor.service_status(core);
             let label = match report {
                 None => "...",
                 Some(Err(())) => "unknown",

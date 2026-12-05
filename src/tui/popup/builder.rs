@@ -1,4 +1,5 @@
-use super::{Instance, Msg, PAIR, Prompt};
+use super::{Instance, Msg, Prompt};
+use crate::tui::bus::UiTx;
 use tokio::sync::oneshot::{Receiver, channel};
 
 pub struct MsgBuilder<C> {
@@ -22,7 +23,7 @@ impl<C: Msg<Result = R> + Send + 'static, R: Send + 'static> MsgBuilder<C> {
             ..self
         }
     }
-    pub fn build_and_send(self) -> Receiver<R> {
+    pub(in crate::tui) fn send(self, ui: &UiTx) -> Receiver<R> {
         let (tx, rx) = channel();
 
         let Self {
@@ -39,9 +40,7 @@ impl<C: Msg<Result = R> + Send + 'static, R: Send + 'static> MsgBuilder<C> {
             is_focus_prompt: false,
         };
 
-        PAIR.0.send(Box::new(cell)).unwrap();
-        crate::tui::app::WAKE_UI.notify_one();
-
+        ui.popup(Box::new(cell));
         rx
     }
 }

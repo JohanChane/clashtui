@@ -26,9 +26,7 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
         .title(Proxies::TITLE);
 
     let spinner_str = content.testing_since.map(|since| {
-        let elapsed = since.elapsed().as_millis() as usize;
-        let spinner = ['|', '/', '-', '\\'];
-        let c = spinner[(elapsed / 100) % 4];
+        let c = spinner_char((since.elapsed().as_millis() / 100) as u8);
         let msg = content.error.as_deref().unwrap_or("Testing...");
         format!(" {c} {msg}")
     });

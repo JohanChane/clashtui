@@ -188,8 +188,8 @@ impl Page for Proxies {
     const TITLE: &str = "Proxies";
     const TICK: Option<Duration> = Some(Duration::from_secs(5));
 
-    fn tick_enabled(&self) -> bool {
-        monitor::status().ready().is_ok()
+    fn tick_enabled(&self, monitor: &MonitorView) -> bool {
+        monitor.status().ready().is_ok()
     }
 
     fn is_animating(&self) -> bool {
@@ -297,12 +297,10 @@ impl Page for Proxies {
             }
             super::Action::TestAllDelay => self.test_all_delay(cx),
             super::Action::Search => {
+                let ui = cx.ui().clone();
                 async move {
                     let filter = tri!(
-                        Input::new()
-                            .with_title("Filter".to_owned())
-                            .build_and_send()
-                            .await,
+                        Input::new().with_title("Filter".to_owned()).send(&ui).await,
                         or_cancel
                     );
                     wrapper(move |content: &mut Self| {
@@ -341,7 +339,14 @@ impl Page for Proxies {
         }
     }
 
-    fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, _focused: bool) {
+    fn render(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        state: &mut Self::State,
+        _focused: bool,
+        _monitor: &MonitorView,
+    ) {
         self.apply_finder_target(state);
         super::render::render(self, f, area, state);
     }
@@ -441,10 +446,11 @@ mod tests {
         state.select(Some(1));
         content.jump_target.set(target);
         content.tree.nodes.pop();
+        let monitor = MonitorView::default();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
         terminal
-            .draw(|frame| content.render(frame, frame.area(), &mut state, true))
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &monitor))
             .unwrap();
         assert_eq!(state.selected(), Some(1));
     }

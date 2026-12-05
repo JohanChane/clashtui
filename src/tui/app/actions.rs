@@ -58,6 +58,7 @@ impl GlobalAction {
     pub(super) fn execute(
         self,
         commands: &mut crate::tui::commands::Commands,
+        ui: &crate::tui::bus::UiTx,
     ) -> anyhow::Result<()> {
         use crate::{config::CONFIG, scripts::ActionRequest};
         let core = CONFIG.current_core();
@@ -75,10 +76,12 @@ impl GlobalAction {
                 ActionRequest::Run(crate::scripts::id::RESTART_CORE.into()),
             ),
             Self::CloseAllConnections => {
-                tokio::task::spawn_blocking(|| {
-                    if let Err(error) = crate::tui::ops::connections::close_all() {
-                        crate::tui::popup::Confirm::err(error);
-                    }
+                let ui = ui.clone();
+                tokio::task::spawn_blocking(move || match crate::tui::ops::connections::close_all(
+                    &ui,
+                ) {
+                    Ok(()) => ui.notice("Closed all connections"),
+                    Err(error) => crate::tui::popup::Confirm::err(&ui, error),
                 });
                 Ok(())
             }

@@ -23,8 +23,13 @@ pub(crate) mod profile;
 pub(crate) mod template;
 
 /// Profile and Template. Focus switch stays at the tab, not inside either page.
-#[derive(Default)]
 pub struct FileTab(crate::tui::page::Split<profile::Profile, template::Template>);
+
+impl FileTab {
+    pub(in crate::tui) fn with_ctx(ui: UiTx, monitor: MonitorView) -> Self {
+        Self(crate::tui::page::Split::default_with(ui, monitor))
+    }
+}
 
 impl crate::tui::tab::TuiTab for FileTab {
     fn title(&self) -> &'static str {
@@ -102,7 +107,14 @@ mod tests {
             "file:\n  profile: [{on: x, action: Preview, desc: Preview profile}]\n  template: [{on: x, action: Generate, desc: Generate profile}]",
         ).unwrap(), "mihomo").unwrap();
         // No await: background file loading is cancelled when this tab is dropped.
-        let mut tab = FileTab::default();
+        let mut tab = FileTab::with_ctx(UiTx::noop(), MonitorView::default());
+        let (tx, _rx) = crate::tui::bus::UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let mut commands = crate::tui::commands::Commands::new_for_test(
+            std::sync::Arc::new(Err("no scripts".into())),
+            tx,
+            client,
+        );
         let mut input = Matcher::new(&maps);
         assert_eq!(tab.input_scope(), Scope::Profile);
         for scope in [Scope::Template, Scope::Profile] {
@@ -110,7 +122,7 @@ mod tests {
             let Match::Execute(action) = input.feed(&"l".parse().unwrap(), current, current) else {
                 panic!("the pane switch must resolve to an action");
             };
-            tab.handle_action(action, &mut crate::tui::commands::Commands::default());
+            tab.handle_action(action, &mut commands);
             assert_eq!(tab.input_scope(), scope);
             let result = input.feed(&"x".parse().unwrap(), scope, scope);
             if scope == Scope::Template {
