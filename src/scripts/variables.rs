@@ -20,6 +20,7 @@ const VARIABLES: [&str; 9] = [
 pub struct ScriptEnv<'a> {
     pub core: CoreType,
     pub section: &'a CoreSection,
+    pub stdin_is_terminal: bool,
 }
 
 pub(super) struct ScriptContext<'a, F> {
@@ -38,23 +39,7 @@ impl<F: FnOnce() -> Result<u16>> ScriptContext<'_, F> {
                 .with_context(|| format!("Failed to resolve ${{{name}}}"))?;
             ensure!(!value.is_empty(), "${{{name}}}: required value is empty");
             ensure!(!value.contains('\0'), "${{{name}}}: NUL is not allowed");
-            Ok(
-                if cfg!(windows)
-                    && matches!(
-                        name,
-                        "root"
-                            | "config_root"
-                            | "core_bin"
-                            | "core_config_dir"
-                            | "core_config_path"
-                            | "path"
-                    )
-                {
-                    sanitize_windows_path(&value)
-                } else {
-                    value
-                },
-            )
+            Ok(value)
         })
     }
 
@@ -103,12 +88,9 @@ impl<F: FnOnce() -> Result<u16>> ScriptContext<'_, F> {
             let mut names = vec![raw.clone()];
             #[cfg(windows)]
             if path.extension().is_none() {
-                names.extend(
-                    std::env::var("PATHEXT")
-                        .unwrap_or_else(|_| ".EXE;.COM;.BAT;.CMD".into())
-                        .split(';')
-                        .map(|extension| format!("{raw}{extension}")),
-                );
+                for extension in [".exe", ".com"] {
+                    names.push(format!("{raw}{extension}"));
+                }
             }
             #[cfg(not(windows))]
             let _ = &mut names;
@@ -139,15 +121,6 @@ impl<F: FnOnce() -> Result<u16>> ScriptContext<'_, F> {
 
 fn path_text(path: &Path) -> Result<String> {
     Ok(path.to_str().context("Path is not valid UTF-8")?.to_owned())
-}
-
-pub(crate) fn sanitize_windows_path(path: &str) -> String {
-    if let Some(path) = path.strip_prefix(r"\\?\UNC\") {
-        return format!("//{}", path.replace('\\', "/"));
-    }
-    path.strip_prefix(r"\\?\")
-        .unwrap_or(path)
-        .replace('\\', "/")
 }
 
 pub(super) fn validate_template(text: &str) -> Result<()> {
@@ -234,6 +207,7 @@ mod tests {
             env: ScriptEnv {
                 core: CoreType::Singbox,
                 section: &section,
+                stdin_is_terminal: true,
             },
             path: Some(&path),
             proxy_port: None,
@@ -242,12 +216,7 @@ mod tests {
                 Ok(2080)
             }),
         };
-        let expected = if cfg!(windows) {
-            sanitize_windows_path(path.to_str().unwrap())
-        } else {
-            path.to_str().unwrap().to_owned()
-        };
-        assert_eq!(context.expand("${path}").unwrap(), expected);
+        assert_eq!(context.expand("${path}").unwrap(), path.to_str().unwrap());
         assert_eq!(context.expand("${core_type}").unwrap(), "singbox");
         assert!(context.proxy_port.is_none());
         assert_eq!(
@@ -260,12 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_path_sanitization_and_validation() {
-        assert_eq!(
-            sanitize_windows_path(r"\\?\UNC\server\share\中文 file"),
-            "//server/share/中文 file"
-        );
-        assert_eq!(sanitize_windows_path(r"\\?\C:\space name"), "C:/space name");
+    fn windows_path_validation() {
         for path in [r"C:relative", r"\rooted", "/rooted"] {
             assert!(validate_windows_path(path).is_err());
         }

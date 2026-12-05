@@ -1,11 +1,14 @@
 //! Built-in action inputs and status protocol; execution is supplied by the caller.
 use super::{
-    config::{ActionDefinition, InteractiveMode, OutputMode, ScriptConfig},
+    config::{ActionDefinition, ExecMode, OutputMode, ScriptConfig},
     id,
     variables::{ScriptContext, ScriptEnv, validate_host_path},
 };
 use crate::{
-    command::{CommandError, CommandResult, CommandSpec, Input, ProcessOutput, ProcessOutputMode},
+    command::{
+        CapturedOutput, CommandError, CommandResult, CommandSpec, Input, ProcessOutput,
+        ProcessOutputMode,
+    },
     config::CoreType,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -20,8 +23,8 @@ pub const AUTH_REQUIRED_EXIT_CODE: i32 = 77;
 pub const SCRIPT_DIR_ENV: &str = "CLASHTUI_SCRIPT_DIR";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunMode {
-    Capture,
+pub enum ExecPhase {
+    Background,
     Interactive { escalated: bool },
 }
 
@@ -104,28 +107,19 @@ impl StatusReport {
     }
 }
 
-/// Validate that a completed process ran and exited with status 0, formatting diagnostics
-/// according to `display` (`Silent` suppresses captured stdout/stderr).
+/// Validate that a completed process ran and exited with status 0, preserving `CommandError`
+/// as the error source while honoring `OutputMode::Silent`.
 pub fn check_process_output(
     display: OutputMode,
-    process: &CommandResult<ProcessOutput>,
-) -> Result<&ProcessOutput> {
+    process: CommandResult<ProcessOutput>,
+) -> Result<ProcessOutput> {
     let output = match process {
         Ok(output) => output,
-        Err(error) => {
-            let diagnostic = if display == OutputMode::Silent {
-                String::new()
-            } else {
-                error.captured.diagnostic()
-            };
-            bail!(
-                "{error}{}",
-                if diagnostic.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n{diagnostic}")
-                }
-            );
+        Err(mut error) => {
+            if display == OutputMode::Silent {
+                error.captured = CapturedOutput::default();
+            }
+            return Err(anyhow::Error::new(error));
         }
     };
     ensure!(
@@ -153,10 +147,33 @@ impl ScriptConfig {
             .find(|action| action.applies_to(core) && action.id == action_id)
     }
 
+    pub fn refreshes_core(&self, core: CoreType, action_id: &str) -> bool {
+        self.find(core, action_id)
+            .map(ActionDefinition::refreshes_core)
+            .unwrap_or_else(|| id::is_core_lifecycle(action_id))
+    }
+
     pub fn menu(&self, core: CoreType) -> impl Iterator<Item = &ActionDefinition> {
         self.actions.iter().filter(move |action| {
-            action.applies_to(core) && action.label.is_some() && !reserved_action(&action.id)
+            action.applies_to(core) && action.label.is_some() && !id::is_reserved(&action.id)
         })
+    }
+
+    fn build_spec(
+        &self,
+        program: OsString,
+        args: Vec<OsString>,
+        stdin: Input,
+        output: ProcessOutputMode,
+        action: &ActionDefinition,
+    ) -> CommandSpec {
+        CommandSpec::new(program, args)
+            .cwd(self.root.clone())
+            .env(SCRIPT_DIR_ENV, self.root.as_os_str())
+            .stdin(stdin)
+            .output(output)
+            .timeout(action.cmd.timeout_secs.map(Duration::from_secs))
+            .keep_children(action.cmd.keep_children_on_success)
     }
 
     pub fn execute(
@@ -164,16 +181,15 @@ impl ScriptConfig {
         env: ScriptEnv<'_>,
         request: ActionRequest,
         cancel: &AtomicBool,
-        stdin_is_terminal: bool,
         resolve_proxy_port: impl FnOnce() -> Result<u16>,
-        mut run: impl FnMut(RunMode, CommandSpec) -> CommandResult<ProcessOutput>,
+        mut run: impl FnMut(ExecPhase, CommandSpec) -> CommandResult<ProcessOutput>,
     ) -> Result<ActionResult> {
         if cancel.load(Ordering::Acquire) {
             return Err(CommandError::cancelled().into());
         }
         if let ActionRequest::Run(action_id) = &request {
             ensure!(
-                !reserved_action(action_id),
+                !id::is_reserved(action_id),
                 "{action_id} cannot be invoked as a plain Run action"
             );
         }
@@ -218,33 +234,22 @@ impl ScriptConfig {
             .iter()
             .map(|arg| context.expand(arg).map(Into::into))
             .collect::<Result<_>>()?;
-        let script_dir: OsString = context.expand("${root}")?.into();
-        let timeout = action.cmd.timeout_secs.map(Duration::from_secs);
         let capture_output = ProcessOutputMode::Capture {
-            stdout_limit: if !status && action.cmd.output == OutputMode::Terminal {
+            stdout_limit: if !status && action.cmd.output == OutputMode::RawStdout {
                 2 * 1024 * 1024
             } else {
                 64 * 1024
             },
             stderr_limit: 64 * 1024,
-            fail_on_stdout_overflow: status || action.cmd.output == OutputMode::Terminal,
+            fail_on_stdout_overflow: status || action.cmd.output == OutputMode::RawStdout,
         };
         if cancel.load(Ordering::Acquire) {
             return Err(CommandError::cancelled().into());
         }
 
         if status {
-            let process = run(
-                RunMode::Capture,
-                CommandSpec::new(program, args)
-                    .cwd(self.root.clone())
-                    .env(SCRIPT_DIR_ENV, script_dir)
-                    .stdin(Input::Closed)
-                    .output(capture_output)
-                    .timeout(timeout)
-                    .keep_children(action.cmd.keep_children_on_success),
-            );
-            let output = process?;
+            let spec = self.build_spec(program, args, Input::Closed, capture_output, action);
+            let output = run(ExecPhase::Background, spec)?;
             ensure!(
                 output.status.success(),
                 "status_core failed ({}): {}",
@@ -265,60 +270,45 @@ impl ScriptConfig {
             }));
         }
 
-        match action.cmd.interactive {
-            InteractiveMode::False => {
+        match action.cmd.mode {
+            ExecMode::Background => {
                 let stdin = match request {
                     ActionRequest::Copy(text) => Input::Bytes(text.into_bytes()),
                     _ => Input::Closed,
                 };
-                let process = run(
-                    RunMode::Capture,
-                    CommandSpec::new(program, args)
-                        .cwd(self.root.clone())
-                        .env(SCRIPT_DIR_ENV, script_dir)
-                        .stdin(stdin)
-                        .output(capture_output)
-                        .timeout(timeout)
-                        .keep_children(action.cmd.keep_children_on_success),
-                );
+                let spec = self.build_spec(program, args, stdin, capture_output, action);
+                let process = run(ExecPhase::Background, spec);
                 Ok(ActionResult::Completed {
                     display: action.cmd.output,
                     process,
                 })
             }
-            InteractiveMode::True => {
+            ExecMode::Interactive => {
                 let stdin = match request {
                     ActionRequest::Copy(text) => Input::Bytes(text.into_bytes()),
                     _ => Input::Inherit,
                 };
-                let process = run(
-                    RunMode::Interactive { escalated: false },
-                    CommandSpec::new(program, args)
-                        .cwd(self.root.clone())
-                        .env(SCRIPT_DIR_ENV, script_dir)
-                        .stdin(stdin)
-                        .output(ProcessOutputMode::Inherit)
-                        .timeout(timeout)
-                        .keep_children(action.cmd.keep_children_on_success),
-                );
+                let spec =
+                    self.build_spec(program, args, stdin, ProcessOutputMode::Inherit, action);
+                let process = run(ExecPhase::Interactive { escalated: false }, spec);
                 Ok(ActionResult::Completed {
                     display: OutputMode::Silent,
                     process,
                 })
             }
-            InteractiveMode::Auto => {
+            ExecMode::Auto => {
                 ensure!(
                     !matches!(request, ActionRequest::Copy(_)),
-                    "copy does not support interactive: \"auto\""
+                    "copy does not support mode: \"auto\""
                 );
-                let capture_spec = CommandSpec::new(program.clone(), args.clone())
-                    .cwd(self.root.clone())
-                    .env(SCRIPT_DIR_ENV, script_dir.clone())
-                    .stdin(Input::Closed)
-                    .output(capture_output)
-                    .timeout(timeout)
-                    .keep_children(action.cmd.keep_children_on_success);
-                match run(RunMode::Capture, capture_spec) {
+                let capture_spec = self.build_spec(
+                    program.clone(),
+                    args.clone(),
+                    Input::Closed,
+                    capture_output,
+                    action,
+                );
+                match run(ExecPhase::Background, capture_spec) {
                     Ok(out) if out.status.code() == Some(AUTH_REQUIRED_EXIT_CODE) => {
                         if cancel.load(Ordering::Acquire) {
                             return Ok(ActionResult::Completed {
@@ -326,25 +316,30 @@ impl ScriptConfig {
                                 process: Err(CommandError::cancelled()),
                             });
                         }
-                        if !stdin_is_terminal {
-                            let mut error = CommandError::io(anyhow::anyhow!(
-                                "Command requires interactive authentication (exit code {AUTH_REQUIRED_EXIT_CODE}), but stdin is not a terminal"
-                            ));
-                            error.status = Some(out.status);
-                            error.captured = out.captured;
-                            return Ok(ActionResult::Completed {
-                                display: action.cmd.output,
-                                process: Err(error),
-                            });
+                        if !env.stdin_is_terminal {
+                            let diagnostic = if action.cmd.output == OutputMode::Silent {
+                                String::new()
+                            } else {
+                                out.captured.diagnostic()
+                            };
+                            if diagnostic.is_empty() {
+                                bail!(
+                                    "Command requires interactive authentication (exit code {AUTH_REQUIRED_EXIT_CODE}), but stdin is not a terminal"
+                                );
+                            }
+                            bail!(
+                                "Command requires interactive authentication (exit code {AUTH_REQUIRED_EXIT_CODE}), but stdin is not a terminal\n{diagnostic}"
+                            );
                         }
-                        let inherit_spec = CommandSpec::new(program, args)
-                            .cwd(self.root.clone())
-                            .env(SCRIPT_DIR_ENV, script_dir)
-                            .stdin(Input::Inherit)
-                            .output(ProcessOutputMode::Inherit)
-                            .timeout(timeout)
-                            .keep_children(action.cmd.keep_children_on_success);
-                        let attempt2 = run(RunMode::Interactive { escalated: true }, inherit_spec);
+                        let inherit_spec = self.build_spec(
+                            program,
+                            args,
+                            Input::Inherit,
+                            ProcessOutputMode::Inherit,
+                            action,
+                        );
+                        let attempt2 =
+                            run(ExecPhase::Interactive { escalated: true }, inherit_spec);
                         Ok(ActionResult::Completed {
                             display: OutputMode::Silent,
                             process: attempt2,
@@ -358,13 +353,6 @@ impl ScriptConfig {
             }
         }
     }
-}
-
-fn reserved_action(action_id: &str) -> bool {
-    matches!(
-        action_id,
-        id::STATUS_CORE | id::COPY | id::EDIT_FILE | id::OPEN_DIR
-    )
 }
 
 fn parse_status(output: &[u8]) -> Result<ServiceState> {
@@ -389,7 +377,19 @@ mod tests {
     use crate::config::CoreSection;
 
     fn test_env(core: CoreType, section: &CoreSection) -> ScriptEnv<'_> {
-        ScriptEnv { core, section }
+        test_env_tty(core, section, true)
+    }
+
+    fn test_env_tty(
+        core: CoreType,
+        section: &CoreSection,
+        stdin_is_terminal: bool,
+    ) -> ScriptEnv<'_> {
+        ScriptEnv {
+            core,
+            section,
+            stdin_is_terminal,
+        }
     }
 
     fn no_port() -> Result<u16> {
@@ -430,38 +430,56 @@ mod tests {
     }
 
     fn expected_script_dir(config: &ScriptConfig) -> OsString {
-        let raw = config.root.to_str().unwrap();
-        if cfg!(windows) {
-            super::super::variables::sanitize_windows_path(raw).into()
-        } else {
-            raw.into()
-        }
+        config.root.as_os_str().to_os_string()
     }
 
     #[test]
-    fn copy_keeps_bytes_for_both_interactive_modes_and_retains_error_display() {
+    fn copy_keeps_bytes_for_both_exec_modes_and_retains_command_error_source() {
         let section = CoreSection::default();
-        for interactive in [false, true] {
-            let config = super::super::config::parse(&std::env::temp_dir(), &serde_json::json!({"root":".","actions":[{"id":"copy","cmd":{"program":"tool","args":[],"interactive":interactive,"output":"terminal"}}]}).to_string()).unwrap();
+        for (mode_str, interactive, output_mode) in [
+            ("background", false, "raw_stdout"),
+            ("interactive", true, "error_only"),
+        ] {
+            let config = super::super::config::parse(
+                &std::env::temp_dir(),
+                &serde_json::json!({
+                    "root": ".",
+                    "actions": [{
+                        "id": "copy",
+                        "cmd": {
+                            "program": "tool",
+                            "args": [],
+                            "mode": mode_str,
+                            "output": output_mode
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
             let expected_dir = expected_script_dir(&config);
             let result = config
                 .execute(
                     test_env(CoreType::Mihomo, &section),
                     ActionRequest::Copy("中文 ${path}".into()),
                     &AtomicBool::new(false),
-                    true,
                     no_port,
-                    |mode, spec| {
+                    |phase, spec| {
                         assert_eq!(
-                            mode,
+                            phase,
                             if interactive {
-                                RunMode::Interactive { escalated: false }
+                                ExecPhase::Interactive { escalated: false }
                             } else {
-                                RunMode::Capture
+                                ExecPhase::Background
                             }
                         );
-                        assert_eq!(spec.envs, [(OsString::from(SCRIPT_DIR_ENV), expected_dir.clone())]);
-                        assert!(matches!(spec.stdin, Input::Bytes(ref bytes) if bytes == "中文 ${path}".as_bytes()));
+                        assert_eq!(
+                            spec.envs,
+                            [(OsString::from(SCRIPT_DIR_ENV), expected_dir.clone())]
+                        );
+                        assert!(
+                            matches!(spec.stdin, Input::Bytes(ref bytes) if bytes == "中文 ${path}".as_bytes())
+                        );
                         assert_eq!(matches!(spec.output, ProcessOutputMode::Inherit), interactive);
                         Err(CommandError::cancelled())
                     },
@@ -475,17 +493,25 @@ mod tests {
                 if interactive {
                     OutputMode::Silent
                 } else {
-                    OutputMode::Terminal
+                    OutputMode::RawStdout
                 }
             );
-            assert_eq!(process.unwrap_err().kind, CommandErrorKind::Cancelled);
+            assert_eq!(
+                process.as_ref().unwrap_err().kind,
+                CommandErrorKind::Cancelled
+            );
+            // check_process_output preserves CommandError as the anyhow source.
+            let checked_err = check_process_output(display, process).unwrap_err();
+            assert_eq!(
+                checked_err.downcast_ref::<CommandError>().unwrap().kind,
+                CommandErrorKind::Cancelled
+            );
             assert!(
                 config
                     .execute(
                         test_env(CoreType::Mihomo, &section),
                         ActionRequest::Run(id::COPY.into()),
                         &AtomicBool::new(false),
-                        true,
                         no_port,
                         |_, _| panic!()
                     )
@@ -497,7 +523,6 @@ mod tests {
                         test_env(CoreType::Mihomo, &section),
                         ActionRequest::Copy("x".repeat(1024 * 1024 + 1)),
                         &AtomicBool::new(false),
-                        true,
                         no_port,
                         |_, _| panic!()
                     )
@@ -511,7 +536,7 @@ mod tests {
         let section = CoreSection::default();
         let config = super::super::config::parse(
             &std::env::temp_dir(),
-            r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[],"interactive":false,"timeout_secs":10}}]}"#,
+            r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[],"timeout_secs":10}}]}"#,
         )
         .unwrap();
         let expected_dir = expected_script_dir(&config);
@@ -521,7 +546,6 @@ mod tests {
                     test_env(CoreType::Mihomo, &section),
                     ActionRequest::Run(id::STATUS_CORE.into()),
                     &AtomicBool::new(false),
-                    true,
                     no_port,
                     |_, _| panic!()
                 )
@@ -532,10 +556,9 @@ mod tests {
                 test_env(CoreType::Mihomo, &section),
                 ActionRequest::Status,
                 &AtomicBool::new(false),
-                true,
                 no_port,
-                |mode, spec| {
-                    assert_eq!(mode, RunMode::Capture);
+                |phase, spec| {
+                    assert_eq!(phase, ExecPhase::Background);
                     assert_eq!(
                         spec.envs,
                         [(OsString::from(SCRIPT_DIR_ENV), expected_dir.clone())]
@@ -578,7 +601,15 @@ mod tests {
     #[test]
     fn context_actions_are_hidden_and_target_path_is_literal() {
         let section = CoreSection::default();
-        let config = super::super::config::parse(&std::env::temp_dir(), r#"{"root":".","actions":[{"id":"edit_file","label":"Edit","cmd":{"program":"tool","args":["${path}"]}},{"id":"custom","label":"Visible","cmd":{"program":"tool","args":[]}},{"id":"hidden","cmd":{"program":"tool","args":[]}}]}"#).unwrap();
+        let config = super::super::config::parse(
+            &std::env::temp_dir(),
+            r#"{"root":".","actions":[
+                {"id":"edit_file","cmd":{"program":"tool","args":["${path}"],"mode":"interactive"}},
+                {"id":"custom","label":"Visible","cmd":{"program":"tool","args":[]}},
+                {"id":"hidden","cmd":{"program":"tool","args":[]}}
+            ]}"#,
+        )
+        .unwrap();
         assert_eq!(
             config
                 .menu(CoreType::Mihomo)
@@ -592,17 +623,10 @@ mod tests {
                 test_env(CoreType::Mihomo, &section),
                 ActionRequest::EditFile(path.clone()),
                 &AtomicBool::new(false),
-                true,
                 no_port,
-                |mode, spec| {
-                    assert_eq!(mode, RunMode::Interactive { escalated: false });
-                    let expected = if cfg!(windows) {
-                        super::super::variables::sanitize_windows_path(path.to_str().unwrap())
-                            .into()
-                    } else {
-                        path.clone().into_os_string()
-                    };
-                    assert_eq!(spec.args, [expected]);
+                |phase, spec| {
+                    assert_eq!(phase, ExecPhase::Interactive { escalated: false });
+                    assert_eq!(spec.args, [path.clone().into_os_string()]);
                     Ok(output(b""))
                 },
             )
@@ -612,7 +636,6 @@ mod tests {
                 test_env(CoreType::Mihomo, &section),
                 ActionRequest::Status,
                 &AtomicBool::new(false),
-                true,
                 no_port,
                 |_, _| panic!(),
             )
@@ -629,25 +652,24 @@ mod tests {
         let config = super::super::config::parse(
             &std::env::temp_dir(),
             r#"{"root":"scripts","actions":[
-                {"id":"start_core","cmd":{"program":"tool","args":["${root}","${proxy_port}"],"interactive":"auto","output":"error_only","timeout_secs":15,"keep_children_on_success":true}},
-                {"id":"quiet_core","cmd":{"program":"tool","args":[],"interactive":"auto","output":"silent"}}
+                {"id":"start_core","cmd":{"program":"tool","args":["${root}","${proxy_port}"],"mode":"auto","timeout_secs":15,"keep_children_on_success":true}},
+                {"id":"quiet_core","cmd":{"program":"tool","args":[],"mode":"auto","output":"silent"}}
             ]}"#,
         )
         .unwrap();
         let expected_dir = expected_script_dir(&config);
 
-        // 1. Stage 1 exit 0: single Capture call, preserves ErrorOnly display.
+        // 1. Stage 1 exit 0: single Background call, preserves ErrorOnly display.
         let mut calls = 0;
         let result = config
             .execute(
                 test_env(CoreType::Singbox, &section),
                 ActionRequest::Run("start_core".into()),
                 &AtomicBool::new(false),
-                true,
                 || Ok(7890),
-                |mode, spec| {
+                |phase, spec| {
                     calls += 1;
-                    assert_eq!(mode, RunMode::Capture);
+                    assert_eq!(phase, ExecPhase::Background);
                     assert!(matches!(spec.stdin, Input::Closed));
                     assert!(matches!(spec.output, ProcessOutputMode::Capture { .. }));
                     assert_eq!(
@@ -673,11 +695,10 @@ mod tests {
                 test_env(CoreType::Singbox, &section),
                 ActionRequest::Run("start_core".into()),
                 &AtomicBool::new(false),
-                true,
                 || Ok(7890),
-                |mode, _| {
+                |phase, _| {
                     calls += 1;
-                    assert_eq!(mode, RunMode::Capture);
+                    assert_eq!(phase, ExecPhase::Background);
                     Ok(output_with_status(1, b"", b"unit failed"))
                 },
             )
@@ -687,7 +708,7 @@ mod tests {
             panic!()
         };
         assert_eq!(display, OutputMode::ErrorOnly);
-        let err = check_process_output(display, &process).unwrap_err();
+        let err = check_process_output(display, process).unwrap_err();
         assert!(err.to_string().contains("unit failed"));
 
         // 3. Stage 1 exit 77 + TTY: escalates with identical expanded spec, proxy_port resolved once.
@@ -698,17 +719,16 @@ mod tests {
                 test_env(CoreType::Singbox, &section),
                 ActionRequest::Run("start_core".into()),
                 &AtomicBool::new(false),
-                true,
                 || {
                     port_lookups += 1;
                     Ok(2080)
                 },
-                |mode, spec| {
+                |phase, spec| {
                     let is_inherit = matches!(spec.output, ProcessOutputMode::Inherit);
                     let stdin_inherit = matches!(spec.stdin, Input::Inherit);
                     let stdin_closed = matches!(spec.stdin, Input::Closed);
                     seen.push((
-                        mode,
+                        phase,
                         spec.program,
                         spec.args,
                         spec.cwd,
@@ -729,9 +749,9 @@ mod tests {
             .unwrap();
         assert_eq!(port_lookups, 1);
         assert_eq!(seen.len(), 2);
-        assert_eq!(seen[0].0, RunMode::Capture);
+        assert_eq!(seen[0].0, ExecPhase::Background);
         assert!(!seen[0].7 && seen[0].9);
-        assert_eq!(seen[1].0, RunMode::Interactive { escalated: true });
+        assert_eq!(seen[1].0, ExecPhase::Interactive { escalated: true });
         assert!(seen[1].7 && seen[1].8);
         assert_eq!(seen[0].1, seen[1].1);
         assert_eq!(seen[0].2, seen[1].2);
@@ -745,22 +765,18 @@ mod tests {
         assert_eq!(display, OutputMode::Silent);
         assert!(process.unwrap().status.success());
 
-        // 4. Stage 1 exit 77 + non-TTY: no stage 2, preserves stage 1 output and reports error.
-        for (action_id, expected_display) in [
-            ("start_core", OutputMode::ErrorOnly),
-            ("quiet_core", OutputMode::Silent),
-        ] {
+        // 4. Stage 1 exit 77 + non-TTY: no stage 2, returns clear error directly (not fabricated CommandErrorKind::Io).
+        for (action_id, expect_diagnostic) in [("start_core", true), ("quiet_core", false)] {
             let mut calls = 0;
-            let result = config
+            let err = config
                 .execute(
-                    test_env(CoreType::Singbox, &section),
+                    test_env_tty(CoreType::Singbox, &section, false),
                     ActionRequest::Run(action_id.into()),
                     &AtomicBool::new(false),
-                    false,
                     || Ok(2080),
-                    |mode, _| {
+                    |phase, _| {
                         calls += 1;
-                        assert_eq!(mode, RunMode::Capture);
+                        assert_eq!(phase, ExecPhase::Background);
                         Ok(output_with_status(
                             AUTH_REQUIRED_EXIT_CODE,
                             b"stage1-out",
@@ -768,29 +784,13 @@ mod tests {
                         ))
                     },
                 )
-                .unwrap();
+                .unwrap_err();
             assert_eq!(calls, 1);
-            let ActionResult::Completed { display, process } = result else {
-                panic!()
-            };
-            assert_eq!(display, expected_display);
-            let err = process.as_ref().unwrap_err();
-            assert_eq!(err.kind, CommandErrorKind::Io);
-            assert_eq!(
-                err.status.and_then(|s| s.code()),
-                Some(AUTH_REQUIRED_EXIT_CODE)
-            );
-            assert_eq!(err.captured.stdout, b"stage1-out");
-            assert_eq!(err.captured.stderr, b"stage1-err");
-            let formatted = check_process_output(display, &process)
-                .unwrap_err()
-                .to_string();
+            assert!(err.downcast_ref::<CommandError>().is_none());
+            let formatted = err.to_string();
             assert!(formatted.contains("interactive authentication"));
             assert!(formatted.contains("terminal"));
-            assert_eq!(
-                formatted.contains("stage1-err"),
-                expected_display != OutputMode::Silent
-            );
+            assert_eq!(formatted.contains("stage1-err"), expect_diagnostic);
         }
 
         // 5. Stage 1 exit 77 + cancelled: no stage 2, returns Cancelled.
@@ -801,11 +801,10 @@ mod tests {
                 test_env(CoreType::Singbox, &section),
                 ActionRequest::Run("start_core".into()),
                 &cancel,
-                true,
                 || Ok(2080),
-                |mode, _| {
+                |phase, _| {
                     calls += 1;
-                    assert_eq!(mode, RunMode::Capture);
+                    assert_eq!(phase, ExecPhase::Background);
                     cancel.store(true, Ordering::Release);
                     Ok(output_with_status(AUTH_REQUIRED_EXIT_CODE, b"", b""))
                 },
@@ -1127,7 +1126,6 @@ run_privileged true || fail 'wrapped error'
                 test_env(CoreType::Mihomo, &section),
                 ActionRequest::Run("start_core".into()),
                 &cancel,
-                true,
                 no_port,
                 |mode, mut spec| {
                     modes.push(mode);
@@ -1137,7 +1135,7 @@ run_privileged true || fail 'wrapped error'
                 },
             )
             .unwrap();
-        assert_eq!(modes, [RunMode::Capture]);
+        assert_eq!(modes, [ExecPhase::Background]);
         let ActionResult::Completed { display, process } = ok_res else {
             panic!()
         };
@@ -1151,11 +1149,10 @@ run_privileged true || fail 'wrapped error'
                 test_env(CoreType::Mihomo, &section),
                 ActionRequest::Run("start_core".into()),
                 &cancel,
-                true,
                 no_port,
                 |mode, mut spec| {
                     modes.push(mode);
-                    if mode == RunMode::Capture {
+                    if mode == ExecPhase::Background {
                         spec.envs.push(("PATH".into(), path_env.clone().into()));
                         spec.envs.push(("MOCK_SUDO_MODE".into(), "need_pw".into()));
                         crate::command::run(spec, &cancel)
@@ -1167,7 +1164,10 @@ run_privileged true || fail 'wrapped error'
             .unwrap();
         assert_eq!(
             modes,
-            [RunMode::Capture, RunMode::Interactive { escalated: true }]
+            [
+                ExecPhase::Background,
+                ExecPhase::Interactive { escalated: true }
+            ]
         );
         let ActionResult::Completed { display, process } = esc_res else {
             panic!()

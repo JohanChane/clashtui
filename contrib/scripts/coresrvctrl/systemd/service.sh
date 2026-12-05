@@ -1,26 +1,8 @@
 #!/bin/sh
 # Usage: service.sh OP system|user SERVICE
+set -eu
 
 . "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/../..}/lib/clashtui.sh"
-
-parse_arguments() {
-    [ "$#" -eq 3 ] || fail 'Expected OP SCOPE SERVICE'
-    operation=$1
-    scope=$2
-    service=$3
-
-    case "$operation" in
-        start|stop|restart|reload|status|enable-autostart|disable-autostart) ;;
-        *) fail "Unknown operation: $operation" ;;
-    esac
-    case "$scope" in
-        system|user) ;;
-        *) fail "Unknown scope: $scope" ;;
-    esac
-    case "$service" in
-        ''|-*|*[!a-zA-Z0-9_.@:-]*) fail 'Invalid service name' ;;
-    esac
-}
 
 check_environment() {
     command -v systemctl >/dev/null 2>&1 || fail 'systemctl is not available'
@@ -28,9 +10,13 @@ check_environment() {
 
 run_systemctl() {
     if [ "$scope" = user ]; then
-        systemctl --user "$@"
+        if [ "$1" = show ]; then
+            LC_ALL=C systemctl --user "$@"
+        else
+            systemctl --user "$@"
+        fi
     elif [ "$1" = show ]; then
-        systemctl "$@"
+        LC_ALL=C systemctl "$@"
     else
         run_privileged systemctl "$@"
     fi
@@ -112,9 +98,7 @@ disable_autostart() {
 }
 
 main() {
-    set -u
-    export LC_ALL=C
-    parse_arguments "$@"
+    parse_service_args "$@"
     check_environment
 
     case "$operation" in

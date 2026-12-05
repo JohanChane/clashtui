@@ -7,7 +7,7 @@
     (use ClashTui's CoreSrvCtl for that).
     Without options, prompts interactively using the defaults below.
 .PARAMETER InstallDir
-    Installation directory for binaries (default: D:\ClashTui) [interactive]
+    Installation directory for binaries (default: %LOCALAPPDATA%\ClashTui) [interactive]
 .PARAMETER Core
     Core type to install: mihomo, sing-box, or all (default: all) [interactive]
 .PARAMETER Templates
@@ -18,8 +18,10 @@
     Use this local contrib directory (relative or absolute)
 .PARAMETER Repo
     GitHub repository for clashtui and contrib (default: JohanChane/clashtui)
-.PARAMETER Branch
-    Branch for remote contrib resources (default: main)
+.PARAMETER Version
+    Release tag for downloads (default: latest)
+.PARAMETER Upgrade
+    Overwrite existing ClashTui and core binaries
 .PARAMETER NoPrompt
     Use defaults without asking (aliases: -Yes, -y)
 .PARAMETER Help
@@ -29,7 +31,9 @@
 .EXAMPLE
     .\installs\install.ps1 -NoPrompt
 .EXAMPLE
-    .\installs\install.ps1 -InstallDir "D:\MyTools\ClashTui"
+    .\installs\install.ps1 -Upgrade -NoPrompt
+.EXAMPLE
+    .\installs\install.ps1 -InstallDir "C:\Tools\ClashTui" -Version v0.3.2
 .EXAMPLE
     .\installs\install.ps1 -Core mihomo -Templates yes -RulesDat no
 .EXAMPLE
@@ -38,7 +42,7 @@
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
-    [string]$InstallDir = "D:\ClashTui",
+    [string]$InstallDir = "",
     [ValidateSet("mihomo", "sing-box", "all")]
     [string]$Core = "all",
     [ValidateSet("yes", "no")]
@@ -47,7 +51,8 @@ param(
     [string]$RulesDat = "yes",
     [string]$ContribDir = "",
     [string]$Repo = "JohanChane/clashtui",
-    [string]$Branch = "main",
+    [string]$Version = "latest",
+    [switch]$Upgrade,
     [Alias("Yes", "y")]
     [switch]$NoPrompt,
     [Alias("h")]
@@ -60,10 +65,21 @@ $ErrorActionPreference = "Stop"
 
 $script:BOUND_PARAMS = @{} + $PSBoundParameters
 $script:SCRIPT_ROOT = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+    $localAppData = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $env:LOCALAPPDATA
+    } else {
+        Join-Path $env:USERPROFILE "AppData\Local"
+    }
+    $script:InstallDir = Join-Path $localAppData "ClashTui"
+}
 
 # --- Constants ---
 $MIHOMO_UPSTREAM = "MetaCubeX/mihomo"
 $SINGBOX_UPSTREAM = "SagerNet/sing-box"
+$script:RELEASE_CACHE = @{}
+$script:WORK_DIR = $null
+$script:RELEASE_TAG = $null
 
 # --- Logging ---
 function Write-Info {
@@ -92,27 +108,30 @@ Without options, ask for choices using the defaults below.
 
   -Help, -h, --help          Show help
   -NoPrompt, -Yes, -y        Use defaults without asking
+  -Upgrade                   Overwrite existing ClashTui and core binaries
   -ContribDir PATH           Use this contrib directory (relative or absolute)
   -Repo OWNER/REPO           Download repository (default: JohanChane/clashtui)
-  -Branch NAME               Branch for remote contrib resources (default: main)
+  -Version TAG               Release tag for downloads (default: latest)
 
-  -InstallDir PATH           Install directory (default: D:\ClashTui) [interactive]
-                             Must not contain spaces or be under Program Files
+  -InstallDir PATH           Install directory (default: %LOCALAPPDATA%\ClashTui) [interactive]
+                             Must not be under Program Files
   -Core TYPE                 mihomo, sing-box, all (default: all) [interactive]
   -Templates yes|no          Install templates for selected cores (default: yes) [interactive]
   -RulesDat yes|no           Download mihomo GeoIP/GeoSite data (default: yes) [interactive]
+
+Environment variables:
+  CLASHTUI_CONFIG_DIR        Override config directory (default: %APPDATA%\clashtui)
+  GITHUB_TOKEN               Optional GitHub token for release API requests
 
 [interactive]: Prompt when applicable unless supplied or -NoPrompt is used.
 
 Examples:
   .\installs\install.ps1                                     # Interactive install
   .\installs\install.ps1 -NoPrompt                           # Install with defaults
-  .\installs\install.ps1 -InstallDir "D:\MyTools\ClashTui"   # Custom install directory
-  .\installs\install.ps1 -Core mihomo -NoPrompt              # Install mihomo only with defaults
+  .\installs\install.ps1 -Upgrade -NoPrompt                  # Upgrade existing binaries
+  .\installs\install.ps1 -Version v0.3.2 -NoPrompt           # Install specific release tag
+  .\installs\install.ps1 -InstallDir "C:\My Tools\ClashTui"  # Custom install directory
   .\installs\install.ps1 -ContribDir .\contrib               # Use local contrib resources
-
-  # Remote install
-  iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core mihomo"
 '@
 }
 
@@ -228,10 +247,6 @@ function Get-InstallDirError {
         return "InstallDir must not be empty"
     }
 
-    if ($Path -match '\s') {
-        return "InstallDir must not contain spaces: $Path"
-    }
-
     # Normalize path for comparison
     $normalized = $null
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
@@ -243,10 +258,6 @@ function Get-InstallDirError {
         } catch {
             $normalized = $Path
         }
-    }
-
-    if ($normalized -match '\s') {
-        return "InstallDir must not contain spaces: $normalized"
     }
 
     $restricted = @(
@@ -261,7 +272,7 @@ function Get-InstallDirError {
         if ($normalizedTrim.Equals($rTrim, [StringComparison]::OrdinalIgnoreCase) -or
             $normalizedTrim.StartsWith("$rTrim\", [StringComparison]::OrdinalIgnoreCase) -or
             $normalizedTrim.StartsWith("$rTrim/", [StringComparison]::OrdinalIgnoreCase)) {
-            return "InstallDir must not be under a restricted directory: $r. Use a non-system directory like D:\ClashTui"
+            return "InstallDir must not be under a restricted directory: $r. Use a writable directory such as %LOCALAPPDATA%\ClashTui"
         }
     }
 
@@ -308,6 +319,57 @@ function Get-OS {
         return "windows"
     }
     return "unsupported"
+}
+
+function Get-GithubHeaders {
+    $headers = @{}
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+        $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
+    }
+    return $headers
+}
+
+function Get-GithubRelease {
+    param(
+        [string]$RepoName,
+        [string]$TargetVersion = "latest"
+    )
+
+    $cacheKey = "${RepoName}@${TargetVersion}"
+    if ($script:RELEASE_CACHE.ContainsKey($cacheKey)) {
+        return $script:RELEASE_CACHE[$cacheKey]
+    }
+
+    $url = if ($TargetVersion -eq "latest") {
+        "https://api.github.com/repos/${RepoName}/releases/latest"
+    } else {
+        "https://api.github.com/repos/${RepoName}/releases/tags/${TargetVersion}"
+    }
+    $headers = Get-GithubHeaders
+    $response = if ($headers.Count -gt 0) {
+        Invoke-RestMethod -Uri $url -Headers $headers -UseBasicParsing
+    } else {
+        Invoke-RestMethod -Uri $url -UseBasicParsing
+    }
+    $script:RELEASE_CACHE[$cacheKey] = $response
+    return $response
+}
+
+function Resolve-ReleaseTag {
+    if (-not [string]::IsNullOrWhiteSpace($script:RELEASE_TAG)) {
+        return $script:RELEASE_TAG
+    }
+    if ($Version -ne "latest") {
+        $script:RELEASE_TAG = $Version
+        return $script:RELEASE_TAG
+    }
+    $release = Get-GithubRelease -RepoName $Repo -TargetVersion "latest"
+    if ([string]::IsNullOrWhiteSpace($release.tag_name) -or $release.tag_name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') {
+        Write-ErrorLog "Cannot determine latest release tag for $Repo"
+        exit 1
+    }
+    $script:RELEASE_TAG = $release.tag_name
+    return $script:RELEASE_TAG
 }
 
 # --- Resolve paths ---
@@ -404,6 +466,35 @@ function Test-ValidContrib {
     }
 }
 
+function Prepare-ReleaseContrib {
+    $tag = Resolve-ReleaseTag
+    $tarCmd = Get-Command tar.exe -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $tarCmd) {
+        $tarCmd = Get-Command tar -ErrorAction SilentlyContinue
+    }
+    if ($tarCmd) {
+        $archivePath = Join-Path $script:WORK_DIR "contrib.tar.gz"
+        $extractDir = Join-Path $script:WORK_DIR "resources"
+        $archiveUrl = "https://github.com/${Repo}/releases/download/${tag}/contrib.tar.gz"
+        try {
+            Write-Info "Downloading contrib archive ($tag): $archiveUrl"
+            Save-RemoteFile -Uri $archiveUrl -Destination $archivePath
+            New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+            & $tarCmd.Source -xzf $archivePath -C $extractDir
+            if ($LASTEXITCODE -eq 0) {
+                $extracted = Join-Path $extractDir "contrib"
+                if (Test-Path -LiteralPath $extracted -PathType Container) {
+                    Test-ValidContrib $extracted $Core $Templates
+                    return $extracted
+                }
+            }
+        } catch {
+            Write-Warn "Could not download/extract contrib.tar.gz for $tag; falling back to tagged raw files."
+        }
+    }
+    return $null
+}
+
 function Resolve-Paths {
     $resolvedInstall = Resolve-Path -LiteralPath $InstallDir -ErrorAction SilentlyContinue
     if ($resolvedInstall) {
@@ -417,7 +508,11 @@ function Resolve-Paths {
     $script:SINGBOX_CONFIG_DIR = Join-Path $INSTALL_DIR_SINGBOX "config"
     $script:INSTALL_BIN = Join-Path $InstallDir "bin"
 
-    $script:CLASHTUI_CONFIG_DIR = Join-Path $env:APPDATA "clashtui"
+    $script:CLASHTUI_CONFIG_DIR = if (-not [string]::IsNullOrWhiteSpace($env:CLASHTUI_CONFIG_DIR)) {
+        $env:CLASHTUI_CONFIG_DIR
+    } else {
+        Join-Path $env:APPDATA "clashtui"
+    }
     $script:MIHOMO_USER_CONFIG_DIR = Join-Path $CLASHTUI_CONFIG_DIR "mihomo"
     $script:SINGBOX_USER_CONFIG_DIR = Join-Path $CLASHTUI_CONFIG_DIR "sing-box"
 
@@ -428,11 +523,18 @@ function Resolve-Paths {
         Write-Info "Use local resources: $CONTRIB_DIR"
         Test-ValidContrib $CONTRIB_DIR $Core $Templates
     } else {
-        $script:CONTRIB_SOURCE = "remote"
-        $script:CONTRIB_DIR = $null
+        $tag = Resolve-ReleaseTag
+        $releaseContrib = Prepare-ReleaseContrib
+        if ($releaseContrib) {
+            $script:CONTRIB_SOURCE = "local"
+            $script:CONTRIB_DIR = $releaseContrib
+            Write-Info "Use release contrib ($tag): $CONTRIB_DIR"
+        } else {
+            $script:CONTRIB_SOURCE = "remote"
+            $script:CONTRIB_DIR = $null
+            $script:CONTRIB_URL_PREFIX = "https://raw.githubusercontent.com/${Repo}/${tag}/contrib"
+        }
     }
-
-    $script:CONTRIB_URL_PREFIX = "https://raw.githubusercontent.com/${Repo}/refs/heads/${Branch}/contrib"
 }
 
 # --- Helper: atomic file replace and remote download ---
@@ -473,6 +575,101 @@ public static class ClashTuiInstallerWin32File {
     if (-not [ClashTuiInstallerWin32File]::MoveFileEx($srcPath, $destPath, 3)) {
         $win32Error = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
         throw (New-Object System.ComponentModel.Win32Exception($win32Error))
+    }
+}
+
+function Test-FilesIdentical {
+    param(
+        [string]$PathA,
+        [string]$PathB
+    )
+    if (-not (Test-Path -LiteralPath $PathA -PathType Leaf) -or -not (Test-Path -LiteralPath $PathB -PathType Leaf)) {
+        return $false
+    }
+    $a = [System.IO.File]::ReadAllBytes($PathA)
+    $b = [System.IO.File]::ReadAllBytes($PathB)
+    if ($a.Length -ne $b.Length) { return $false }
+    for ($i = 0; $i -lt $a.Length; $i++) {
+        if ($a[$i] -ne $b[$i]) { return $false }
+    }
+    return $true
+}
+
+function Backup-File {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    $i = 1
+    while (Test-Path -LiteralPath "${Path}.bak.$i") { $i++ }
+    Copy-Item -LiteralPath $Path -Destination "${Path}.bak.$i" -Force
+    Write-Info "Backed up: $Path -> ${Path}.bak.$i"
+}
+
+function Publish-File {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Source,
+        [Parameter(Mandatory = $true)]
+        [string]$Destination,
+        [switch]$Backup
+    )
+
+    $srcPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
+    $destPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+    $destDir = Split-Path -Path $destPath -Parent
+    $destName = Split-Path -Path $destPath -Leaf
+    if (-not [string]::IsNullOrEmpty($destDir) -and -not (Test-Path -LiteralPath $destDir)) {
+        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    }
+
+    if (Test-FilesIdentical -PathA $srcPath -PathB $destPath) {
+        return
+    }
+    if ($Backup) {
+        Backup-File $destPath
+    }
+
+    $tempPath = Join-Path $destDir (".{0}.tmp.{1}" -f $destName, [guid]::NewGuid().ToString("N"))
+    try {
+        Copy-Item -LiteralPath $srcPath -Destination $tempPath -Force
+        Move-FileReplacing -Source $tempPath -Destination $destPath
+    } finally {
+        if (Test-Path -LiteralPath $tempPath) {
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Publish-TextFile {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Content,
+        [Parameter(Mandatory = $true)]
+        [string]$Destination,
+        [switch]$Backup
+    )
+
+    $destPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+    $destDir = Split-Path -Path $destPath -Parent
+    $destName = Split-Path -Path $destPath -Leaf
+    if (-not [string]::IsNullOrEmpty($destDir) -and -not (Test-Path -LiteralPath $destDir)) {
+        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    }
+
+    $tempPath = Join-Path $destDir (".{0}.tmp.{1}" -f $destName, [guid]::NewGuid().ToString("N"))
+    try {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($tempPath, $Content, $utf8NoBom)
+        if (Test-FilesIdentical -PathA $tempPath -PathB $destPath) {
+            return
+        }
+        if ($Backup) {
+            Backup-File $destPath
+        }
+        Move-FileReplacing -Source $tempPath -Destination $destPath
+    } finally {
+        if (Test-Path -LiteralPath $tempPath) {
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -519,7 +716,8 @@ function Save-RemoteFile {
 function Copy-Contrib {
     param(
         [string]$RelativePath,
-        [string]$Destination
+        [string]$Destination,
+        [switch]$Backup
     )
 
     if ($CONTRIB_SOURCE -eq "local") {
@@ -528,22 +726,20 @@ function Copy-Contrib {
             Write-ErrorLog "Missing contrib resource: $RelativePath (in $CONTRIB_DIR)"
             exit 1
         }
-        Copy-Item -LiteralPath $src -Destination $Destination -Force
+        Publish-File -Source $src -Destination $Destination -Backup:$Backup
         return
     }
 
-    $remoteUrl = "${CONTRIB_URL_PREFIX}/${RelativePath}"
-    Save-RemoteFile -Uri $remoteUrl -Destination $Destination
-}
-
-# --- Backup ---
-function Backup-File {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
-    $i = 1
-    while (Test-Path -LiteralPath "${Path}_$i") { $i++ }
-    Move-Item -LiteralPath $Path -Destination "${Path}_$i" -Force
-    Write-Info "Backed up: $Path -> ${Path}_$i"
+    $stageFile = Join-Path $script:WORK_DIR ("remote_" + [guid]::NewGuid().ToString("N"))
+    try {
+        $remoteUrl = "${CONTRIB_URL_PREFIX}/${RelativePath}"
+        Save-RemoteFile -Uri $remoteUrl -Destination $stageFile
+        Publish-File -Source $stageFile -Destination $Destination -Backup:$Backup
+    } finally {
+        if (Test-Path -LiteralPath $stageFile) {
+            Remove-Item -LiteralPath $stageFile -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Get-CommandPath {
@@ -564,14 +760,12 @@ function Resolve-BinaryPath {
     return $source
 }
 
-# --- Binary download ---
-function Get-LatestGithubRelease {
-    param([string]$Repo)
-    $url = "https://api.github.com/repos/${Repo}/releases/latest"
-    $response = Invoke-RestMethod -Uri $url -UseBasicParsing
-    return $response
+function Format-YamlSingleQuoted {
+    param([string]$Value)
+    return "'" + ($Value -replace "'", "''") + "'"
 }
 
+# --- Binary download ---
 function Find-AssetUrl {
     param(
         [object]$Release,
@@ -592,25 +786,29 @@ function Install-Binary {
         [string]$Name,
         [string]$DestDir,
         [string]$UpstreamRepo,
-        [bool]$PreferCompatible = $false
+        [string]$TargetVersion = "latest",
+        [bool]$PreferCompatible = $false,
+        [bool]$ForceUpgrade = $false
     )
 
     $exeName = "${Name}.exe"
     $destExe = Join-Path $DestDir $exeName
     Write-Info "Installing ${Name}..."
 
-    if (Test-Path -LiteralPath $destExe) {
-        Write-Info "$Name already exists at $destExe, skipping"
+    if (-not $ForceUpgrade -and (Test-Path -LiteralPath $destExe)) {
+        Write-Info "$Name already exists at $destExe, skipping (use -Upgrade to replace)"
         return
     }
 
-    $existing = Resolve-BinaryPath $exeName
-    if ($existing) {
-        Write-Info "Found $Name in PATH: $existing, copying..."
-        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
-        Copy-Item -LiteralPath $existing -Destination $destExe -Force
-        Write-Info "Copied $Name to: $destExe"
-        return
+    if (-not $ForceUpgrade) {
+        $existing = Resolve-BinaryPath $exeName
+        if ($existing) {
+            Write-Info "Found $Name in PATH: $existing, copying..."
+            New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+            Publish-File -Source $existing -Destination $destExe
+            Write-Info "Copied $Name to: $destExe"
+            return
+        }
     }
 
     $arch = Get-Architecture
@@ -630,18 +828,18 @@ function Install-Binary {
         @("*windows*arm64*", "*windows*aarch64*")
     }
 
-    $release = Get-LatestGithubRelease $UpstreamRepo
-    $version = $release.tag_name
+    $release = Get-GithubRelease -RepoName $UpstreamRepo -TargetVersion $TargetVersion
+    $tag = $release.tag_name
     $assetUrl = Find-AssetUrl $release $patterns
     if (-not $assetUrl) {
-        Write-ErrorLog "Could not find $Name release asset for Windows $arch"
+        Write-ErrorLog "Could not find $Name release asset for Windows $arch ($TargetVersion)"
         exit 1
     }
 
-    Write-Info "Detected: OS=$os, Arch=$arch, Version=$version"
+    Write-Info "Detected: OS=$os, Arch=$arch, Version=$tag"
     Write-Info "Downloading: $assetUrl"
 
-    $tempDir = Join-Path $env:TEMP "clashtui_${Name}_$(Get-Random)"
+    $tempDir = Join-Path $script:WORK_DIR ("bin_${Name}_" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
     $zipPath = Join-Path $tempDir "${Name}.zip"
 
@@ -655,7 +853,7 @@ function Install-Binary {
             exit 1
         }
         New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $tempDir $binary) -Destination $destExe -Force
+        Publish-File -Source (Join-Path $tempDir $binary) -Destination $destExe
         Write-Info "Successfully installed $Name to: $destExe"
     } finally {
         Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -674,18 +872,12 @@ function New-ServiceScripts {
         Copy-Contrib "scripts/windows.json" (Join-Path $stage "scripts.json")
         Copy-Contrib "scripts/clipboard/copy.ps1" (Join-Path $stage "copy.ps1")
         Copy-Contrib "scripts/files/open.ps1" (Join-Path $stage "open.ps1")
-        New-Item -ItemType Directory -Path $target -Force | Out-Null
-        $filesDir = Join-Path $CLASHTUI_CONFIG_DIR "scripts/files"
-        New-Item -ItemType Directory -Path $filesDir -Force | Out-Null
-        $clipboardDir = Join-Path $CLASHTUI_CONFIG_DIR "scripts/clipboard"
-        New-Item -ItemType Directory -Path $clipboardDir -Force | Out-Null
-        Move-Item (Join-Path $stage "service.ps1") (Join-Path $target "service.ps1") -Force
-        Move-Item (Join-Path $stage "sysproxy.ps1") (Join-Path $target "sysproxy.ps1") -Force
-        Move-Item (Join-Path $stage "copy.ps1") (Join-Path $clipboardDir "copy.ps1") -Force
-        Move-Item (Join-Path $stage "open.ps1") (Join-Path $filesDir "open.ps1") -Force
-        $scriptsDest = Join-Path $CLASHTUI_CONFIG_DIR "scripts.json"
-        Backup-File $scriptsDest
-        Move-Item (Join-Path $stage "scripts.json") $scriptsDest -Force
+
+        Publish-File -Source (Join-Path $stage "service.ps1") -Destination (Join-Path $target "service.ps1")
+        Publish-File -Source (Join-Path $stage "sysproxy.ps1") -Destination (Join-Path $target "sysproxy.ps1")
+        Publish-File -Source (Join-Path $stage "copy.ps1") -Destination (Join-Path $CLASHTUI_CONFIG_DIR "scripts/clipboard/copy.ps1")
+        Publish-File -Source (Join-Path $stage "open.ps1") -Destination (Join-Path $CLASHTUI_CONFIG_DIR "scripts/files/open.ps1")
+        Publish-File -Source (Join-Path $stage "scripts.json") -Destination (Join-Path $CLASHTUI_CONFIG_DIR "scripts.json") -Backup
     } finally {
         Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -706,33 +898,32 @@ function New-ClashTuiConfig {
 
     # Generate config.yaml
     $configPath = Join-Path $CLASHTUI_CONFIG_DIR "config.yaml"
-    Backup-File $configPath
-
-    $mihomoBinDir = ($INSTALL_DIR_MIHOMO -replace '\\', '/')
-    $singboxBinDir = ($INSTALL_DIR_SINGBOX -replace '\\', '/')
-    $mihomoCfgDir = ($MIHOMO_CONFIG_DIR -replace '\\', '/')
-    $singboxCfgDir = ($SINGBOX_CONFIG_DIR -replace '\\', '/')
+    $mihomoBin = Format-YamlSingleQuoted (Join-Path $INSTALL_DIR_MIHOMO "mihomo.exe")
+    $mihomoCfgDir = Format-YamlSingleQuoted $MIHOMO_CONFIG_DIR
+    $mihomoCfgPath = Format-YamlSingleQuoted (Join-Path $MIHOMO_CONFIG_DIR "config.yaml")
+    $singboxBin = Format-YamlSingleQuoted (Join-Path $INSTALL_DIR_SINGBOX "sing-box.exe")
+    $singboxCfgDir = Format-YamlSingleQuoted $SINGBOX_CONFIG_DIR
+    $singboxCfgPath = Format-YamlSingleQuoted (Join-Path $SINGBOX_CONFIG_DIR "config.json")
 
     $configContent = @"
 mihomo:
   core:
     config_dir: ${mihomoCfgDir}
-    bin_path: ${mihomoBinDir}/mihomo.exe
-    config_path: ${mihomoCfgDir}/config.yaml
+    bin_path: ${mihomoBin}
+    config_path: ${mihomoCfgPath}
   core_service:
     service_name: clashtui_mihomo
 singbox:
   core:
-    bin_path: ${singboxBinDir}/sing-box.exe
+    bin_path: ${singboxBin}
     config_dir: ${singboxCfgDir}
-    config_path: ${singboxCfgDir}/config.json
+    config_path: ${singboxCfgPath}
   core_service:
     service_name: clashtui_singbox
 timeout:
 "@
 
-    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($configPath, $configContent, $utf8NoBom)
+    Publish-TextFile -Content $configContent -Destination $configPath -Backup
     Write-Info "Config written to: $configPath"
     New-ServiceScripts
 
@@ -761,12 +952,11 @@ function New-CoreConfigs {
         New-Item -ItemType Directory -Path $MIHOMO_CONFIG_DIR -Force | Out-Null
 
         $cfgSrc = "default_configs/mihomo/core_override_config.yaml"
-        Backup-File (Join-Path $MIHOMO_CONFIG_DIR "config.yaml")
-        Copy-Contrib $cfgSrc (Join-Path $MIHOMO_CONFIG_DIR "config.yaml")
+        Copy-Contrib $cfgSrc (Join-Path $MIHOMO_CONFIG_DIR "config.yaml") -Backup
         Write-Info "Mihomo core config written to: $MIHOMO_CONFIG_DIR/config.yaml"
 
         New-Item -ItemType Directory -Path $MIHOMO_USER_CONFIG_DIR -Force | Out-Null
-        Copy-Contrib $cfgSrc (Join-Path $MIHOMO_USER_CONFIG_DIR "core_override_config.yaml")
+        Copy-Contrib $cfgSrc (Join-Path $MIHOMO_USER_CONFIG_DIR "core_override_config.yaml") -Backup
         Write-Info "Mihomo core override written to: $MIHOMO_USER_CONFIG_DIR/core_override_config.yaml"
     }
 
@@ -774,12 +964,11 @@ function New-CoreConfigs {
         New-Item -ItemType Directory -Path $SINGBOX_CONFIG_DIR -Force | Out-Null
 
         $cfgSrc = "default_configs/sing-box/core_override_config.json"
-        Backup-File (Join-Path $SINGBOX_CONFIG_DIR "config.json")
-        Copy-Contrib $cfgSrc (Join-Path $SINGBOX_CONFIG_DIR "config.json")
+        Copy-Contrib $cfgSrc (Join-Path $SINGBOX_CONFIG_DIR "config.json") -Backup
         Write-Info "Sing-box core config written to: $SINGBOX_CONFIG_DIR/config.json"
 
         New-Item -ItemType Directory -Path $SINGBOX_USER_CONFIG_DIR -Force | Out-Null
-        Copy-Contrib $cfgSrc (Join-Path $SINGBOX_USER_CONFIG_DIR "core_override_config.json")
+        Copy-Contrib $cfgSrc (Join-Path $SINGBOX_USER_CONFIG_DIR "core_override_config.json") -Backup
         Write-Info "Sing-box core override written to: $SINGBOX_USER_CONFIG_DIR/core_override_config.json"
     }
 }
@@ -799,7 +988,7 @@ function Install-CoreTemplates {
         $srcDir = Join-Path $CONTRIB_DIR "templates/$CoreName"
         $files = @(Get-ChildItem -LiteralPath $srcDir -File)
         foreach ($file in $files) {
-            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $destDir $file.Name) -Force
+            Publish-File -Source $file.FullName -Destination (Join-Path $destDir $file.Name)
         }
         return
     }
@@ -871,8 +1060,8 @@ function Main {
         Write-ErrorLog "Invalid -Repo: expected OWNER/REPO"
         exit 1
     }
-    if ([string]::IsNullOrWhiteSpace($Branch)) {
-        Write-ErrorLog "Invalid -Branch: must not be empty"
+    if ($Version -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') {
+        Write-ErrorLog "Invalid -Version: expected a release tag or latest"
         exit 1
     }
 
@@ -889,53 +1078,66 @@ function Main {
 
     Resolve-Choices
     Test-ValidInstallDir $InstallDir
-    Resolve-Paths
 
-    Write-Info "Install directory: $InstallDir"
-    Write-Info "Core type: $Core"
-    Write-Info "Templates: $Templates"
-    if ($Core -ne "sing-box") {
-        Write-Info "Rules-dat: $RulesDat"
+    $script:WORK_DIR = Join-Path $env:TEMP ("clashtui_install_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $script:WORK_DIR -Force | Out-Null
+
+    try {
+        Resolve-Paths
+
+        Write-Info "Install directory: $InstallDir"
+        Write-Info "Core type: $Core"
+        Write-Info "Templates: $Templates"
+        if ($Core -ne "sing-box") {
+            Write-Info "Rules-dat: $RulesDat"
+        }
+        if ($CONTRIB_SOURCE -ne "local" -or $script:RELEASE_TAG) {
+            Write-Info "Repo: $Repo"
+            Write-Info "Version: $Version"
+        }
+
+        # Create necessary directories
+        if ($Core -eq "mihomo" -or $Core -eq "all") {
+            New-Item -ItemType Directory -Path $MIHOMO_CONFIG_DIR -Force | Out-Null
+        }
+        if ($Core -eq "sing-box" -or $Core -eq "all") {
+            New-Item -ItemType Directory -Path $SINGBOX_CONFIG_DIR -Force | Out-Null
+        }
+        New-Item -ItemType Directory -Path $CLASHTUI_CONFIG_DIR -Force | Out-Null
+
+        $upgradeCores = $Upgrade.IsPresent
+        $upgradeClashTui = $Upgrade.IsPresent -or ($Version -ne "latest")
+
+        # Install cores
+        if ($Core -eq "mihomo" -or $Core -eq "all") {
+            Install-Binary -Name "mihomo" -DestDir $INSTALL_DIR_MIHOMO -UpstreamRepo $MIHOMO_UPSTREAM -PreferCompatible $true -ForceUpgrade $upgradeCores
+        }
+        if ($Core -eq "sing-box" -or $Core -eq "all") {
+            Install-Binary -Name "sing-box" -DestDir $INSTALL_DIR_SINGBOX -UpstreamRepo $SINGBOX_UPSTREAM -ForceUpgrade $upgradeCores
+        }
+
+        # Install clashtui (binary + config)
+        Install-Binary -Name "clashtui" -DestDir $INSTALL_BIN -UpstreamRepo $Repo -TargetVersion $Version -ForceUpgrade $upgradeClashTui
+        New-ClashTuiConfig $Core
+
+        # Create core configs
+        New-CoreConfigs $Core
+
+        # Optional downloads
+        Invoke-OptionalDownloads
+
+        Write-Info "Installed cores: $Core"
+        Write-Info "Clashtui binary: $INSTALL_BIN/clashtui.exe"
+        Write-Info "Clashtui config: $CLASHTUI_CONFIG_DIR"
+        Write-Info "Service commands: $CLASHTUI_CONFIG_DIR/scripts.json"
+        Write-Info "Core configs written to core config directories"
+        Write-Info "Install directory: $InstallDir"
+        Write-Info "Use ClashTui's CoreSrvCtl to manage core services (install/start/stop via nssm)."
+    } finally {
+        if ($script:WORK_DIR -and (Test-Path -LiteralPath $script:WORK_DIR)) {
+            Remove-Item -LiteralPath $script:WORK_DIR -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
-    if ($CONTRIB_SOURCE -ne "local") {
-        Write-Info "Repo: $Repo"
-        Write-Info "Branch: $Branch"
-    }
-
-    # Create necessary directories
-    if ($Core -eq "mihomo" -or $Core -eq "all") {
-        New-Item -ItemType Directory -Path $MIHOMO_CONFIG_DIR -Force | Out-Null
-    }
-    if ($Core -eq "sing-box" -or $Core -eq "all") {
-        New-Item -ItemType Directory -Path $SINGBOX_CONFIG_DIR -Force | Out-Null
-    }
-    New-Item -ItemType Directory -Path $CLASHTUI_CONFIG_DIR -Force | Out-Null
-
-    # Install cores
-    if ($Core -eq "mihomo" -or $Core -eq "all") {
-        Install-Binary -Name "mihomo" -DestDir $INSTALL_DIR_MIHOMO -UpstreamRepo $MIHOMO_UPSTREAM -PreferCompatible $true
-    }
-    if ($Core -eq "sing-box" -or $Core -eq "all") {
-        Install-Binary -Name "sing-box" -DestDir $INSTALL_DIR_SINGBOX -UpstreamRepo $SINGBOX_UPSTREAM
-    }
-
-    # Install clashtui (binary + config)
-    Install-Binary -Name "clashtui" -DestDir $INSTALL_BIN -UpstreamRepo $Repo
-    New-ClashTuiConfig $Core
-
-    # Create core configs
-    New-CoreConfigs $Core
-
-    # Optional downloads
-    Invoke-OptionalDownloads
-
-    Write-Info "Installed cores: $Core"
-    Write-Info "Clashtui binary: $INSTALL_BIN/clashtui.exe"
-    Write-Info "Clashtui config: $CLASHTUI_CONFIG_DIR"
-    Write-Info "Service commands: $CLASHTUI_CONFIG_DIR/scripts.json"
-    Write-Info "Core configs written to core config directories"
-    Write-Info "Install directory: $InstallDir"
-    Write-Info "Use ClashTui's CoreSrvCtl to manage core services (install/start/stop via nssm)."
 }
 
 # Only execute Main when run directly (not dot-sourced)

@@ -1,4 +1,4 @@
-# Read the entire UTF-8 input without adding a trailing newline.
+﻿# Read the entire UTF-8 input without adding a trailing newline.
 param([ValidateSet('auto', 'native', 'osc52')][string]$Backend = 'auto')
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding
@@ -22,6 +22,6 @@ try {
         Set-Clipboard -Value $text
     }
 } catch {
-    Write-Error $_
+    [Console]::Error.WriteLine($_.Exception.Message)
     exit 1
 }

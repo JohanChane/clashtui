@@ -643,9 +643,9 @@ mod tests {
         });
         std::fs::write(root.join("config.yaml"), config.to_string()).unwrap();
         let status_cmd = if cfg!(windows) {
-            serde_json::json!({"program": "cmd.exe", "args": ["/c", "echo inactive"], "interactive": false})
+            serde_json::json!({"program": "cmd.exe", "args": ["/c", "echo inactive"]})
         } else {
-            serde_json::json!({"program": "/bin/sh", "args": ["-c", "printf 'inactive\\n'"], "interactive": false})
+            serde_json::json!({"program": "/bin/sh", "args": ["-c", "printf 'inactive\\n'"]})
         };
         std::fs::write(
             root.join("scripts.json"),
@@ -877,8 +877,7 @@ esac
                     "id": "status_core",
                     "cmd": {
                         "program": "/bin/sh",
-                        "args": ["service.sh", "status"],
-                        "interactive": false
+                        "args": ["service.sh", "status"]
                     }
                 },
                 {
@@ -887,7 +886,6 @@ esac
                     "cmd": {
                         "program": "/bin/sh",
                         "args": ["service.sh", "reload"],
-                        "interactive": false,
                         "output": "silent"
                     }
                 }

@@ -3,7 +3,7 @@ use crate::{
     command::{self, CommandError, CommandResult, CommandSpec, ProcessOutput},
     config::{self, CONFIG, CoreType},
     scripts::{
-        self, ActionRequest, ActionResult, OutputMode, RunMode, ScriptConfig, ScriptEnv,
+        self, ActionRequest, ActionResult, ExecPhase, OutputMode, ScriptConfig, ScriptEnv,
         ServiceState,
     },
 };
@@ -32,20 +32,14 @@ pub fn execute_script(
     core: CoreType,
     request: ActionRequest,
     cancel: &AtomicBool,
-    run: impl FnMut(RunMode, CommandSpec) -> CommandResult<ProcessOutput>,
+    run: impl FnMut(ExecPhase, CommandSpec) -> CommandResult<ProcessOutput>,
 ) -> Result<ActionResult> {
     let env = ScriptEnv {
         core,
         section: CONFIG.cfg_file.section(core),
+        stdin_is_terminal: std::io::stdin().is_terminal(),
     };
-    config.execute(
-        env,
-        request,
-        cancel,
-        std::io::stdin().is_terminal(),
-        || resolve_core_proxy_port(core),
-        run,
-    )
+    config.execute(env, request, cancel, || resolve_core_proxy_port(core), run)
 }
 
 pub fn resolve_core_proxy_port(core: CoreType) -> Result<u16> {
@@ -193,12 +187,12 @@ pub fn reload_core_if_running(
 fn run_cli_spec(
     core: CoreType,
     id: &str,
-    mode: RunMode,
+    phase: ExecPhase,
     spec: CommandSpec,
     cancel: &Arc<AtomicBool>,
 ) -> CommandResult<ProcessOutput> {
     let _signals = command::signal_scope(cancel.clone()).map_err(command::CommandError::io)?;
-    let interactive = matches!(mode, RunMode::Interactive { .. });
+    let interactive = matches!(phase, ExecPhase::Interactive { .. });
     if interactive {
         println!("{}: {id}", core.id());
         let _ = std::io::stdout().flush();
@@ -212,16 +206,18 @@ fn run_cli_spec(
 
 fn present_cli_result(core: CoreType, id: &str, result: ActionResult) -> Result<String> {
     if let ActionResult::Completed { display, process } = result {
-        let output = scripts::check_process_output(display, &process)?;
+        let output = scripts::check_process_output(display, process)?;
         match display {
             OutputMode::Silent | OutputMode::ErrorOnly => (),
             OutputMode::Popup => {
                 print!("{}", output.captured.diagnostic());
                 std::io::stdout().flush()?;
             }
-            OutputMode::Terminal => {
-                std::io::stdout().write_all(&output.captured.stdout)?;
-                std::io::stdout().flush()?;
+            OutputMode::RawStdout => {
+                if !output.captured.stdout.is_empty() {
+                    std::io::stdout().write_all(&output.captured.stdout)?;
+                    std::io::stdout().flush()?;
+                }
                 eprint!("{}", command::display_output(&output.captured.stderr));
                 if output.captured.stderr_truncated {
                     eprintln!("\n[output truncated]");

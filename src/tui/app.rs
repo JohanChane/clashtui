@@ -311,7 +311,7 @@ impl App {
     fn finish_script_action(
         &mut self,
         target: &commands::ScriptTarget,
-        result: &anyhow::Result<crate::scripts::ActionResult>,
+        result: anyhow::Result<crate::scripts::ActionResult>,
     ) -> anyhow::Result<()> {
         if target.changes_service {
             self.monitor.invalidate(target.core);
@@ -326,7 +326,7 @@ impl App {
         &mut self,
         core: crate::config::CoreType,
         saved: bool,
-        result: &anyhow::Result<crate::functions::service::CoreReloadOutcome>,
+        result: anyhow::Result<crate::functions::service::CoreReloadOutcome>,
     ) {
         if saved {
             event::emit(event::FileEvent::ProfilesChanged);
@@ -350,12 +350,13 @@ impl App {
                 match commands::present_action(&target, action_result) {
                     Ok(_) => event::emit(event::CoreEvent::ConfigChanged),
                     Err(error) => Confirm::err(format!(
-                        "Config saved, but {} reload_core failed: {error:#}",
-                        core.id()
+                        "Config saved, but {} reload_core failed: {}",
+                        core.id(),
+                        crate::command::format_error(&error)
                     )),
                 }
             }
-            Err(error) => Confirm::err(crate::command::format_error(error)),
+            Err(error) => Confirm::err(crate::command::format_error(&error)),
         }
     }
 
@@ -388,35 +389,36 @@ impl App {
         }
         while let Some(event) = self.commands.poll() {
             use commands::CommandEvent;
-            match &event {
+            let task = event.task();
+            match event {
                 CommandEvent::CoreSwitched {
                     src, dst, result, ..
-                } => self.core_switch_done(*src, *dst, result),
+                } => self.core_switch_done(src, dst, &result),
                 CommandEvent::ProfileApplied {
                     core,
                     saved,
                     result,
                     ..
-                } => self.profile_applied(*core, *saved, result),
+                } => self.profile_applied(core, saved, result),
                 CommandEvent::Script { target, result, .. } => {
-                    if let Err(error) = self.finish_script_action(target, result) {
-                        Confirm::err(format!("{error:#}"));
+                    if let Err(error) = self.finish_script_action(&target, result) {
+                        Confirm::err(crate::command::format_error(&error));
                     }
                 }
                 CommandEvent::Checked { name, result, .. } => match result {
                     Ok(()) => {
                         Confirm::title("Check Passed".into())
-                            .with_prompt(name.clone())
+                            .with_prompt(name)
                             .build_and_send();
                     }
-                    Err(error) => Confirm::err(crate::command::format_error(error)),
+                    Err(error) => Confirm::err(crate::command::format_error(&error)),
                 },
-                CommandEvent::Failed { error, .. } => Confirm::err(error.clone()),
+                CommandEvent::Failed { error, .. } => Confirm::err(error),
                 CommandEvent::Status { core, result, .. } => {
-                    self.monitor.record_status(*core, self.poll_scope(), result);
+                    self.monitor.record_status(core, self.poll_scope(), &result);
                 }
             }
-            self.commands.acknowledge(event.task());
+            self.commands.acknowledge(task);
         }
         if self.switched_core.is_some() {
             return;

@@ -17,9 +17,7 @@
           "start",
           "-ServiceName",
           "${service_name}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -38,9 +36,7 @@
           "stop",
           "-ServiceName",
           "${service_name}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -58,9 +54,7 @@
           "restart",
           "-ServiceName",
           "${service_name}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -81,9 +75,7 @@
           "reload",
           "-ServiceName",
           "${service_name}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -92,6 +84,7 @@
         "program": "powershell.exe",
         "args": [
           "-NoProfile",
+          "-NonInteractive",
           "-ExecutionPolicy",
           "Bypass",
           "-File",
@@ -101,13 +94,12 @@
           "-ServiceName",
           "${service_name}"
         ],
-        "interactive": false,
         "timeout_secs": 5
       }
     },
     {
       "id": "enable_autostart_core",
-      "label": "Enable Boot Autostart",
+      "label": "Enable Autostart",
       "cmd": {
         "program": "powershell.exe",
         "args": [
@@ -121,14 +113,12 @@
           "enable-autostart",
           "-ServiceName",
           "${service_name}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
       "id": "disable_autostart_core",
-      "label": "Disable Boot Autostart",
+      "label": "Disable Autostart",
       "cmd": {
         "program": "powershell.exe",
         "args": [
@@ -142,9 +132,7 @@
           "disable-autostart",
           "-ServiceName",
           "${service_name}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -171,9 +159,7 @@
           "${core_config_dir}",
           "-ConfigPath",
           "${core_config_path}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -192,9 +178,7 @@
           "uninstall",
           "-ServiceName",
           "${service_name}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -213,9 +197,7 @@
           "enable",
           "-Port",
           "${proxy_port}"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -232,9 +214,7 @@
           "${root}/coresrvctrl/windows/sysproxy.ps1",
           "-Operation",
           "disable"
-        ],
-        "interactive": false,
-        "output": "error_only"
+        ]
       }
     },
     {
@@ -251,9 +231,7 @@
           "${root}/clipboard/copy.ps1",
           "auto"
         ],
-        "interactive": false,
-        "output": "terminal",
-        "keep_children_on_success": true,
+        "output": "raw_stdout",
         "timeout_secs": 5
       }
     },
@@ -271,8 +249,6 @@
           "-Path",
           "${path}"
         ],
-        "interactive": false,
-        "output": "silent",
         "keep_children_on_success": true
       }
     },
@@ -290,8 +266,6 @@
           "-Path",
           "${path}"
         ],
-        "interactive": false,
-        "output": "silent",
         "keep_children_on_success": true
       }
     }

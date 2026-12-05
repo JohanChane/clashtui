@@ -112,10 +112,10 @@ fn offline_profile_apply_shows_bottom_notice_without_popup() {
     let _guard = runtime.enter();
     let mut app = App::new();
 
-    app.profile_applied(CoreType::Singbox, true, &Ok(CoreReloadOutcome::ReloadedApi));
+    app.profile_applied(CoreType::Singbox, true, Ok(CoreReloadOutcome::ReloadedApi));
     assert!(app.notice.is_none());
 
-    app.profile_applied(CoreType::Singbox, true, &Ok(CoreReloadOutcome::Saved));
+    app.profile_applied(CoreType::Singbox, true, Ok(CoreReloadOutcome::Saved));
     let expected = "Profile saved (sing-box service is not running)";
     assert_eq!(app.notice.as_ref().map(|(m, _)| m.as_str()), Some(expected));
     app.popup.sync();
@@ -795,14 +795,12 @@ fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() {
     #[cfg(unix)]
     let status_cmd = serde_json::json!({
         "program": "/bin/sh",
-        "args": ["-c", "cat state.txt"],
-        "interactive": false
+        "args": ["-c", "cat state.txt"]
     });
     #[cfg(windows)]
     let status_cmd = serde_json::json!({
         "program": "cmd.exe",
-        "args": ["/c", "type", "state.txt"],
-        "interactive": false
+        "args": ["/c", "type", "state.txt"]
     });
     std::fs::write(
         root.join(crate::scripts::config::FILE_NAME),

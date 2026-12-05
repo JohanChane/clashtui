@@ -85,12 +85,7 @@ pub(super) fn selected<I: IntoIterator>(items: I, index: Option<usize>) -> Optio
 }
 
 pub(super) fn path_text(path: &std::path::Path) -> String {
-    let text = path.to_string_lossy();
-    if cfg!(windows) {
-        crate::scripts::variables::sanitize_windows_path(&text)
-    } else {
-        text.into_owned()
-    }
+    path.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

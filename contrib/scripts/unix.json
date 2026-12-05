@@ -12,8 +12,7 @@
           "${scope}",
           "${service_name}"
         ],
-        "interactive": "auto",
-        "output": "error_only"
+        "mode": "auto"
       }
     },
     {
@@ -27,8 +26,7 @@
           "${scope}",
           "${service_name}"
         ],
-        "interactive": "auto",
-        "output": "error_only"
+        "mode": "auto"
       }
     },
     {
@@ -41,8 +39,7 @@
           "${scope}",
           "${service_name}"
         ],
-        "interactive": "auto",
-        "output": "error_only"
+        "mode": "auto"
       }
     },
     {
@@ -58,8 +55,7 @@
           "${scope}",
           "${service_name}"
         ],
-        "interactive": "auto",
-        "output": "error_only"
+        "mode": "auto"
       }
     },
     {
@@ -72,7 +68,6 @@
           "${scope}",
           "${service_name}"
         ],
-        "interactive": false,
         "timeout_secs": 5
       }
     },
@@ -87,8 +82,7 @@
           "${scope}",
           "${service_name}"
         ],
-        "interactive": "auto",
-        "output": "error_only"
+        "mode": "auto"
       }
     },
     {
@@ -102,8 +96,7 @@
           "${scope}",
           "${service_name}"
         ],
-        "interactive": "auto",
-        "output": "error_only"
+        "mode": "auto"
       }
     },
     {
@@ -114,8 +107,7 @@
           "${root}/clipboard/copy.sh",
           "auto"
         ],
-        "interactive": false,
-        "output": "terminal",
+        "output": "raw_stdout",
         "keep_children_on_success": true,
         "timeout_secs": 5
       }
@@ -128,8 +120,6 @@
           "${root}/files/open.sh",
           "${path}"
         ],
-        "interactive": false,
-        "output": "silent",
         "keep_children_on_success": true
       }
     },
@@ -141,8 +131,6 @@
           "${root}/files/open.sh",
           "${path}"
         ],
-        "interactive": false,
-        "output": "silent",
         "keep_children_on_success": true
       }
     }

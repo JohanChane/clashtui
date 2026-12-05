@@ -7,6 +7,7 @@
     [string]$ConfigDir,
     [string]$ConfigPath,
     [string]$ManagedJob = $env:CLASHTUI_PROCESS_JOB,
+    [string]$ErrorLog = '',
     [switch]$Elevated
 )
 
@@ -147,9 +148,23 @@ function Test-OperationComplete([string]$State) {
     }
 }
 
+function Test-InstallArguments {
+    if ([string]::IsNullOrEmpty($CoreType) -or -not [IO.Path]::IsPathRooted($CoreBin) -or -not [IO.Path]::IsPathRooted($ConfigDir)) {
+        throw 'Install requires core type and absolute core/config paths'
+    }
+    if ($CoreType -eq 'singbox' -and -not [IO.Path]::IsPathRooted($ConfigPath)) {
+        throw 'singbox requires an absolute config path'
+    }
+}
+
+function Test-NssmAvailable {
+    $null = Get-Command nssm.exe -CommandType Application -ErrorAction Stop
+}
+
 function Invoke-ElevatedOperation {
     if ($Elevated) { throw 'Administrator privileges were not granted' }
-    $arguments = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-Operation',$Operation,'-ServiceName',$ServiceName,'-Elevated')
+    $errorLog = [System.IO.Path]::GetTempFileName()
+    $arguments = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-Operation',$Operation,'-ServiceName',$ServiceName,'-ErrorLog',$errorLog,'-Elevated')
     if ($Operation -eq 'install') {
         $arguments += @('-CoreType',$CoreType,'-CoreBin',$CoreBin,'-ConfigDir',$ConfigDir,'-ConfigPath',$ConfigPath)
     }
@@ -158,8 +173,25 @@ function Invoke-ElevatedOperation {
     # Cancellation throws; only the elevated script's actual exit code succeeds.
     $shell = Join-Path $PSHOME 'powershell.exe'
     if (-not (Test-Path -LiteralPath $shell)) { $shell = Join-Path $PSHOME 'pwsh.exe' }
-    $child = Start-Process -FilePath $shell -ArgumentList $line -Verb RunAs -Wait -PassThru -ErrorAction Stop
-    try { return $child.ExitCode } finally { $child.Dispose() }
+    try {
+        $child = Start-Process -FilePath $shell -ArgumentList $line -Verb RunAs -Wait -PassThru -ErrorAction Stop
+        try {
+            $exitCode = $child.ExitCode
+        } finally {
+            $child.Dispose()
+        }
+        if (Test-Path -LiteralPath $errorLog) {
+            $errText = [System.IO.File]::ReadAllText($errorLog, (New-Object System.Text.UTF8Encoding($false)))
+            if (-not [string]::IsNullOrWhiteSpace($errText)) {
+                [Console]::Error.WriteLine($errText.TrimEnd())
+            }
+        }
+        return $exitCode
+    } finally {
+        if (Test-Path -LiteralPath $errorLog) {
+            Remove-Item -LiteralPath $errorLog -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Start-CoreService {
@@ -190,13 +222,10 @@ function Disable-CoreAutostart {
 }
 
 function Install-CoreService {
-    if ([string]::IsNullOrEmpty($CoreType) -or -not [IO.Path]::IsPathRooted($CoreBin) -or -not [IO.Path]::IsPathRooted($ConfigDir)) {
-        throw 'Install requires core type and absolute core/config paths'
-    }
+    Test-InstallArguments
     if ($CoreType -eq 'mihomo') {
         $launch = @('-d',$ConfigDir)
     } else {
-        if (-not [IO.Path]::IsPathRooted($ConfigPath)) { throw 'singbox requires an absolute config path' }
         $launch = @('-D',$ConfigDir,'-c',$ConfigPath,'run')
     }
     # Store one fully quoted command line: NSSM joins separate parameter
@@ -227,6 +256,8 @@ function Main {
     $state = Get-CoreServiceState $ServiceName
     if (Test-OperationComplete $state) { return 0 }
     if ($Operation -ne 'install' -and $state -eq 'missing') { throw "Service is not installed: $ServiceName" }
+    if ($Operation -eq 'install') { Test-InstallArguments }
+    Test-NssmAvailable
     if (-not (Test-Administrator)) { return Invoke-ElevatedOperation }
 
     switch ($Operation) {
@@ -244,5 +275,14 @@ function Main {
 
 if ($MyInvocation.InvocationName -ne '.') {
     try { exit (Main) }
-    catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+    catch {
+        $message = $_.Exception.Message
+        if ($Elevated -and -not [string]::IsNullOrEmpty($ErrorLog)) {
+            try {
+                [System.IO.File]::WriteAllText($ErrorLog, $message, (New-Object System.Text.UTF8Encoding($false)))
+            } catch { }
+        }
+        [Console]::Error.WriteLine($message)
+        exit 1
+    }
 }

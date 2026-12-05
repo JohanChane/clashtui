@@ -6,7 +6,7 @@ set -eu
 backend=${1:-auto}
 if [ "$#" -gt 1 ]; then
     echo "Usage: copy.sh [auto|osc52|pbcopy|wl-copy|xclip|xsel]" >&2
-    exit 2
+    exit 1
 fi
 if [ "$backend" = auto ]; then
     if [ -n "${SSH_TTY:-}${SSH_CONNECTION:-}${SSH_CLIENT:-}" ]; then
@@ -35,5 +35,5 @@ case "$backend" in
     wl-copy) exec wl-copy --type 'text/plain;charset=utf-8' ;;
     xclip) exec xclip -selection clipboard -in ;;
     xsel) exec xsel --clipboard --input ;;
-    *) echo "Unknown clipboard backend: $backend" >&2; exit 2 ;;
+    *) echo "Unknown clipboard backend: $backend" >&2; exit 1 ;;
 esac

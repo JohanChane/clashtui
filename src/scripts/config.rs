@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 pub const FILE_NAME: &str = "scripts.json";
 
@@ -28,74 +28,32 @@ pub struct ActionDefinition {
         deserialize_with = "deserialize_cores"
     )]
     pub cores: Option<Vec<CoreType>>,
+    /// Whether completing this action invalidates the target core's runtime/service status cache.
+    /// Defaults to `true` for built-in core lifecycle actions and `false` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_core: Option<bool>,
     pub cmd: CommandTemplate,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum InteractiveMode {
-    False,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecMode {
+    /// Run in the background with captured output; handled according to `output`.
     #[default]
-    True,
+    Background,
+    /// Hand off the foreground terminal directly; wait for Enter before returning to the TUI.
+    Interactive,
+    /// Run in `background` first; escalate to foreground terminal only on exit code 77 with a TTY.
     Auto,
 }
 
-impl<'de> Deserialize<'de> for InteractiveMode {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct InteractiveModeVisitor;
-
-        impl serde::de::Visitor<'_> for InteractiveModeVisitor {
-            type Value = InteractiveMode;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a boolean (true or false) or \"auto\"")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E> {
-                Ok(if value {
-                    InteractiveMode::True
-                } else {
-                    InteractiveMode::False
-                })
-            }
-
-            fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                match value {
-                    "auto" => Ok(InteractiveMode::Auto),
-                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(value), &self)),
-                }
-            }
-        }
-
-        deserializer.deserialize_any(InteractiveModeVisitor)
-    }
-}
-
-impl Serialize for InteractiveMode {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::False => serializer.serialize_bool(false),
-            Self::True => serializer.serialize_bool(true),
-            Self::Auto => serializer.serialize_str("auto"),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandTemplate {
     pub program: String,
     pub args: Vec<String>,
     #[serde(default)]
-    pub interactive: InteractiveMode,
+    pub mode: ExecMode,
     #[serde(default)]
     pub output: OutputMode,
     #[serde(default)]
@@ -107,24 +65,15 @@ pub struct CommandTemplate {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputMode {
+    /// Silent on exit 0; show escaped diagnostics on nonzero exit or execution error.
     #[default]
-    Popup,
-    Silent,
     ErrorOnly,
-    Terminal,
-}
-
-impl Default for CommandTemplate {
-    fn default() -> Self {
-        Self {
-            program: String::new(),
-            args: Vec::new(),
-            interactive: InteractiveMode::True,
-            output: OutputMode::Popup,
-            keep_children_on_success: false,
-            timeout_secs: None,
-        }
-    }
+    /// Show escaped output in a popup (or CLI stdout) on both success and failure.
+    Popup,
+    /// Hide captured stdout/stderr on both success and failure.
+    Silent,
+    /// Forward raw stdout to the host terminal on exit 0 (e.g. OSC 52); show escaped stderr if any.
+    RawStdout,
 }
 
 fn deserialize_cores<'de, D>(
@@ -137,33 +86,8 @@ where
     Vec::<CoreType>::deserialize(deserializer).map(Some)
 }
 
-/// Check existing ancestors as well as the target; dangling symlinks count too.
-fn reject_symlinks(path: &Path) -> Result<()> {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        if matches!(component, Component::Prefix(_)) {
-            continue;
-        }
-        match std::fs::symlink_metadata(&current) {
-            Ok(metadata) => ensure!(
-                !metadata.file_type().is_symlink(),
-                "Refusing symbolic link: {}",
-                current.display()
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Failed to inspect {}", current.display()));
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn load(config_root: &Path) -> Result<ScriptConfig> {
     let path = config_root.join(FILE_NAME);
-    reject_symlinks(&path)?;
     let text = std::fs::read_to_string(&path).with_context(|| {
         format!(
             "Failed to read {}; run the installer or create scripts.json manually",
@@ -201,6 +125,11 @@ impl ActionDefinition {
             .as_ref()
             .is_none_or(|cores| cores.contains(&core))
     }
+
+    pub fn refreshes_core(&self) -> bool {
+        self.refresh_core
+            .unwrap_or_else(|| super::id::is_core_lifecycle(&self.id))
+    }
 }
 
 fn validate(actions: &[ActionDefinition]) -> Result<()> {
@@ -217,6 +146,13 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
         );
         if let Some(label) = &action.label {
             ensure!(!label.trim().is_empty(), "{field}.label: must not be empty");
+        }
+        if super::id::is_reserved(&action.id) {
+            ensure!(
+                action.label.is_none(),
+                "{field}.label: {} must not define a menu label",
+                action.id
+            );
         }
         if let Some(cores) = &action.cores {
             ensure!(!cores.is_empty(), "{field}.cores: must not be empty");
@@ -236,24 +172,30 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
             action.cmd.timeout_secs != Some(0),
             "{field}.cmd.timeout_secs: must be positive; omit for no timeout"
         );
+        if action.cmd.mode == ExecMode::Interactive {
+            ensure!(
+                !matches!(action.cmd.output, OutputMode::Popup | OutputMode::RawStdout),
+                "{field}.cmd.output: interactive commands do not capture output; omit output or use error_only/silent"
+            );
+        }
         if action.id == super::id::STATUS_CORE {
             ensure!(
-                action.label.is_none(),
-                "{field}.label: status_core must not define a menu label"
-            );
-            ensure!(
-                action.cmd.interactive == InteractiveMode::False,
-                "{field}.cmd.interactive: status_core must set interactive: false"
+                action.cmd.mode == ExecMode::Background,
+                "{field}.cmd.mode: status_core must use mode: \"background\""
             );
             ensure!(
                 !action.cmd.keep_children_on_success,
                 "{field}.cmd.keep_children_on_success: status_core must not retain children"
             );
+            ensure!(
+                action.refresh_core != Some(true),
+                "{field}.refresh_core: status_core must not set refresh_core: true"
+            );
         }
         if action.id == super::id::COPY {
             ensure!(
-                action.cmd.interactive != InteractiveMode::Auto,
-                "{field}.cmd.interactive: copy does not support interactive: \"auto\""
+                action.cmd.mode != ExecMode::Auto,
+                "{field}.cmd.mode: copy does not support mode: \"auto\""
             );
         }
         validate_template(&action.cmd.program).with_context(|| format!("{field}.cmd.program"))?;
@@ -342,66 +284,84 @@ mod tests {
             serde_json::json!({"program":"tool","args":["${root"]}),
             serde_json::json!({"program":"tool","args":[],"timeout_secs":0}),
             serde_json::json!({"program":"tool","args":[],"output":"bad"}),
-            serde_json::json!({"program":"tool","args":[],"interactive":"true"}),
-            serde_json::json!({"program":"tool","args":[],"interactive":"false"}),
-            serde_json::json!({"program":"tool","args":[],"interactive":"AUTO"}),
-            serde_json::json!({"program":"tool","args":[],"interactive":1}),
-            serde_json::json!({"program":"tool","args":[],"interactive":null}),
+            serde_json::json!({"program":"tool","args":[],"output":"terminal"}),
+            serde_json::json!({"program":"tool","args":[],"interactive":false}),
+            serde_json::json!({"program":"tool","args":[],"mode":"AUTO"}),
+            serde_json::json!({"program":"tool","args":[],"mode":true}),
+            serde_json::json!({"program":"tool","args":[],"mode":"interactive","output":"popup"}),
+            serde_json::json!({"program":"tool","args":[],"mode":"interactive","output":"raw_stdout"}),
         ] {
             assert!(manifest(serde_json::json!([{"id":"test","cmd":cmd}])).is_err());
         }
         for invalid_status in [
-            serde_json::json!({"program":"tool","args":[]}),
-            serde_json::json!({"program":"tool","args":[],"interactive":true}),
-            serde_json::json!({"program":"tool","args":[],"interactive":"auto"}),
-            serde_json::json!({"program":"tool","args":[],"interactive":false,"keep_children_on_success":true}),
+            serde_json::json!({"program":"tool","args":[],"mode":"interactive"}),
+            serde_json::json!({"program":"tool","args":[],"mode":"auto"}),
+            serde_json::json!({"program":"tool","args":[],"keep_children_on_success":true}),
         ] {
             assert!(
                 manifest(serde_json::json!([{"id":"status_core","cmd":invalid_status}])).is_err()
             );
         }
         assert!(
-            manifest(serde_json::json!([{"id":"status_core","label":"Status","cmd":{"program":"tool","args":[],"interactive":false}}]))
+            manifest(serde_json::json!([{"id":"status_core","refresh_core":true,"cmd":{"program":"tool","args":[]}}]))
                 .is_err()
         );
+        for reserved in ["status_core", "copy", "edit_file", "open_dir"] {
+            assert!(
+                manifest(serde_json::json!([{"id":reserved,"label":"Disallowed","cmd":{"program":"tool","args":[]}}]))
+                    .is_err(),
+                "{reserved} must reject label"
+            );
+        }
         assert!(
-            manifest(serde_json::json!([{"id":"copy","cmd":{"program":"tool","args":[],"interactive":"auto"}}]))
-                .is_err()
+            manifest(
+                serde_json::json!([{"id":"copy","cmd":{"program":"tool","args":[],"mode":"auto"}}])
+            )
+            .is_err()
         );
     }
 
     #[test]
-    fn interactive_and_output_modes_parse_and_serialize_cleanly() {
+    fn exec_output_modes_and_refresh_core_parse_cleanly() {
         let config = manifest(serde_json::json!([
-            {"id":"default_mode","cmd":{"program":"tool","args":[]}},
-            {"id":"bg","cmd":{"program":"tool","args":[],"interactive":false,"output":"error_only"}},
-            {"id":"fg","cmd":{"program":"tool","args":[],"interactive":true,"output":"popup"}},
-            {"id":"auto_mode","cmd":{"program":"tool","args":[],"interactive":"auto","output":"error_only"}}
+            {"id":"start_core","cmd":{"program":"tool","args":[]}},
+            {"id":"enable_autostart_core","cmd":{"program":"tool","args":[],"mode":"auto"}},
+            {"id":"custom_refresh","refresh_core":true,"cmd":{"program":"tool","args":[],"mode":"interactive"}},
+            {"id":"stop_core","refresh_core":false,"cmd":{"program":"tool","args":[],"output":"popup"}},
+            {"id":"copy","cmd":{"program":"tool","args":[],"output":"raw_stdout"}}
         ]))
         .unwrap();
-        assert_eq!(config.actions[0].cmd.interactive, InteractiveMode::True);
-        assert_eq!(config.actions[0].cmd.output, OutputMode::Popup);
-        assert_eq!(config.actions[1].cmd.interactive, InteractiveMode::False);
-        assert_eq!(config.actions[1].cmd.output, OutputMode::ErrorOnly);
-        assert_eq!(config.actions[2].cmd.interactive, InteractiveMode::True);
-        assert_eq!(config.actions[3].cmd.interactive, InteractiveMode::Auto);
-        assert_eq!(config.actions[3].cmd.output, OutputMode::ErrorOnly);
+        assert_eq!(config.actions[0].cmd.mode, ExecMode::Background);
+        assert_eq!(config.actions[0].cmd.output, OutputMode::ErrorOnly);
+        assert!(config.actions[0].refreshes_core());
+
+        assert_eq!(config.actions[1].cmd.mode, ExecMode::Auto);
+        assert!(!config.actions[1].refreshes_core());
+
+        assert_eq!(config.actions[2].cmd.mode, ExecMode::Interactive);
+        assert!(config.actions[2].refreshes_core());
+
+        assert_eq!(config.actions[3].cmd.output, OutputMode::Popup);
+        assert!(!config.actions[3].refreshes_core());
+
+        assert_eq!(config.actions[4].cmd.output, OutputMode::RawStdout);
+        assert!(!config.actions[4].refreshes_core());
 
         assert_eq!(
-            serde_json::to_value(InteractiveMode::False).unwrap(),
-            serde_json::json!(false)
+            serde_json::to_value(ExecMode::Background).unwrap(),
+            serde_json::json!("background")
         );
         assert_eq!(
-            serde_json::to_value(InteractiveMode::True).unwrap(),
-            serde_json::json!(true)
+            serde_json::to_value(ExecMode::Interactive).unwrap(),
+            serde_json::json!("interactive")
         );
         assert_eq!(
-            serde_json::to_value(InteractiveMode::Auto).unwrap(),
+            serde_json::to_value(ExecMode::Auto).unwrap(),
             serde_json::json!("auto")
         );
         assert_eq!(
-            serde_json::to_value(OutputMode::ErrorOnly).unwrap(),
-            serde_json::json!("error_only")
+            serde_json::to_value(OutputMode::RawStdout).unwrap(),
+            serde_json::json!("raw_stdout")
         );
     }
 
@@ -423,8 +383,25 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
-    fn shipped_templates_parse_and_define_hidden_singbox_reload_core() {
+    fn load_allows_symlinked_scripts_json() {
+        let dir = std::env::temp_dir().join(format!("clashtui-symlink-{}", fastrand::u64(..)));
+        std::fs::create_dir(&dir).unwrap();
+        let real = dir.join("real-scripts.json");
+        std::fs::write(
+            &real,
+            r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[]}}]}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&real, dir.join(FILE_NAME)).unwrap();
+        let config = load(&dir).unwrap();
+        assert_eq!(config.actions.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shipped_templates_parse_and_follow_schema_defaults() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let unix_raw =
             std::fs::read_to_string(manifest_dir.join("contrib/scripts/unix.json")).unwrap();
@@ -456,12 +433,35 @@ mod tests {
                 "{label} reload_core should be hidden"
             );
 
+            let copy = config
+                .actions
+                .iter()
+                .find(|action| action.id == "copy")
+                .unwrap_or_else(|| panic!("{label} missing copy"));
+            assert_eq!(copy.cmd.mode, ExecMode::Background, "{label} copy");
+            assert_eq!(copy.cmd.output, OutputMode::RawStdout, "{label} copy");
+
+            for id in ["edit_file", "open_dir"] {
+                let action = config
+                    .actions
+                    .iter()
+                    .find(|action| action.id == id)
+                    .unwrap_or_else(|| panic!("{label} missing {id}"));
+                assert_eq!(action.cmd.mode, ExecMode::Background, "{label} {id}");
+                assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
+            }
+
             if label == "windows.json" {
+                assert!(
+                    !copy.cmd.keep_children_on_success,
+                    "windows copy should not keep children"
+                );
                 for id in [
                     "start_core",
                     "stop_core",
                     "restart_core",
                     "reload_core",
+                    "status_core",
                     "enable_autostart_core",
                     "disable_autostart_core",
                     "install_core",
@@ -474,11 +474,7 @@ mod tests {
                         .iter()
                         .find(|action| action.id == id)
                         .unwrap_or_else(|| panic!("{label} missing {id}"));
-                    assert_eq!(
-                        action.cmd.interactive,
-                        InteractiveMode::False,
-                        "{label} {id}"
-                    );
+                    assert_eq!(action.cmd.mode, ExecMode::Background, "{label} {id}");
                     assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
                     assert!(
                         action.cmd.args.iter().any(|arg| arg == "-NonInteractive"),
@@ -499,11 +495,7 @@ mod tests {
                         .iter()
                         .find(|action| action.id == id)
                         .unwrap_or_else(|| panic!("{label} missing {id}"));
-                    assert_eq!(
-                        action.cmd.interactive,
-                        InteractiveMode::Auto,
-                        "{label} {id}"
-                    );
+                    assert_eq!(action.cmd.mode, ExecMode::Auto, "{label} {id}");
                     assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
                 }
             }

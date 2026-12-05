@@ -1,32 +1,14 @@
 #!/bin/sh
 # Usage: service.sh OP system|user SERVICE
+set -eu
 
 . "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/../..}/lib/clashtui.sh"
-
-parse_arguments() {
-    [ "$#" -eq 3 ] || fail 'Expected OP SCOPE SERVICE'
-    operation=$1
-    scope=$2
-    service=$3
-
-    case "$operation" in
-        start|stop|restart|reload|status|enable-autostart|disable-autostart) ;;
-        *) fail "Unknown operation: $operation" ;;
-    esac
-    case "$scope" in
-        system|user) ;;
-        *) fail "Unknown scope: $scope" ;;
-    esac
-    case "$service" in
-        ''|-*|*[!a-zA-Z0-9_.@:-]*) fail 'Invalid service name' ;;
-    esac
-}
 
 check_environment() {
     command -v rc-service >/dev/null 2>&1 || fail 'rc-service is not available'
     if [ "$scope" = user ]; then
         [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -x "$XDG_RUNTIME_DIR" ] || fail 'OpenRC user services require an accessible XDG_RUNTIME_DIR'
-        help=$(rc-service --help 2>&1) || fail 'Cannot inspect rc-service capabilities'
+        help=$(LC_ALL=C rc-service --help 2>&1) || fail 'Cannot inspect rc-service capabilities'
         case "$help" in
             *--user*) ;;
             *) fail 'This OpenRC version does not support user services' ;;
@@ -36,9 +18,13 @@ check_environment() {
 
 run_service_command() {
     if [ "$scope" = user ]; then
-        rc-service --user "$@"
+        if [ "${2:-}" = status ]; then
+            LC_ALL=C RC_NOCOLOR=YES rc-service --user "$@"
+        else
+            rc-service --user "$@"
+        fi
     elif [ "${2:-}" = status ]; then
-        rc-service "$@"
+        LC_ALL=C RC_NOCOLOR=YES rc-service "$@"
     else
         run_privileged rc-service "$@"
     fi
@@ -47,9 +33,13 @@ run_service_command() {
 run_update_command() {
     command -v rc-update >/dev/null 2>&1 || fail 'rc-update is not available'
     if [ "$scope" = user ]; then
-        rc-update --user "$@"
+        if [ "$1" = show ]; then
+            LC_ALL=C RC_NOCOLOR=YES rc-update --user "$@"
+        else
+            rc-update --user "$@"
+        fi
     elif [ "$1" = show ]; then
-        rc-update "$@"
+        LC_ALL=C RC_NOCOLOR=YES rc-update "$@"
     else
         run_privileged rc-update "$@"
     fi
@@ -77,7 +67,7 @@ query_status() {
     else
         set -- rc-service
     fi
-    details=$("$@" --exists "$service" 2>&1) || result=$?
+    details=$(LC_ALL=C RC_NOCOLOR=YES "$@" --exists "$service" 2>&1) || result=$?
     if [ "$result" -ne 0 ]; then
         [ "$result" -eq 1 ] && [ -z "$details" ] || fail "OpenRC existence query failed: $details"
         check_service_directories
@@ -152,9 +142,7 @@ EOF_MEMBERSHIP
 }
 
 main() {
-    set -u
-    export LC_ALL=C RC_NOCOLOR=YES
-    parse_arguments "$@"
+    parse_service_args "$@"
     check_environment
 
     case "$operation" in

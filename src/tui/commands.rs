@@ -3,7 +3,9 @@ use crate::{
     command::{self, CommandResult, CommandSpec, ProcessOutput},
     config::{CoreType, database::Profile},
     functions::service::{self, CoreReloadOutcome},
-    scripts::{self, ActionRequest, ActionResult, OutputMode, RunMode, ScriptConfig, StatusReport},
+    scripts::{
+        self, ActionRequest, ActionResult, ExecPhase, OutputMode, ScriptConfig, StatusReport,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -123,12 +125,16 @@ impl Job {
             }
             Self::Script(core, request) => {
                 let query = matches!(request, ActionRequest::Status);
+                let changes_service = matches!(request, ActionRequest::Run(_))
+                    && scripts_config
+                        .as_ref()
+                        .is_ok_and(|config| config.refreshes_core(core, request.id()));
                 let target = ScriptTarget {
                     core,
                     id: request.id().to_owned(),
                     path: request.path().map(Path::to_owned),
                     copy: matches!(request, ActionRequest::Copy(_)),
-                    changes_service: matches!(request, ActionRequest::Run(_)),
+                    changes_service,
                 };
                 let result = scripts_ref().and_then(|config| {
                     service::execute_script(config, core, request, cancel, |mode, spec| {
@@ -373,7 +379,7 @@ fn switch_core(
     let ActionResult::Completed { display, process } = stopped else {
         bail!("Invalid stop_core result");
     };
-    scripts::check_process_output(display, &process).context("Failed to stop source core")?;
+    scripts::check_process_output(display, process).context("Failed to stop source core")?;
     let report = execute(ActionRequest::Status)
         .context("Failed to verify source core stopped")?
         .into_status()?;
@@ -396,13 +402,13 @@ fn run(
     task: TaskId,
     core: CoreType,
     id: &str,
-    mode: RunMode,
+    phase: ExecPhase,
     spec: CommandSpec,
     cancel: &AtomicBool,
 ) -> CommandResult<ProcessOutput> {
-    match mode {
-        RunMode::Capture => command::run(spec, cancel),
-        RunMode::Interactive { escalated } => super::term::with_terminal(
+    match phase {
+        ExecPhase::Background => command::run(spec, cancel),
+        ExecPhase::Interactive { escalated } => super::term::with_terminal(
             task,
             cancel,
             |output: &ProcessOutput| !escalated || !output.status.success(),
@@ -426,22 +432,16 @@ fn run(
 /// Called only by App on the render thread, before it acknowledges the event.
 pub fn present(
     target: &ScriptTarget,
-    result: &Result<ActionResult>,
+    result: Result<ActionResult>,
 ) -> Result<Option<&'static str>> {
-    match result {
-        Ok(result) => present_action(target, result),
-        Err(error) => bail!("{}", command::format_error(error)),
-    }
+    present_action(target, result?)
 }
 
-pub fn present_action(
-    target: &ScriptTarget,
-    result: &ActionResult,
-) -> Result<Option<&'static str>> {
+pub fn present_action(target: &ScriptTarget, result: ActionResult) -> Result<Option<&'static str>> {
     let ActionResult::Completed { display, process } = result else {
         return Ok(None);
     };
-    let output = scripts::check_process_output(*display, process)?;
+    let output = scripts::check_process_output(display, process)?;
     let title = match &target.path {
         Some(path) => format!("{}: {} ({})", target.core.id(), target.id, path.display()),
         None => format!("{}: {}", target.core.id(), target.id),
@@ -456,14 +456,16 @@ pub fn present_action(
                 text
             }
         }
-        OutputMode::Terminal => {
+        OutputMode::RawStdout => {
             ensure!(
                 !output.captured.stdout_truncated,
                 "Terminal output exceeded its limit; nothing was forwarded"
             );
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(&output.captured.stdout)?;
-            stdout.flush()?;
+            if !output.captured.stdout.is_empty() {
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(&output.captured.stdout)?;
+                stdout.flush()?;
+            }
             let mut text = command::display_output(&output.captured.stderr);
             if output.captured.stderr_truncated {
                 text.push_str("\n[output truncated]");
@@ -476,7 +478,7 @@ pub fn present_action(
             .with_prompt(diagnostic)
             .build_and_send();
     }
-    Ok((target.copy && *display == OutputMode::Terminal).then_some(
+    Ok((target.copy && display == OutputMode::RawStdout).then_some(
         if output.captured.stdout.is_empty() {
             "Copy command completed"
         } else {
@@ -723,7 +725,7 @@ mod tests {
             OutputMode::Popup,
             OutputMode::Silent,
             OutputMode::ErrorOnly,
-            OutputMode::Terminal,
+            OutputMode::RawStdout,
         ] {
             let result = Ok(ActionResult::Completed {
                 display,
@@ -736,7 +738,7 @@ mod tests {
                     },
                 }),
             });
-            let text = present(&target, &result).unwrap_err().to_string();
+            let text = present(&target, result).unwrap_err().to_string();
             assert!(!text.contains('\x1b'));
             assert_eq!(text.contains("diagnostic"), display != OutputMode::Silent);
             assert_eq!(text.contains("private"), display != OutputMode::Silent);
@@ -767,6 +769,6 @@ mod tests {
                 },
             }),
         });
-        assert_eq!(present(&target, &result).unwrap(), None);
+        assert_eq!(present(&target, result).unwrap(), None);
     }
 }

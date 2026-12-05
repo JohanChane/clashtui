@@ -8,16 +8,38 @@ fail() {
     exit 1
 }
 
+parse_service_args() {
+    [ "$#" -eq 3 ] || fail 'Expected OP SCOPE SERVICE'
+    operation=$1
+    scope=$2
+    service=$3
+
+    case "$operation" in
+        start|stop|restart|reload|status|enable-autostart|disable-autostart) ;;
+        *) fail "Unknown operation: $operation" ;;
+    esac
+    case "$scope" in
+        system|user) ;;
+        *) fail "Unknown scope: $scope" ;;
+    esac
+    case "$service" in
+        ''|-*|*[!a-zA-Z0-9_.@:-]*) fail 'Invalid service name' ;;
+    esac
+}
+
 run_privileged() {
     if [ "$(id -u)" -eq 0 ]; then
         "$@"
-    elif [ -t 0 ]; then
+        return
+    fi
+    command -v sudo >/dev/null 2>&1 || fail 'sudo is not available'
+    if [ -t 0 ]; then
         sudo -- "$@"
     else
-        exec 3>&1
-        _ct_rc=0
-        _ct_err=$(LC_ALL=C sudo -n -- "$@" 2>&1 >&3 3>&-) || _ct_rc=$?
-        exec 3>&-
+        {
+            _ct_rc=0
+            _ct_err=$(LC_ALL=C sudo -n -- "$@" 2>&1 1>&3 3>&-) || _ct_rc=$?
+        } 3>&1
         if [ "$_ct_rc" -ne 0 ]; then
             case "$_ct_err" in
                 *'a password is required'*|*'a terminal is required'*|*'interactive authentication is required'*)
