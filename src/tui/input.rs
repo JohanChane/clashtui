@@ -248,6 +248,15 @@ impl InputReader {
         event
     }
 
+    pub(in crate::tui) fn try_next_event(&mut self) -> Option<io::Result<Event>> {
+        let event = self.receiver.try_recv().ok()?;
+        {
+            let _state = self.control.state.lock().unwrap();
+            self.control.changed.notify_all();
+        }
+        Some(event)
+    }
+
     pub(in crate::tui) async fn pause(&mut self) -> anyhow::Result<()> {
         self.request_pause()
             .await
@@ -531,5 +540,55 @@ mod tests {
             .expect("InputReader worker must terminate within 100ms after PTY EOF");
         assert!(end.is_none());
         assert!(!input.has_worker());
+    }
+
+    #[tokio::test]
+    async fn try_next_event_drains_buffered_events_and_wakes_full_worker() {
+        let (sender, source) = std::sync::mpsc::channel();
+        let total = INPUT_CAPACITY + 40;
+        for i in 0..total {
+            let ch = char::from_u32(('a' as u32) + (i % 26) as u32).unwrap();
+            sender
+                .send(Event::Key(KeyEvent::new(
+                    KeyCode::Char(ch),
+                    KeyModifiers::NONE,
+                )))
+                .unwrap();
+        }
+        let mut input =
+            InputReader::with_source(move |timeout| match source.recv_timeout(timeout) {
+                Ok(event) => Ok(Some(event)),
+                Err(_) => Ok(None),
+            });
+
+        let mut received = Vec::with_capacity(total);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while received.len() < total {
+                let first = input.next_event().await.unwrap().unwrap();
+                received.push(first);
+                while let Some(ev) = input.try_next_event() {
+                    received.push(ev.unwrap());
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(received.len(), total);
+        for (i, ev) in received.iter().enumerate() {
+            let expected = char::from_u32(('a' as u32) + (i % 26) as u32).unwrap();
+            assert_eq!(
+                *ev,
+                Event::Key(KeyEvent::new(KeyCode::Char(expected), KeyModifiers::NONE))
+            );
+        }
+
+        input.begin_shutdown();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            std::future::poll_fn(|cx| input.poll_finished(cx)),
+        )
+        .await
+        .unwrap();
     }
 }

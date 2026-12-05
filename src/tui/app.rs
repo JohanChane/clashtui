@@ -15,6 +15,7 @@ use widget::help::HelpPanel;
 
 const ANIMATION_RATE: std::time::Duration = std::time::Duration::from_millis(100);
 const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(4);
+const MAX_INPUT_BATCH: usize = 128;
 
 enum MsgOutcome {
     None,
@@ -118,20 +119,24 @@ impl App {
                 tokio::select! {
                     ev = events.next_event() => match ev {
                         Some(ev) => {
-                            use crossterm::event::Event;
-                            match ev? {
-                                Event::Key(key_event) if key_event.kind.is_press() => {
-                                    #[cfg(debug_assertions)]
-                                    the_egg(key_event.code);
-                                    let key = key_event.into();
-                                    app.handle_key_event(&key);
-                                    dirty = true;
+                            let mut current = ev?;
+                            let mut resized = false;
+                            for _ in 0..MAX_INPUT_BATCH {
+                                let keep_draining =
+                                    app.handle_terminal_event(current, &mut resized, &mut dirty);
+                                if !keep_draining
+                                    || app.quit
+                                    || crate::command::shutdown_requested()
+                                {
+                                    break;
                                 }
-                                Event::Resize(..) => {
-                                    terminal.autoresize()?;
-                                    dirty = true;
+                                match events.try_next_event() {
+                                    Some(next) => current = next?,
+                                    None => break,
                                 }
-                                _ => (),
+                            }
+                            if resized {
+                                terminal.autoresize()?;
                             }
                         }
                         None => anyhow::bail!("Terminal input reader stopped"),
@@ -261,6 +266,58 @@ impl App {
             }
         }
         self.commands.start_pending();
+    }
+
+    /// Handles one terminal event and reports whether more already-queued events
+    /// can be drained in the same frame before syncing and rendering.
+    fn handle_terminal_event(
+        &mut self,
+        ev: crossterm::event::Event,
+        resized: &mut bool,
+        dirty: &mut bool,
+    ) -> bool {
+        use crossterm::event::Event;
+        let popup_depth = self.popup.len();
+        match ev {
+            Event::Key(key_event) if key_event.kind.is_press() => {
+                #[cfg(debug_assertions)]
+                the_egg(key_event.code);
+                let key = key_event.into();
+                self.handle_key_event(&key);
+                *dirty = true;
+                !self.quit
+                    && self.switched_core.is_none()
+                    && popup_depth > 0
+                    && self.popup.len() == popup_depth
+            }
+            Event::Paste(text) => {
+                if self.handle_paste(&text) {
+                    *dirty = true;
+                }
+                !self.quit
+                    && self.switched_core.is_none()
+                    && popup_depth > 0
+                    && self.popup.len() == popup_depth
+            }
+            Event::Resize(..) => {
+                *resized = true;
+                *dirty = true;
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.switched_core.is_some() {
+            return false;
+        }
+        if self.popup.check() {
+            self.input.cancel();
+            self.popup.handle_paste(text);
+            return true;
+        }
+        false
     }
 
     /// Popups capture text input; all page/global shortcuts share one compiled map.

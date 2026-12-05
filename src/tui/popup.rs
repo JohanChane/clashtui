@@ -48,6 +48,7 @@ pub trait Msg {
     type Result;
 
     fn match_key_event(&mut self, kv: &Key) -> Route;
+    fn handle_paste(&mut self, _text: &str) {}
     fn send(self, tx: Sender<Self::Result>);
     fn render(&mut self, f: &mut Frame, area: Rect, block: Block, is_focused: bool);
     fn layout(&self) -> PopupLayout {
@@ -73,6 +74,10 @@ impl PopUp {
         !self.content.is_empty()
     }
 
+    pub(in crate::tui) fn len(&self) -> usize {
+        self.content.len()
+    }
+
     pub(in crate::tui) fn push(&mut self, wrapped: Wrapped) {
         self.content.push(wrapped);
     }
@@ -88,6 +93,12 @@ impl PopUp {
                     let _ = self.content.pop();
                 }
             }
+        }
+    }
+
+    pub fn handle_paste(&mut self, text: &str) {
+        if let Some(instance) = self.content.last_mut() {
+            instance.handle_paste(text);
         }
     }
 
