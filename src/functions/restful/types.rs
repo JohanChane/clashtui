@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// Config loaded from clash core (mihomo or sing-box).
 ///
@@ -11,7 +11,7 @@ pub struct ClashConfig {
     #[serde(default)]
     pub tun: Option<TunConfig>,
     // Common (both cores)
-    pub log_level: Option<LogLevel>,
+    pub log_level: Option<String>,
     pub bind_address: Option<String>,
     pub allow_lan: Option<bool>,
     pub ipv6: Option<bool>,
@@ -35,63 +35,24 @@ pub struct ClashConfig {
     pub mode_list: Option<Vec<String>>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, strum::VariantArray)]
-#[serde(rename_all = "lowercase")]
-pub enum LogLevel {
-    Silent,
-    Error,
-    Warning,
-    Info,
-    Debug,
-}
-
-impl std::fmt::Display for LogLevel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            LogLevel::Silent => "silent",
-            LogLevel::Error => "error",
-            LogLevel::Warning => "warning",
-            LogLevel::Info => "info",
-            LogLevel::Debug => "debug",
-        };
-        write!(f, "{}", s)
-    }
-}
-
 #[derive(Debug, Deserialize)]
 pub struct TunConfig {
     pub enable: bool,
-    pub stack: TunStack,
+    #[serde(default)]
+    pub stack: String,
 }
 
 impl std::fmt::Display for TunConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.enable {
-            write!(f, "{}", self.stack)
+            if self.stack.is_empty() {
+                write!(f, "On")
+            } else {
+                write!(f, "{}", self.stack)
+            }
         } else {
             write!(f, "Off")
         }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, strum::VariantArray)]
-pub enum TunStack {
-    #[serde(alias = "Mixed")]
-    Mixed,
-    #[serde(alias = "gVisor")]
-    Gvisor,
-    #[serde(alias = "System")]
-    System,
-}
-
-impl std::fmt::Display for TunStack {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let val = match self {
-            TunStack::Mixed => "Mixed",
-            TunStack::Gvisor => "gVisor",
-            TunStack::System => "System",
-        };
-        write!(f, "{}", val)
     }
 }
 
@@ -109,7 +70,7 @@ mod tests {
         let cfg: ClashConfig = serde_json::from_str(&data).unwrap();
         assert_eq!(cfg.mode, "Rule");
         assert!(cfg.tun.is_none());
-        assert!(matches!(cfg.log_level, Some(LogLevel::Error)));
+        assert_eq!(cfg.log_level.as_deref(), Some("error"));
         assert_eq!(
             (cfg.port, cfg.mixed_port, cfg.socks_port),
             (Some(0), Some(0), Some(0))
@@ -127,5 +88,24 @@ mod tests {
         assert!(cfg.global_client_fingerprint.is_none());
         assert!(cfg.tcp_concurrent.is_none());
         assert!(cfg.global_ua.is_none());
+    }
+
+    #[test]
+    fn tun_config_accepts_mips_and_arbitrary_stack_values() {
+        let disabled: ClashConfig = serde_json::from_str(
+            r#"{"mode":"rule","tun":{"enable":false,"device":"","stack":"Mips"}}"#,
+        )
+        .unwrap();
+        let tun = disabled.tun.unwrap();
+        assert!(!tun.enable);
+        assert_eq!(tun.stack, "Mips");
+        assert_eq!(tun.to_string(), "Off");
+
+        let enabled: ClashConfig = serde_json::from_str(
+            r#"{"mode":"rule","tun":{"enable":true,"stack":"FutureStack"},"log-level":"trace"}"#,
+        )
+        .unwrap();
+        assert_eq!(enabled.tun.unwrap().to_string(), "FutureStack");
+        assert_eq!(enabled.log_level.as_deref(), Some("trace"));
     }
 }

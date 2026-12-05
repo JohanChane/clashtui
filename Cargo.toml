@@ -31,7 +31,6 @@ minreq = { version = "2.12.0", features = [
     "https",
     "json-using-serde",
 ] }
-strum = { version = "0.28.0", features = ["derive"] }
 fastrand = "2.3.0"
 md5 = "0.8"
 
