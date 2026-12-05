@@ -1,114 +1,48 @@
 ﻿<#
 .SYNOPSIS
-    ClashTui install script for Windows
+    ClashTui install and uninstall script for Windows.
 .DESCRIPTION
-    Downloads and installs clashtui binaries, core binaries (mihomo, sing-box),
-    and default configuration files on Windows. Does NOT manage Windows services
-    (use ClashTui's CoreSrvCtl for that).
-    Without options, prompts interactively using the defaults below.
-.PARAMETER InstallDir
-    Installation directory for binaries (default: %LOCALAPPDATA%\ClashTui) [interactive]
-.PARAMETER Core
-    Core type to install: mihomo, sing-box, or all (default: all) [interactive]
-.PARAMETER Templates
-    Install templates for selected cores: yes or no (default: yes) [interactive]
-.PARAMETER RulesDat
-    Download mihomo GeoIP/GeoSite data: yes or no (default: yes) [interactive]
-.PARAMETER ContribDir
-    Use this local contrib directory (relative or absolute)
-.PARAMETER Repo
-    GitHub repository for clashtui and contrib (default: JohanChane/clashtui)
-.PARAMETER Version
-    Release tag for downloads (default: latest)
-.PARAMETER Upgrade
-    Overwrite existing ClashTui and core binaries
-.PARAMETER NoPrompt
-    Use defaults without asking (aliases: -Yes, -y)
-.PARAMETER Help
-    Show help message
-.EXAMPLE
-    .\installs\install.ps1
-.EXAMPLE
-    .\installs\install.ps1 -NoPrompt
-.EXAMPLE
-    .\installs\install.ps1 -Upgrade -NoPrompt
-.EXAMPLE
-    .\installs\install.ps1 -InstallDir "C:\Tools\ClashTui" -Version v0.3.2
-.EXAMPLE
-    .\installs\install.ps1 -Core mihomo -Templates yes -RulesDat no
-.EXAMPLE
-    .\installs\install.ps1 -ContribDir .\contrib -NoPrompt
+    Installs clashtui, proxy cores (mihomo, sing-box), and default configs on Windows,
+    or uninstalls binaries and core services while preserving configs, backups, and logs.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$InstallDir = "",
-    [ValidateSet("mihomo", "sing-box", "all")]
-    [string]$Core = "all",
-    [ValidateSet("yes", "no")]
-    [string]$Templates = "yes",
-    [ValidateSet("yes", "no")]
-    [string]$RulesDat = "yes",
+    [ValidateSet("mihomo", "sing-box", "all")][string]$Core = "all",
+    [ValidateSet("yes", "no")][string]$Templates = "yes",
+    [ValidateSet("yes", "no")][string]$RulesDat = "yes",
     [string]$ContribDir = "",
     [string]$Repo = "JohanChane/clashtui",
     [string]$Version = "latest",
+    [switch]$Prerelease,
     [switch]$Upgrade,
-    [Alias("Yes", "y")]
-    [switch]$NoPrompt,
-    [Alias("h")]
-    [switch]$Help,
-    [Parameter(DontShow = $true, ValueFromRemainingArguments = $true)]
-    [string[]]$RemainingArgs
+    [Alias("u")][switch]$Uninstall,
+    [Alias("Yes", "y")][switch]$NoPrompt,
+    [Alias("h")][switch]$Help,
+    [Parameter(DontShow = $true, ValueFromRemainingArguments = $true)][string[]]$RemainingArgs
 )
 
 $ErrorActionPreference = "Stop"
 
-$script:BOUND_PARAMS = @{} + $PSBoundParameters
-$script:SCRIPT_ROOT = $PSScriptRoot
-if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-    $localAppData = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $env:LOCALAPPDATA
-    } else {
-        Join-Path $env:USERPROFILE "AppData\Local"
-    }
-    $script:InstallDir = Join-Path $localAppData "ClashTui"
-}
+# --- Logging & Help ---
+function Write-Info([string]$Message) { Write-Host "[INFO] $Message" -ForegroundColor Green }
+function Write-Warn([string]$Message) { Write-Host "[WARN] $Message" -ForegroundColor Yellow }
+function Write-ErrorLog([string]$Message) { Write-Host "[ERROR] $Message" -ForegroundColor Red }
 
-# --- Constants ---
-$MIHOMO_UPSTREAM = "MetaCubeX/mihomo"
-$SINGBOX_UPSTREAM = "SagerNet/sing-box"
-$script:RELEASE_CACHE = @{}
-$script:WORK_DIR = $null
-$script:RELEASE_TAG = $null
-
-# --- Logging ---
-function Write-Info {
-    param([string]$Message)
-    Write-Host "[INFO] $Message" -ForegroundColor Green
-}
-
-function Write-Warn {
-    param([string]$Message)
-    Write-Host "[WARN] $Message" -ForegroundColor Yellow
-}
-
-function Write-ErrorLog {
-    param([string]$Message)
-    Write-Host "[ERROR] $Message" -ForegroundColor Red
-}
-
-# --- Help ---
 function Show-Help {
     @'
 Usage: .\installs\install.ps1 [OPTIONS]
 
-Install ClashTui, proxy cores (mihomo, sing-box), and default configs on Windows.
-Does NOT manage Windows services (use ClashTui's CoreSrvCtl for that).
+Install or uninstall ClashTui, proxy cores (mihomo, sing-box), and default configs on Windows.
+Installation does NOT register Windows services (use ClashTui's CoreSrvCtl for that).
 Without options, ask for choices using the defaults below.
 
   -Help, -h, --help          Show help
   -NoPrompt, -Yes, -y        Use defaults without asking
+  -Uninstall, -u             Stop/remove selected core services and binaries
   -Upgrade                   Overwrite existing ClashTui and core binaries
+  -Prerelease                Install latest ClashTui release including pre-releases
   -ContribDir PATH           Use this contrib directory (relative or absolute)
   -Repo OWNER/REPO           Download repository (default: JohanChane/clashtui)
   -Version TAG               Release tag for downloads (default: latest)
@@ -129,1018 +63,579 @@ Examples:
   .\installs\install.ps1                                     # Interactive install
   .\installs\install.ps1 -NoPrompt                           # Install with defaults
   .\installs\install.ps1 -Upgrade -NoPrompt                  # Upgrade existing binaries
-  .\installs\install.ps1 -Version v0.3.2 -NoPrompt           # Install specific release tag
+  .\installs\install.ps1 -Prerelease -NoPrompt               # Install latest (incl. pre-release)
+  .\installs\install.ps1 -Version v0.4.0 -NoPrompt           # Install specific release tag
   .\installs\install.ps1 -InstallDir "C:\My Tools\ClashTui"  # Custom install directory
   .\installs\install.ps1 -ContribDir .\contrib               # Use local contrib resources
+  .\installs\install.ps1 -Uninstall -Core all                # Uninstall services and binaries
 '@
 }
 
-function Test-HelpRequested {
-    if ($Help) { return $true }
-    if ($RemainingArgs) {
-        foreach ($arg in $RemainingArgs) {
-            if ($arg -in @("--help", "-h", "-help", "/?", "-?")) {
-                return $true
-            }
-        }
-    }
-    return $false
+# --- Pure helpers ---
+function Get-DefaultInstallDir {
+    $base = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE "AppData\Local" }
+    Join-Path $base "ClashTui"
 }
 
-# --- Interactive prompts ---
-function Test-InteractiveTerminal {
-    try {
-        if ([Console]::IsInputRedirected) { return $false }
-    } catch {
-        return $false
-    }
-    return $true
+function Get-ConfigDir {
+    if (-not [string]::IsNullOrWhiteSpace($env:CLASHTUI_CONFIG_DIR)) { return $env:CLASHTUI_CONFIG_DIR }
+    $base = if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) { $env:APPDATA } else { Join-Path $env:USERPROFILE "AppData\Roaming" }
+    Join-Path $base "clashtui"
 }
 
-function Read-PromptLine {
-    param([string]$Prompt)
-
-    if (-not (Test-InteractiveTerminal)) {
-        Write-ErrorLog "Interactive mode requires a terminal. Use -NoPrompt to accept defaults."
-        exit 1
-    }
-
-    try {
-        $line = Read-Host $Prompt
-    } catch {
-        Write-ErrorLog "Interactive mode requires a terminal. Use -NoPrompt to accept defaults."
-        exit 1
-    }
-
-    if ($null -eq $line) {
-        Write-ErrorLog "Input ended before a choice was made"
-        exit 1
-    }
-    return $line
+function Get-SelectedCores([string]$CoreType) { if ($CoreType -eq "all") { @("mihomo", "sing-box") } else { @($CoreType) } }
+function Get-CoreExtension([string]$CoreName) { if ($CoreName -eq "mihomo") { "yaml" } else { "json" } }
+function Get-ServiceName([string]$CoreName) {
+    if ($CoreName -eq "mihomo") { "clashtui_mihomo" }
+    elseif ($CoreName -eq "sing-box") { "clashtui_singbox" }
+    else { throw "Unsupported core: $CoreName" }
 }
+function Format-YamlSingleQuoted([string]$Value) { "'" + ($Value -replace "'", "''") + "'" }
 
-function Read-Choice {
-    param(
-        [string]$Label,
-        [string]$Default,
-        [string[]]$Choices
-    )
-
-    $choicesDisplay = $Choices -join "/"
-    $isYesNo = ($Choices.Count -eq 2 -and ($Choices -contains "yes") -and ($Choices -contains "no"))
-
-    while ($true) {
-        $answer = (Read-PromptLine "$Label ($choicesDisplay) [$Default]").Trim()
-        if ([string]::IsNullOrEmpty($answer)) {
-            $answer = $Default
-        }
-        $normalized = $answer.ToLowerInvariant()
-        if ($isYesNo) {
-            if ($normalized -eq "y") { $normalized = "yes" }
-            elseif ($normalized -eq "n") { $normalized = "no" }
-        }
-        if ($Choices -contains $normalized) {
-            return $normalized
-        }
-        Write-Warn "Choose one of: $choicesDisplay"
-    }
-}
-
-function Read-InstallDir {
-    param([string]$Default)
-
-    while ($true) {
-        $answer = (Read-PromptLine "Install directory [$Default]").Trim()
-        if ([string]::IsNullOrEmpty($answer)) {
-            $answer = $Default
-        }
-        $err = Get-InstallDirError $answer
-        if (-not $err) {
-            return $answer
-        }
-        Write-Warn $err
-    }
-}
-
-function Resolve-Choices {
-    if ($NoPrompt) { return }
-
-    if (-not $BOUND_PARAMS.ContainsKey('InstallDir')) {
-        $script:InstallDir = Read-InstallDir $InstallDir
-    }
-    if (-not $BOUND_PARAMS.ContainsKey('Core')) {
-        $script:Core = Read-Choice "Cores" $Core @("all", "mihomo", "sing-box")
-    }
-    if (-not $BOUND_PARAMS.ContainsKey('Templates')) {
-        $script:Templates = Read-Choice "Install templates" $Templates @("yes", "no")
-    }
-    if ($Core -ne "sing-box" -and -not $BOUND_PARAMS.ContainsKey('RulesDat')) {
-        $script:RulesDat = Read-Choice "Download mihomo rules-dat" $RulesDat @("yes", "no")
-    }
-}
-
-# --- Validation ---
-function Get-InstallDirError {
-    param([string]$Path)
-
-    if ([string]::IsNullOrWhiteSpace($Path)) {
-        return "InstallDir must not be empty"
-    }
-
-    # Normalize path for comparison
-    $normalized = $null
+function Resolve-NormalizedPath([string]$Path) {
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
-    if ($resolved) {
-        $normalized = $resolved.ProviderPath
-    } else {
-        try {
-            $normalized = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-        } catch {
-            $normalized = $Path
+    if ($resolved) { return $resolved.ProviderPath }
+    try { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) } catch { return $Path }
+}
+
+function Get-InstallDirError([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return "InstallDir must not be empty" }
+    $trimmed = (Resolve-NormalizedPath $Path).TrimEnd('\', '/')
+    foreach ($dir in @([System.Environment]::GetFolderPath('ProgramFiles'), [System.Environment]::GetFolderPath('ProgramFilesX86'))) {
+        if ([string]::IsNullOrEmpty($dir)) { continue }
+        $r = $dir.TrimEnd('\', '/')
+        if ($trimmed.Equals($r, [StringComparison]::OrdinalIgnoreCase) -or
+            $trimmed.StartsWith("$r\", [StringComparison]::OrdinalIgnoreCase) -or
+            $trimmed.StartsWith("$r/", [StringComparison]::OrdinalIgnoreCase)) {
+            return "InstallDir must not be under a restricted directory: $dir. Use a writable directory such as %LOCALAPPDATA%\ClashTui"
         }
     }
-
-    $restricted = @(
-        [System.Environment]::GetFolderPath('ProgramFiles'),
-        [System.Environment]::GetFolderPath('ProgramFilesX86')
-    )
-
-    $normalizedTrim = $normalized.TrimEnd('\', '/')
-    foreach ($r in $restricted) {
-        if ([string]::IsNullOrEmpty($r)) { continue }
-        $rTrim = $r.TrimEnd('\', '/')
-        if ($normalizedTrim.Equals($rTrim, [StringComparison]::OrdinalIgnoreCase) -or
-            $normalizedTrim.StartsWith("$rTrim\", [StringComparison]::OrdinalIgnoreCase) -or
-            $normalizedTrim.StartsWith("$rTrim/", [StringComparison]::OrdinalIgnoreCase)) {
-            return "InstallDir must not be under a restricted directory: $r. Use a writable directory such as %LOCALAPPDATA%\ClashTui"
-        }
-    }
-
     return $null
 }
 
-function Test-ValidInstallDir {
-    param([string]$Path)
-
-    $err = Get-InstallDirError $Path
-    if ($err) {
-        Write-ErrorLog $err
-        exit 1
-    }
-
-    # Check write permission
+function Get-HostArch {
     try {
-        $parent = Split-Path $Path -Parent
-        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
-            New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop | Out-Null
+        switch ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()) {
+            'X64'   { return "amd64" }
+            'Arm64' { return "arm64" }
         }
-        $testFile = Join-Path $Path ".clashtui_write_test"
-        New-Item -ItemType Directory -Path $Path -Force -ErrorAction Stop | Out-Null
-        [System.IO.File]::WriteAllText($testFile, "test")
-        Remove-Item -LiteralPath $testFile -Force -ErrorAction SilentlyContinue
-    } catch {
-        Write-ErrorLog "Cannot write to $Path. Run as Administrator or choose a different directory."
-        exit 1
-    }
-}
-
-# --- Detection ---
-function Get-Architecture {
-    $arch = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
-    switch ($arch) {
-        'X64'  { return "amd64" }
-        'Arm64' { return "arm64" }
-        default { return "unsupported" }
-    }
-}
-
-function Get-OS {
-    if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
-        return "windows"
+    } catch { }
+    switch ($env:PROCESSOR_ARCHITECTURE) {
+        'AMD64' { return "amd64" }
+        'ARM64' { return "arm64" }
     }
     return "unsupported"
 }
 
-function Get-GithubHeaders {
-    $headers = @{}
-    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
-        $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
-    }
-    return $headers
+function Test-Administrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } finally { $identity.Dispose() }
 }
 
-function Get-GithubRelease {
-    param(
-        [string]$RepoName,
-        [string]$TargetVersion = "latest"
-    )
-
-    $cacheKey = "${RepoName}@${TargetVersion}"
-    if ($script:RELEASE_CACHE.ContainsKey($cacheKey)) {
-        return $script:RELEASE_CACHE[$cacheKey]
+# --- Interactive prompts ---
+function Read-PromptLine([string]$Prompt) {
+    try {
+        if ([Console]::IsInputRedirected) { throw "non-interactive" }
+        $line = Read-Host $Prompt
+    } catch {
+        throw "Interactive mode requires a terminal. Use -NoPrompt to accept defaults."
     }
-
-    $url = if ($TargetVersion -eq "latest") {
-        "https://api.github.com/repos/${RepoName}/releases/latest"
-    } else {
-        "https://api.github.com/repos/${RepoName}/releases/tags/${TargetVersion}"
-    }
-    $headers = Get-GithubHeaders
-    $response = if ($headers.Count -gt 0) {
-        Invoke-RestMethod -Uri $url -Headers $headers -UseBasicParsing
-    } else {
-        Invoke-RestMethod -Uri $url -UseBasicParsing
-    }
-    $script:RELEASE_CACHE[$cacheKey] = $response
-    return $response
+    if ($null -eq $line) { throw "Input ended before a choice was made" }
+    return $line
 }
 
-function Resolve-ReleaseTag {
-    if (-not [string]::IsNullOrWhiteSpace($script:RELEASE_TAG)) {
-        return $script:RELEASE_TAG
-    }
-    if ($Version -ne "latest") {
-        $script:RELEASE_TAG = $Version
-        return $script:RELEASE_TAG
-    }
-    $release = Get-GithubRelease -RepoName $Repo -TargetVersion "latest"
-    if ([string]::IsNullOrWhiteSpace($release.tag_name) -or $release.tag_name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') {
-        Write-ErrorLog "Cannot determine latest release tag for $Repo"
-        exit 1
-    }
-    $script:RELEASE_TAG = $release.tag_name
-    return $script:RELEASE_TAG
-}
-
-# --- Resolve paths ---
-function Resolve-LocalContribDir {
-    param([string]$ExplicitDir)
-
-    $directory = $null
-    if ($BOUND_PARAMS.ContainsKey('ContribDir') -or -not [string]::IsNullOrEmpty($ExplicitDir)) {
-        if ([string]::IsNullOrWhiteSpace($ExplicitDir)) {
-            Write-ErrorLog "-ContribDir requires a non-empty path"
-            exit 1
-        }
-        if (-not (Test-Path -LiteralPath $ExplicitDir -PathType Container)) {
-            Write-ErrorLog "Cannot access contrib directory: $ExplicitDir"
-            exit 1
-        }
-        $directory = (Resolve-Path -LiteralPath $ExplicitDir).ProviderPath
-    } elseif (-not [string]::IsNullOrEmpty($SCRIPT_ROOT)) {
-        $contribLocal = Join-Path $SCRIPT_ROOT "contrib"
-        if (Test-Path -LiteralPath $contribLocal -PathType Container) {
-            $directory = (Resolve-Path -LiteralPath $contribLocal).ProviderPath
-        } else {
-            $parentDir = Split-Path $SCRIPT_ROOT -Parent
-            if (-not [string]::IsNullOrEmpty($parentDir)) {
-                $contribParent = Join-Path $parentDir "contrib"
-                if (Test-Path -LiteralPath $contribParent -PathType Container) {
-                    $directory = (Resolve-Path -LiteralPath $contribParent).ProviderPath
-                }
-            }
-        }
-    }
-
-    if ($directory) {
-        foreach ($subdir in @("scripts", "default_configs", "templates")) {
-            $subPath = Join-Path $directory $subdir
-            if (-not (Test-Path -LiteralPath $subPath -PathType Container)) {
-                Write-ErrorLog "Incomplete contrib resources: $directory (missing $subdir/)"
-                exit 1
-            }
-        }
-    }
-
-    return $directory
-}
-
-function Test-ValidContrib {
-    param(
-        [string]$Directory,
-        [string]$CoreType,
-        [string]$InstallTemplates
-    )
-
-    $requiredFiles = @(
-        "default_configs/default_keymap.yaml",
-        "default_configs/default_theme.yaml",
-        "default_configs/template_proxy_providers.yaml",
-        "scripts/coresrvctrl/windows/service.ps1",
-        "scripts/coresrvctrl/windows/sysproxy.ps1",
-        "scripts/windows.json",
-        "scripts/clipboard/copy.ps1",
-        "scripts/files/open.ps1"
-    )
-
-    if ($CoreType -eq "mihomo" -or $CoreType -eq "all") {
-        $requiredFiles += "default_configs/mihomo/core_override_config.yaml"
-    }
-    if ($CoreType -eq "sing-box" -or $CoreType -eq "all") {
-        $requiredFiles += "default_configs/sing-box/core_override_config.json"
-    }
-
-    foreach ($rel in $requiredFiles) {
-        $full = Join-Path $Directory $rel
-        if (-not (Test-Path -LiteralPath $full -PathType Leaf) -or (Get-Item -LiteralPath $full).Length -le 0) {
-            Write-ErrorLog "Missing contrib resource: $rel"
-            exit 1
-        }
-    }
-
-    if ($InstallTemplates -eq "yes") {
-        if ($CoreType -eq "mihomo" -or $CoreType -eq "all") {
-            $tplDir = Join-Path $Directory "templates/mihomo"
-            if (-not (Test-Path -LiteralPath $tplDir -PathType Container)) {
-                Write-ErrorLog "Missing contrib templates: mihomo"
-                exit 1
-            }
-        }
-        if ($CoreType -eq "sing-box" -or $CoreType -eq "all") {
-            $tplDir = Join-Path $Directory "templates/sing-box"
-            if (-not (Test-Path -LiteralPath $tplDir -PathType Container)) {
-                Write-ErrorLog "Missing contrib templates: sing-box"
-                exit 1
-            }
-        }
+function Read-Choice([string]$Label, [string]$Default, [string[]]$Choices) {
+    $display = $Choices -join "/"
+    $isYesNo = ($Choices.Count -eq 2 -and ($Choices -contains "yes") -and ($Choices -contains "no"))
+    while ($true) {
+        $answer = (Read-PromptLine "$Label ($display) [$Default]").Trim()
+        if ([string]::IsNullOrEmpty($answer)) { $answer = $Default }
+        $normalized = $answer.ToLowerInvariant()
+        if ($isYesNo -and $normalized -eq "y") { $normalized = "yes" }
+        elseif ($isYesNo -and $normalized -eq "n") { $normalized = "no" }
+        if ($Choices -contains $normalized) { return $normalized }
+        Write-Warn "Choose one of: $display"
     }
 }
 
-function Prepare-ReleaseContrib {
-    $tag = Resolve-ReleaseTag
-    $tarCmd = Get-Command tar.exe -CommandType Application -ErrorAction SilentlyContinue
-    if (-not $tarCmd) {
-        $tarCmd = Get-Command tar -ErrorAction SilentlyContinue
-    }
-    if ($tarCmd) {
-        $archivePath = Join-Path $script:WORK_DIR "contrib.tar.gz"
-        $extractDir = Join-Path $script:WORK_DIR "resources"
-        $archiveUrl = "https://github.com/${Repo}/releases/download/${tag}/contrib.tar.gz"
-        try {
-            Write-Info "Downloading contrib archive ($tag): $archiveUrl"
-            Save-RemoteFile -Uri $archiveUrl -Destination $archivePath
-            New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
-            & $tarCmd.Source -xzf $archivePath -C $extractDir
-            if ($LASTEXITCODE -eq 0) {
-                $extracted = Join-Path $extractDir "contrib"
-                if (Test-Path -LiteralPath $extracted -PathType Container) {
-                    Test-ValidContrib $extracted $Core $Templates
-                    return $extracted
-                }
-            }
-        } catch {
-            Write-Warn "Could not download/extract contrib.tar.gz for $tag; falling back to tagged raw files."
-        }
-    }
-    return $null
-}
-
-function Resolve-Paths {
-    $resolvedInstall = Resolve-Path -LiteralPath $InstallDir -ErrorAction SilentlyContinue
-    if ($resolvedInstall) {
-        $script:InstallDir = $resolvedInstall.ProviderPath
-    }
-
-    $script:INSTALL_DIR = $InstallDir
-    $script:INSTALL_DIR_MIHOMO = Join-Path $InstallDir "mihomo"
-    $script:INSTALL_DIR_SINGBOX = Join-Path $InstallDir "sing-box"
-    $script:MIHOMO_CONFIG_DIR = Join-Path $INSTALL_DIR_MIHOMO "config"
-    $script:SINGBOX_CONFIG_DIR = Join-Path $INSTALL_DIR_SINGBOX "config"
-    $script:INSTALL_BIN = Join-Path $InstallDir "bin"
-
-    $script:CLASHTUI_CONFIG_DIR = if (-not [string]::IsNullOrWhiteSpace($env:CLASHTUI_CONFIG_DIR)) {
-        $env:CLASHTUI_CONFIG_DIR
-    } else {
-        Join-Path $env:APPDATA "clashtui"
-    }
-    $script:MIHOMO_USER_CONFIG_DIR = Join-Path $CLASHTUI_CONFIG_DIR "mihomo"
-    $script:SINGBOX_USER_CONFIG_DIR = Join-Path $CLASHTUI_CONFIG_DIR "sing-box"
-
-    $localContrib = Resolve-LocalContribDir $ContribDir
-    if ($localContrib) {
-        $script:CONTRIB_SOURCE = "local"
-        $script:CONTRIB_DIR = $localContrib
-        Write-Info "Use local resources: $CONTRIB_DIR"
-        Test-ValidContrib $CONTRIB_DIR $Core $Templates
-    } else {
-        $tag = Resolve-ReleaseTag
-        $releaseContrib = Prepare-ReleaseContrib
-        if ($releaseContrib) {
-            $script:CONTRIB_SOURCE = "local"
-            $script:CONTRIB_DIR = $releaseContrib
-            Write-Info "Use release contrib ($tag): $CONTRIB_DIR"
-        } else {
-            $script:CONTRIB_SOURCE = "remote"
-            $script:CONTRIB_DIR = $null
-            $script:CONTRIB_URL_PREFIX = "https://raw.githubusercontent.com/${Repo}/${tag}/contrib"
-        }
+function Read-InstallDir([string]$Default) {
+    while ($true) {
+        $answer = (Read-PromptLine "Install directory [$Default]").Trim()
+        if ([string]::IsNullOrEmpty($answer)) { $answer = $Default }
+        $err = Get-InstallDirError $answer
+        if (-not $err) { return $answer }
+        Write-Warn $err
     }
 }
 
-# --- Helper: atomic file replace and remote download ---
-function Move-FileReplacing {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Source,
-        [Parameter(Mandatory = $true)]
-        [string]$Destination
-    )
-
-    $srcPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
-    $destPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
-
-    # .NET Core / PowerShell 7+ supports File.Move(src, dst, overwrite), which
-    # calls MoveFileExW(..., MOVEFILE_REPLACE_EXISTING) and can atomically replace
-    # files with an active read-only data mapping (e.g. mihomo's geoip.metadb).
-    $moveWithOverwrite = [System.IO.File].GetMethod('Move', [type[]]@([string], [string], [bool]))
-    if ($null -ne $moveWithOverwrite) {
-        [System.IO.File]::Move($srcPath, $destPath, $true)
-        return
+function Resolve-Choices([pscustomobject]$Opts, [hashtable]$BoundParams) {
+    if ($Opts.NoPrompt) { return $true }
+    if (-not $BoundParams.ContainsKey('InstallDir')) { $Opts.InstallDir = Read-InstallDir $Opts.InstallDir }
+    if (-not $BoundParams.ContainsKey('Core')) { $Opts.Core = Read-Choice "Cores" $Opts.Core @("all", "mihomo", "sing-box") }
+    if ($Opts.Action -eq "uninstall") {
+        return ((Read-Choice "Uninstall $($Opts.Core) in $($Opts.InstallDir)?" "no" @("yes", "no")) -eq "yes")
     }
-
-    # Windows PowerShell 5.1 (.NET Framework) lacks the 3-arg File.Move overload,
-    # and Move-Item -Force deletes the target first (which fails on mapped files).
-    if (-not ('ClashTuiInstallerWin32File' -as [type])) {
-        Add-Type -TypeDefinition @'
-using System.Runtime.InteropServices;
-
-public static class ClashTuiInstallerWin32File {
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    public static extern bool MoveFileEx(string lpExistingFileName, string lpNewFileName, int dwFlags);
-}
-'@
-    }
-
-    # MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_COPY_ALLOWED (0x2)
-    if (-not [ClashTuiInstallerWin32File]::MoveFileEx($srcPath, $destPath, 3)) {
-        $win32Error = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-        throw (New-Object System.ComponentModel.Win32Exception($win32Error))
-    }
-}
-
-function Test-FilesIdentical {
-    param(
-        [string]$PathA,
-        [string]$PathB
-    )
-    if (-not (Test-Path -LiteralPath $PathA -PathType Leaf) -or -not (Test-Path -LiteralPath $PathB -PathType Leaf)) {
-        return $false
-    }
-    $a = [System.IO.File]::ReadAllBytes($PathA)
-    $b = [System.IO.File]::ReadAllBytes($PathB)
-    if ($a.Length -ne $b.Length) { return $false }
-    for ($i = 0; $i -lt $a.Length; $i++) {
-        if ($a[$i] -ne $b[$i]) { return $false }
+    if (-not $BoundParams.ContainsKey('Templates')) { $Opts.Templates = Read-Choice "Install templates" $Opts.Templates @("yes", "no") }
+    if ($Opts.Core -ne "sing-box" -and -not $BoundParams.ContainsKey('RulesDat')) {
+        $Opts.RulesDat = Read-Choice "Download mihomo rules-dat" $Opts.RulesDat @("yes", "no")
     }
     return $true
 }
 
-function Backup-File {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
-    $i = 1
-    while (Test-Path -LiteralPath "${Path}.bak.$i") { $i++ }
-    Copy-Item -LiteralPath $Path -Destination "${Path}.bak.$i" -Force
-    Write-Info "Backed up: $Path -> ${Path}.bak.$i"
-}
-
-function Publish-File {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Source,
-        [Parameter(Mandatory = $true)]
-        [string]$Destination,
-        [switch]$Backup
-    )
-
-    $srcPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
-    $destPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
-    $destDir = Split-Path -Path $destPath -Parent
-    $destName = Split-Path -Path $destPath -Leaf
-    if (-not [string]::IsNullOrEmpty($destDir) -and -not (Test-Path -LiteralPath $destDir)) {
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-    }
-
-    if (Test-FilesIdentical -PathA $srcPath -PathB $destPath) {
-        return
-    }
-    if ($Backup) {
-        Backup-File $destPath
-    }
-
-    $tempPath = Join-Path $destDir (".{0}.tmp.{1}" -f $destName, [guid]::NewGuid().ToString("N"))
-    try {
-        Copy-Item -LiteralPath $srcPath -Destination $tempPath -Force
-        Move-FileReplacing -Source $tempPath -Destination $destPath
-    } finally {
-        if (Test-Path -LiteralPath $tempPath) {
-            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+# --- Environment & Preflight ---
+function Resolve-SystemTar {
+    if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+        $sysTar = Join-Path $env:SystemRoot "System32\tar.exe"
+        if (Test-Path -LiteralPath $sysTar -PathType Leaf) {
+            return [pscustomobject]@{ Path = $sysTar; ForceLocal = $false }
         }
     }
-}
-
-function Publish-TextFile {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Content,
-        [Parameter(Mandatory = $true)]
-        [string]$Destination,
-        [switch]$Backup
-    )
-
-    $destPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
-    $destDir = Split-Path -Path $destPath -Parent
-    $destName = Split-Path -Path $destPath -Leaf
-    if (-not [string]::IsNullOrEmpty($destDir) -and -not (Test-Path -LiteralPath $destDir)) {
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-    }
-
-    $tempPath = Join-Path $destDir (".{0}.tmp.{1}" -f $destName, [guid]::NewGuid().ToString("N"))
-    try {
-        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-        [System.IO.File]::WriteAllText($tempPath, $Content, $utf8NoBom)
-        if (Test-FilesIdentical -PathA $tempPath -PathB $destPath) {
-            return
-        }
-        if ($Backup) {
-            Backup-File $destPath
-        }
-        Move-FileReplacing -Source $tempPath -Destination $destPath
-    } finally {
-        if (Test-Path -LiteralPath $tempPath) {
-            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
-function Save-RemoteFile {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Uri,
-        [Parameter(Mandatory = $true)]
-        [string]$Destination
-    )
-
-    $destPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
-    $destDir = Split-Path -Path $destPath -Parent
-    $destName = Split-Path -Path $destPath -Leaf
-    if (-not [string]::IsNullOrEmpty($destDir) -and -not (Test-Path -LiteralPath $destDir)) {
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-    }
-
-    # Stage in the same directory so Move-FileReplacing stays on the same volume
-    # and never truncates the existing file on download failure or mmap conflict.
-    $tempPath = Join-Path $destDir (".{0}.tmp.{1}" -f $destName, [guid]::NewGuid().ToString("N"))
-    try {
-        try {
-            Invoke-WebRequest -Uri $Uri -OutFile $tempPath -UseBasicParsing
-        } catch {
-            Write-ErrorLog "Failed to download: $Uri"
-            throw
-        }
-
-        try {
-            Move-FileReplacing -Source $tempPath -Destination $destPath
-        } catch {
-            Write-ErrorLog "Failed to replace $destPath (it may be in use by a running process). Stop the core service and retry."
-            throw
-        }
-    } finally {
-        if (Test-Path -LiteralPath $tempPath) {
-            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
-# --- Helper: copy contrib (local or remote) ---
-function Copy-Contrib {
-    param(
-        [string]$RelativePath,
-        [string]$Destination,
-        [switch]$Backup
-    )
-
-    if ($CONTRIB_SOURCE -eq "local") {
-        $src = Join-Path $CONTRIB_DIR $RelativePath
-        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
-            Write-ErrorLog "Missing contrib resource: $RelativePath (in $CONTRIB_DIR)"
-            exit 1
-        }
-        Publish-File -Source $src -Destination $Destination -Backup:$Backup
-        return
-    }
-
-    $stageFile = Join-Path $script:WORK_DIR ("remote_" + [guid]::NewGuid().ToString("N"))
-    try {
-        $remoteUrl = "${CONTRIB_URL_PREFIX}/${RelativePath}"
-        Save-RemoteFile -Uri $remoteUrl -Destination $stageFile
-        Publish-File -Source $stageFile -Destination $Destination -Backup:$Backup
-    } finally {
-        if (Test-Path -LiteralPath $stageFile) {
-            Remove-Item -LiteralPath $stageFile -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
-function Get-CommandPath {
-    param([string]$Name)
-    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+    $cmd = Get-Command tar.exe -CommandType Application -ErrorAction SilentlyContinue
+    if ($cmd) { return [pscustomobject]@{ Path = $cmd.Source; ForceLocal = $true } }
     return $null
 }
 
-function Resolve-BinaryPath {
-    param([string]$Name)
-    $source = Get-CommandPath $Name
-    if (-not $source) { return $null }
-    $real = & scoop which $Name 2>$null | Select-Object -First 1
-    if ($real -and (Test-Path $real.Trim())) {
-        return $real.Trim()
+function Resolve-LocalContribDir([string]$ExplicitDir, [bool]$ExplicitBound, [string]$ScriptRoot, [string]$Version, [bool]$Prerelease) {
+    $dir = $null
+    if ($ExplicitBound -or -not [string]::IsNullOrEmpty($ExplicitDir)) {
+        if ([string]::IsNullOrWhiteSpace($ExplicitDir)) { throw "-ContribDir requires a non-empty path" }
+        if (-not (Test-Path -LiteralPath $ExplicitDir -PathType Container)) { throw "Cannot access contrib directory: $ExplicitDir" }
+        $dir = (Resolve-Path -LiteralPath $ExplicitDir).ProviderPath
+    } elseif ($Version -eq "latest" -and -not $Prerelease -and -not [string]::IsNullOrEmpty($ScriptRoot)) {
+        $same = Join-Path $ScriptRoot "contrib"
+        $parent = Split-Path $ScriptRoot -Parent
+        if (Test-Path -LiteralPath $same -PathType Container) { $dir = (Resolve-Path -LiteralPath $same).ProviderPath }
+        elseif ($parent -and (Test-Path -LiteralPath (Join-Path $parent "contrib") -PathType Container)) {
+            $dir = (Resolve-Path -LiteralPath (Join-Path $parent "contrib")).ProviderPath
+        }
     }
-    return $source
-}
-
-function Format-YamlSingleQuoted {
-    param([string]$Value)
-    return "'" + ($Value -replace "'", "''") + "'"
-}
-
-# --- Binary download ---
-function Find-AssetUrl {
-    param(
-        [object]$Release,
-        [string[]]$NamePatterns
-    )
-    foreach ($pattern in $NamePatterns) {
-        foreach ($asset in $Release.assets) {
-            if ($asset.name -like $pattern) {
-                return $asset.browser_download_url
+    if ($dir) {
+        foreach ($sub in @("scripts", "default_configs", "templates")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $dir $sub) -PathType Container)) {
+                throw "Incomplete contrib resources: $dir (missing $sub/)"
             }
         }
     }
-    return $null
+    return $dir
 }
 
-function Install-Binary {
-    param(
-        [string]$Name,
-        [string]$DestDir,
-        [string]$UpstreamRepo,
-        [string]$TargetVersion = "latest",
-        [bool]$PreferCompatible = $false,
-        [bool]$ForceUpgrade = $false
+function Test-ValidContrib([string]$Directory, [string]$CoreType, [string]$InstallTemplates) {
+    $required = @(
+        "default_configs/default_keymap.yaml", "default_configs/default_theme.yaml",
+        "default_configs/template_proxy_providers.yaml", "scripts/coresrvctrl/windows/service.ps1",
+        "scripts/coresrvctrl/windows/sysproxy.ps1", "scripts/windows.json",
+        "scripts/clipboard/copy.ps1", "scripts/files/open.ps1"
     )
-
-    $exeName = "${Name}.exe"
-    $destExe = Join-Path $DestDir $exeName
-    Write-Info "Installing ${Name}..."
-
-    if (-not $ForceUpgrade -and (Test-Path -LiteralPath $destExe)) {
-        Write-Info "$Name already exists at $destExe, skipping (use -Upgrade to replace)"
-        return
+    foreach ($core in @(Get-SelectedCores $CoreType)) {
+        $required += "default_configs/$core/core_override_config.$(Get-CoreExtension $core)"
     }
-
-    if (-not $ForceUpgrade) {
-        $existing = Resolve-BinaryPath $exeName
-        if ($existing) {
-            Write-Info "Found $Name in PATH: $existing, copying..."
-            New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
-            Publish-File -Source $existing -Destination $destExe
-            Write-Info "Copied $Name to: $destExe"
-            return
+    foreach ($rel in $required) {
+        $full = Join-Path $Directory $rel
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf) -or (Get-Item -LiteralPath $full).Length -le 0) {
+            throw "Missing contrib resource: $rel"
         }
     }
-
-    $arch = Get-Architecture
-    $os = Get-OS
-    if ($arch -eq "unsupported" -or $os -eq "unsupported") {
-        Write-ErrorLog "Unsupported architecture or OS"
-        exit 1
-    }
-
-    $patterns = if ($arch -eq "amd64") {
-        if ($PreferCompatible) {
-            @("*windows*amd64*compatible*", "*windows*amd64*", "*windows*x86_64*")
-        } else {
-            @("*windows*amd64*", "*windows*x86_64*")
+    if ($InstallTemplates -eq "yes") {
+        foreach ($core in @(Get-SelectedCores $CoreType)) {
+            if (-not (Test-Path -LiteralPath (Join-Path $Directory "templates/$core") -PathType Container)) {
+                throw "Missing contrib templates: $core"
+            }
         }
-    } else {
-        @("*windows*arm64*", "*windows*aarch64*")
     }
+}
 
-    $release = Get-GithubRelease -RepoName $UpstreamRepo -TargetVersion $TargetVersion
-    $tag = $release.tag_name
-    $assetUrl = Find-AssetUrl $release $patterns
-    if (-not $assetUrl) {
-        Write-ErrorLog "Could not find $Name release asset for Windows $arch ($TargetVersion)"
-        exit 1
+function Test-ExecutableWritable([string]$ExePath, [string]$ServiceName = "") {
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return }
+    if ($ServiceName) {
+        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status.ToString() -ne "Stopped") {
+            throw "Service $ServiceName is currently $($svc.Status); stop it before upgrading $ExePath."
+        }
     }
+    try {
+        $stream = [System.IO.File]::Open($ExePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $stream.Dispose()
+    } catch {
+        $hint = if ($ServiceName) { "stop service $ServiceName" } else { "close running clashtui.exe" }
+        throw "Target binary is in use: $ExePath ($hint and retry)."
+    }
+}
 
-    Write-Info "Detected: OS=$os, Arch=$arch, Version=$tag"
-    Write-Info "Downloading: $assetUrl"
-
-    $tempDir = Join-Path $script:WORK_DIR ("bin_${Name}_" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-    $zipPath = Join-Path $tempDir "${Name}.zip"
+function Invoke-Preflight([pscustomobject]$Opts) {
+    if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
+        throw "This script is for Windows only. Use installs/install on Linux/macOS."
+    }
+    $arch = Get-HostArch
+    if ($arch -eq "unsupported") { throw "Unsupported Windows architecture (expected amd64 or arm64)." }
+    $dirErr = Get-InstallDirError $Opts.InstallDir
+    if ($dirErr) { throw $dirErr }
+    if ($Opts.Action -eq "uninstall") { return [pscustomobject]@{ Arch = $arch; LocalContrib = $null; Tar = $null } }
 
     try {
-        Invoke-WebRequest -Uri $assetUrl -OutFile $zipPath -UseBasicParsing
-        Expand-Archive -Path $zipPath -DestinationPath $tempDir -Force
-
-        $binary = Get-ChildItem -Path $tempDir -Recurse -Filter "*${Name}*.exe" -Name | Select-Object -First 1
-        if (-not $binary) {
-            Write-ErrorLog "Could not find $exeName in the downloaded archive"
-            exit 1
-        }
-        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
-        Publish-File -Source (Join-Path $tempDir $binary) -Destination $destExe
-        Write-Info "Successfully installed $Name to: $destExe"
-    } finally {
-        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Path $Opts.InstallDir -Force -ErrorAction Stop | Out-Null
+        $probe = Join-Path $Opts.InstallDir (".clashtui_write_test." + [guid]::NewGuid().ToString("N"))
+        [System.IO.File]::WriteAllText($probe, "ok")
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    } catch {
+        throw "Cannot write to $($Opts.InstallDir). Run as Administrator or choose a different directory."
     }
+
+    $localContrib = Resolve-LocalContribDir $Opts.ContribDir $Opts.ContribDirBound $Opts.ScriptRoot $Opts.Version $Opts.Prerelease
+    $tar = $null
+    if (-not $localContrib) {
+        $tar = Resolve-SystemTar
+        if (-not $tar) {
+            throw "tar.exe not found; Windows 10 1803+ built-in tar.exe is required to extract contrib.tar.gz, or specify -ContribDir."
+        }
+    }
+
+    if ($Opts.Upgrade -or ($Opts.Version -ne "latest") -or $Opts.Prerelease) {
+        Test-ExecutableWritable (Join-Path $Opts.InstallDir "bin\clashtui.exe")
+    }
+    if ($Opts.Upgrade) {
+        foreach ($core in @(Get-SelectedCores $Opts.Core)) {
+            Test-ExecutableWritable (Join-Path $Opts.InstallDir "$core\${core}.exe") (Get-ServiceName $core)
+        }
+    }
+    return [pscustomobject]@{ Arch = $arch; LocalContrib = $localContrib; Tar = $tar }
 }
 
-# --- Service commands: Windows uses scripts/windows.json ---
-function New-ServiceScripts {
-    $stage = Join-Path $CLASHTUI_CONFIG_DIR (".service-scripts." + [guid]::NewGuid())
-    $target = Join-Path $CLASHTUI_CONFIG_DIR "scripts/coresrvctrl/windows"
-    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+# --- Downloads & Release resolution ---
+function Invoke-Download([string]$Uri, [string]$Destination) {
+    $ProgressPreference = "SilentlyContinue"
+    Write-Info "Download: $Uri"
+    try { Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing }
+    catch { throw "Failed to download ${Uri}: $($_.Exception.Message)" }
+}
+
+function Resolve-ReleaseTag([string]$RepoName, [string]$TargetVersion, [bool]$IncludePrerelease, [hashtable]$TagCache) {
+    if ($TargetVersion -ne "latest") { return $TargetVersion }
+    $cacheKey = if ($IncludePrerelease) { "${RepoName}@prerelease" } else { "${RepoName}@latest" }
+    if ($TagCache.ContainsKey($cacheKey)) { return $TagCache[$cacheKey] }
+
+    $url = if ($IncludePrerelease) { "https://api.github.com/repos/${RepoName}/releases?per_page=1" } else { "https://api.github.com/repos/${RepoName}/releases/latest" }
+    $headers = @{}
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
+    $response = if ($headers.Count -gt 0) { Invoke-RestMethod -Uri $url -Headers $headers -UseBasicParsing } else { Invoke-RestMethod -Uri $url -UseBasicParsing }
+    $release = if ($IncludePrerelease) { @($response) | Select-Object -First 1 } else { $response }
+    $tag = if ($null -ne $release) { [string]$release.tag_name } else { "" }
+    if ([string]::IsNullOrWhiteSpace($tag) -or $tag -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') {
+        throw "Cannot determine release tag for $RepoName"
+    }
+    $TagCache[$cacheKey] = $tag
+    return $tag
+}
+
+function Resolve-BinaryPath([string]$Name) {
+    $cmd = Get-Command "${Name}.exe" -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $cmd) { return $null }
+    if (Get-Command scoop -ErrorAction SilentlyContinue) {
+        try {
+            $real = & scoop which $Name 2>$null | Select-Object -First 1
+            if ($real -and (Test-Path -LiteralPath $real.Trim() -PathType Leaf)) { return $real.Trim() }
+        } catch { }
+    }
+    return $cmd.Source
+}
+
+function Prepare-Contrib([pscustomobject]$Opts, [pscustomobject]$Preflight, [string]$WorkDir, [hashtable]$TagCache) {
+    if ($Preflight.LocalContrib) {
+        Write-Info "Use local resources: $($Preflight.LocalContrib)"
+        Test-ValidContrib $Preflight.LocalContrib $Opts.Core $Opts.Templates
+        return $Preflight.LocalContrib
+    }
+    $tag = Resolve-ReleaseTag $Opts.Repo $Opts.Version $Opts.Prerelease $TagCache
+    $archive = Join-Path $WorkDir "contrib.tar.gz"
+    $extractDir = Join-Path $WorkDir "resources"
+    Invoke-Download "https://github.com/$($Opts.Repo)/releases/download/$tag/contrib.tar.gz" $archive
+    New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+    if ($Preflight.Tar.ForceLocal) { & $Preflight.Tar.Path --force-local -xzf $archive -C $extractDir | Out-Null }
+    else { & $Preflight.Tar.Path -xzf $archive -C $extractDir | Out-Null }
+    if ($LASTEXITCODE -ne 0) { throw "Failed to extract contrib.tar.gz (exit code $LASTEXITCODE)" }
+    $contribDir = Join-Path $extractDir "contrib"
+    if (-not (Test-Path -LiteralPath $contribDir -PathType Container)) { throw "Extracted contrib.tar.gz did not contain contrib/" }
+    Test-ValidContrib $contribDir $Opts.Core $Opts.Templates
+    Write-Info "Use release contrib ($tag): $contribDir"
+    return $contribDir
+}
+
+function Prepare-Binary([string]$Name, [string]$DestExe, [pscustomobject]$Opts, [string]$Arch, [string]$WorkDir, [hashtable]$TagCache) {
+    $forceDownload = if ($Name -eq "clashtui") { $Opts.Upgrade -or ($Opts.Version -ne "latest") -or $Opts.Prerelease } else { $Opts.Upgrade }
+    if (-not $forceDownload) {
+        if (Test-Path -LiteralPath $DestExe -PathType Leaf) { return $DestExe }
+        $existing = Resolve-BinaryPath $Name
+        if ($existing) { Write-Info "Found $Name in PATH: $existing"; return $existing }
+    }
+    switch ($Name) {
+        "clashtui" {
+            $upstream = $Opts.Repo
+            $tag = Resolve-ReleaseTag $upstream $Opts.Version $Opts.Prerelease $TagCache
+            $asset = "clashtui-windows-${Arch}-${tag}.zip"
+        }
+        "mihomo" {
+            $upstream = "MetaCubeX/mihomo"
+            $tag = Resolve-ReleaseTag $upstream "latest" $false $TagCache
+            $asset = if ($Arch -eq "amd64") { "mihomo-windows-amd64-v1-${tag}.zip" } else { "mihomo-windows-arm64-${tag}.zip" }
+        }
+        "sing-box" {
+            $upstream = "SagerNet/sing-box"
+            $tag = Resolve-ReleaseTag $upstream "latest" $false $TagCache
+            $asset = "sing-box-$($tag.TrimStart('v'))-windows-${Arch}.zip"
+        }
+        default { throw "Unsupported binary: $Name" }
+    }
+    $stageDir = Join-Path $WorkDir "stage_$Name"
+    $zipPath = Join-Path $stageDir $asset
+    $extractDir = Join-Path $stageDir "extract"
+    New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+    Invoke-Download "https://github.com/${upstream}/releases/download/${tag}/${asset}" $zipPath
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+    $exe = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter "${Name}*.exe" | Select-Object -First 1
+    if (-not $exe -or $exe.Length -le 0) { throw "Could not find ${Name}.exe in $asset" }
+    $staged = Join-Path $WorkDir "${Name}.exe"
+    Copy-Item -LiteralPath $exe.FullName -Destination $staged -Force
+    return $staged
+}
+
+# --- File publishing ---
+function Test-FilesIdentical([string]$PathA, [string]$PathB) {
+    if (-not (Test-Path -LiteralPath $PathA -PathType Leaf) -or -not (Test-Path -LiteralPath $PathB -PathType Leaf)) { return $false }
+    if ((Get-Item -LiteralPath $PathA).Length -ne (Get-Item -LiteralPath $PathB).Length) { return $false }
+    return (Get-FileHash -LiteralPath $PathA -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $PathB -Algorithm SHA256).Hash
+}
+
+function Publish-File {
+    param([Parameter(Mandatory = $true)][string]$Source, [Parameter(Mandatory = $true)][string]$Destination, [switch]$Backup)
+    $srcPath = Resolve-NormalizedPath $Source
+    $destPath = Resolve-NormalizedPath $Destination
+    $destDir = Split-Path -Path $destPath -Parent
+    $destName = Split-Path -Path $destPath -Leaf
+    if ($destDir -and -not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+    if (Test-FilesIdentical $srcPath $destPath) { return }
+    if ($Backup -and (Test-Path -LiteralPath $destPath -PathType Leaf)) {
+        $i = 1; while (Test-Path -LiteralPath "${destPath}.bak.$i") { $i++ }
+        Copy-Item -LiteralPath $destPath -Destination "${destPath}.bak.$i" -Force
+        Write-Info "Backed up: $destPath -> ${destPath}.bak.$i"
+    }
+    $tempPath = Join-Path $destDir (".{0}.tmp.{1}" -f $destName, [guid]::NewGuid().ToString("N"))
     try {
-        # Download all inputs before publishing the configuration.
-        Copy-Contrib "scripts/coresrvctrl/windows/service.ps1" (Join-Path $stage "service.ps1")
-        Copy-Contrib "scripts/coresrvctrl/windows/sysproxy.ps1" (Join-Path $stage "sysproxy.ps1")
-        Copy-Contrib "scripts/windows.json" (Join-Path $stage "scripts.json")
-        Copy-Contrib "scripts/clipboard/copy.ps1" (Join-Path $stage "copy.ps1")
-        Copy-Contrib "scripts/files/open.ps1" (Join-Path $stage "open.ps1")
-
-        Publish-File -Source (Join-Path $stage "service.ps1") -Destination (Join-Path $target "service.ps1")
-        Publish-File -Source (Join-Path $stage "sysproxy.ps1") -Destination (Join-Path $target "sysproxy.ps1")
-        Publish-File -Source (Join-Path $stage "copy.ps1") -Destination (Join-Path $CLASHTUI_CONFIG_DIR "scripts/clipboard/copy.ps1")
-        Publish-File -Source (Join-Path $stage "open.ps1") -Destination (Join-Path $CLASHTUI_CONFIG_DIR "scripts/files/open.ps1")
-        Publish-File -Source (Join-Path $stage "scripts.json") -Destination (Join-Path $CLASHTUI_CONFIG_DIR "scripts.json") -Backup
+        Copy-Item -LiteralPath $srcPath -Destination $tempPath -Force
+        Move-Item -LiteralPath $tempPath -Destination $destPath -Force
     } finally {
-        Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $tempPath) { Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue }
     }
-    Write-Info "Service scripts installed: $CLASHTUI_CONFIG_DIR/scripts.json (windows)"
 }
 
-# --- Config generation ---
-function New-ClashTuiConfig {
-    param([string]$CoreType)
-    Write-Info "Creating clashtui config..."
+function Render-ConfigYaml([string]$InstallDir) {
+    $mihomoDir = Join-Path $InstallDir "mihomo"
+    $mihomoCfg = Join-Path $mihomoDir "config"
+    $singboxDir = Join-Path $InstallDir "sing-box"
+    $singboxCfg = Join-Path $singboxDir "config"
+    @(
+        "mihomo:"
+        "  core:"
+        "    config_dir: $(Format-YamlSingleQuoted $mihomoCfg)"
+        "    bin_path: $(Format-YamlSingleQuoted (Join-Path $mihomoDir 'mihomo.exe'))"
+        "    config_path: $(Format-YamlSingleQuoted (Join-Path $mihomoCfg 'config.yaml'))"
+        "  core_service:"
+        "    service_name: clashtui_mihomo"
+        "singbox:"
+        "  core:"
+        "    bin_path: $(Format-YamlSingleQuoted (Join-Path $singboxDir 'sing-box.exe'))"
+        "    config_dir: $(Format-YamlSingleQuoted $singboxCfg)"
+        "    config_path: $(Format-YamlSingleQuoted (Join-Path $singboxCfg 'config.json'))"
+        "  core_service:"
+        "    service_name: clashtui_singbox"
+        "timeout: null"
+    ) -join "`n"
+}
 
-    New-Item -ItemType Directory -Path $CLASHTUI_CONFIG_DIR -Force | Out-Null
+# --- Install & Uninstall ---
+function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [string]$WorkDir) {
+    $tagCache = @{}
+    $cores = @(Get-SelectedCores $Opts.Core)
 
-    # Copy default configs
-    Copy-Contrib "default_configs/default_keymap.yaml" (Join-Path $CLASHTUI_CONFIG_DIR "default_keymap.yaml")
-    Copy-Contrib "default_configs/default_theme.yaml" (Join-Path $CLASHTUI_CONFIG_DIR "default_theme.yaml")
-    Write-Info "Copied default configs to: $CLASHTUI_CONFIG_DIR"
+    # Phase 1: prepare and validate everything in $WorkDir before mutating target paths.
+    $contribDir = Prepare-Contrib $Opts $Preflight $WorkDir $tagCache
+    $binaries = @{}
+    $clashtuiDest = Join-Path $Opts.InstallDir "bin\clashtui.exe"
+    $binaries["clashtui"] = Prepare-Binary "clashtui" $clashtuiDest $Opts $Preflight.Arch $WorkDir $tagCache
+    foreach ($core in $cores) {
+        $binaries[$core] = Prepare-Binary $core (Join-Path $Opts.InstallDir "$core\${core}.exe") $Opts $Preflight.Arch $WorkDir $tagCache
+    }
+    if ($Opts.Core -ne "sing-box" -and $Opts.RulesDat -eq "yes") {
+        Invoke-Download "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" (Join-Path $WorkDir "geoip.metadb")
+        Invoke-Download "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat" (Join-Path $WorkDir "GeoSite.dat")
+    }
+    $stagedConfig = Join-Path $WorkDir "config.yaml"
+    [System.IO.File]::WriteAllText($stagedConfig, (Render-ConfigYaml $Opts.InstallDir) + "`n", (New-Object System.Text.UTF8Encoding $false))
 
-    # Generate config.yaml
-    $configPath = Join-Path $CLASHTUI_CONFIG_DIR "config.yaml"
-    $mihomoBin = Format-YamlSingleQuoted (Join-Path $INSTALL_DIR_MIHOMO "mihomo.exe")
-    $mihomoCfgDir = Format-YamlSingleQuoted $MIHOMO_CONFIG_DIR
-    $mihomoCfgPath = Format-YamlSingleQuoted (Join-Path $MIHOMO_CONFIG_DIR "config.yaml")
-    $singboxBin = Format-YamlSingleQuoted (Join-Path $INSTALL_DIR_SINGBOX "sing-box.exe")
-    $singboxCfgDir = Format-YamlSingleQuoted $SINGBOX_CONFIG_DIR
-    $singboxCfgPath = Format-YamlSingleQuoted (Join-Path $SINGBOX_CONFIG_DIR "config.json")
+    # Phase 2: publish prepared files into $InstallDir and $ConfigDir.
+    foreach ($core in $cores) {
+        $coreDest = Join-Path $Opts.InstallDir "$core\${core}.exe"
+        if ([string]::Equals($binaries[$core], $coreDest, [StringComparison]::OrdinalIgnoreCase)) { Write-Info "Keep binary: $coreDest" }
+        else { Publish-File -Source $binaries[$core] -Destination $coreDest; Write-Info "Installed: $coreDest" }
 
-    $configContent = @"
-mihomo:
-  core:
-    config_dir: ${mihomoCfgDir}
-    bin_path: ${mihomoBin}
-    config_path: ${mihomoCfgPath}
-  core_service:
-    service_name: clashtui_mihomo
-singbox:
-  core:
-    bin_path: ${singboxBin}
-    config_dir: ${singboxCfgDir}
-    config_path: ${singboxCfgPath}
-  core_service:
-    service_name: clashtui_singbox
-timeout:
-"@
+        $ext = Get-CoreExtension $core
+        $overrideSrc = Join-Path $contribDir "default_configs/$core/core_override_config.$ext"
+        $coreCfgDir = Join-Path $Opts.InstallDir "$core\config"
+        $userCoreDir = Join-Path $Opts.ConfigDir $core
+        New-Item -ItemType Directory -Path (Join-Path $userCoreDir "profiles") -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $userCoreDir "templates") -Force | Out-Null
 
-    Publish-TextFile -Content $configContent -Destination $configPath -Backup
-    Write-Info "Config written to: $configPath"
-    New-ServiceScripts
-
-    # Create directories and template_proxy_providers.yaml
-    $userDirs = @()
-    if ($CoreType -eq "mihomo" -or $CoreType -eq "all") { $userDirs += $MIHOMO_USER_CONFIG_DIR }
-    if ($CoreType -eq "sing-box" -or $CoreType -eq "all") { $userDirs += $SINGBOX_USER_CONFIG_DIR }
-    foreach ($dir in $userDirs) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $dir "profiles") -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $dir "templates") -Force | Out-Null
-
-        $tppPath = Join-Path $dir "template_proxy_providers.yaml"
-        if (-not (Test-Path -LiteralPath $tppPath)) {
-            Copy-Contrib "default_configs/template_proxy_providers.yaml" $tppPath
+        Publish-File -Source $overrideSrc -Destination (Join-Path $coreCfgDir "config.$ext") -Backup
+        Publish-File -Source $overrideSrc -Destination (Join-Path $userCoreDir "core_override_config.$ext") -Backup
+        $tppDest = Join-Path $userCoreDir "template_proxy_providers.yaml"
+        if (-not (Test-Path -LiteralPath $tppDest -PathType Leaf)) {
+            Publish-File -Source (Join-Path $contribDir "default_configs/template_proxy_providers.yaml") -Destination $tppDest
+        }
+        if ($Opts.Templates -eq "yes") {
+            foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $contribDir "templates/$core") -File)) {
+                Publish-File -Source $file.FullName -Destination (Join-Path $userCoreDir "templates\$($file.Name)") -Backup
+            }
+        }
+        if ($core -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
+            Publish-File -Source (Join-Path $WorkDir "geoip.metadb") -Destination (Join-Path $coreCfgDir "geoip.metadb")
+            Publish-File -Source (Join-Path $WorkDir "GeoSite.dat") -Destination (Join-Path $coreCfgDir "GeoSite.dat")
         }
     }
+
+    if ([string]::Equals($binaries["clashtui"], $clashtuiDest, [StringComparison]::OrdinalIgnoreCase)) { Write-Info "Keep binary: $clashtuiDest" }
+    else { Publish-File -Source $binaries["clashtui"] -Destination $clashtuiDest }
+
+    $userResources = @(
+        @("default_configs/default_keymap.yaml", "default_keymap.yaml"),
+        @("default_configs/default_theme.yaml", "default_theme.yaml"),
+        @("scripts/coresrvctrl/windows/service.ps1", "scripts/coresrvctrl/windows/service.ps1"),
+        @("scripts/coresrvctrl/windows/sysproxy.ps1", "scripts/coresrvctrl/windows/sysproxy.ps1"),
+        @("scripts/clipboard/copy.ps1", "scripts/clipboard/copy.ps1"),
+        @("scripts/files/open.ps1", "scripts/files/open.ps1"),
+        @("scripts/windows.json", "scripts.json")
+    )
+    foreach ($pair in $userResources) {
+        Publish-File -Source (Join-Path $contribDir $pair[0]) -Destination (Join-Path $Opts.ConfigDir $pair[1]) -Backup
+    }
+    Publish-File -Source $stagedConfig -Destination (Join-Path $Opts.ConfigDir "config.yaml") -Backup
+
+    Write-Info "Installed: $clashtuiDest"
+    Write-Info "Config: $($Opts.ConfigDir)"
+    Write-Info "Open CoreSrvCtl in ClashTui to install and start one core service (via nssm)."
 }
 
-# --- Core config creation ---
-function New-CoreConfigs {
-    param([string]$CoreType)
-    Write-Info "Creating core config files..."
-
-    if ($CoreType -eq "mihomo" -or $CoreType -eq "all") {
-        New-Item -ItemType Directory -Path $MIHOMO_CONFIG_DIR -Force | Out-Null
-
-        $cfgSrc = "default_configs/mihomo/core_override_config.yaml"
-        Copy-Contrib $cfgSrc (Join-Path $MIHOMO_CONFIG_DIR "config.yaml") -Backup
-        Write-Info "Mihomo core config written to: $MIHOMO_CONFIG_DIR/config.yaml"
-
-        New-Item -ItemType Directory -Path $MIHOMO_USER_CONFIG_DIR -Force | Out-Null
-        Copy-Contrib $cfgSrc (Join-Path $MIHOMO_USER_CONFIG_DIR "core_override_config.yaml") -Backup
-        Write-Info "Mihomo core override written to: $MIHOMO_USER_CONFIG_DIR/core_override_config.yaml"
+function Remove-CoreService([string]$ServiceName, [pscustomobject]$Opts) {
+    $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if (-not $svc) { return }
+    $isAdmin = Test-Administrator
+    if ($Opts.NoPrompt -and -not $isAdmin) {
+        throw "Service $ServiceName is installed; run PowerShell as Administrator to use -Uninstall -NoPrompt"
     }
-
-    if ($CoreType -eq "sing-box" -or $CoreType -eq "all") {
-        New-Item -ItemType Directory -Path $SINGBOX_CONFIG_DIR -Force | Out-Null
-
-        $cfgSrc = "default_configs/sing-box/core_override_config.json"
-        Copy-Contrib $cfgSrc (Join-Path $SINGBOX_CONFIG_DIR "config.json") -Backup
-        Write-Info "Sing-box core config written to: $SINGBOX_CONFIG_DIR/config.json"
-
-        New-Item -ItemType Directory -Path $SINGBOX_USER_CONFIG_DIR -Force | Out-Null
-        Copy-Contrib $cfgSrc (Join-Path $SINGBOX_USER_CONFIG_DIR "core_override_config.json") -Backup
-        Write-Info "Sing-box core override written to: $SINGBOX_USER_CONFIG_DIR/core_override_config.json"
-    }
-}
-
-# --- Optional downloads ---
-function Install-CoreTemplates {
-    param([string]$CoreName)
-
-    $destDir = if ($CoreName -eq "mihomo") {
-        Join-Path $MIHOMO_USER_CONFIG_DIR "templates"
-    } else {
-        Join-Path $SINGBOX_USER_CONFIG_DIR "templates"
-    }
-    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-
-    if ($CONTRIB_SOURCE -eq "local") {
-        $srcDir = Join-Path $CONTRIB_DIR "templates/$CoreName"
-        $files = @(Get-ChildItem -LiteralPath $srcDir -File)
-        foreach ($file in $files) {
-            Publish-File -Source $file.FullName -Destination (Join-Path $destDir $file.Name)
-        }
+    $serviceScript = Join-Path $Opts.ConfigDir "scripts\coresrvctrl\windows\service.ps1"
+    if (Test-Path -LiteralPath $serviceScript -PathType Leaf) {
+        $shell = Join-Path $PSHOME "powershell.exe"
+        if (-not (Test-Path -LiteralPath $shell)) { $shell = Join-Path $PSHOME "pwsh.exe" }
+        Write-Info "Removing service via service.ps1: $ServiceName"
+        & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $serviceScript -Operation uninstall -ServiceName $ServiceName
+        if ($LASTEXITCODE -ne 0) { throw "Failed to uninstall service $ServiceName (exit code $LASTEXITCODE)" }
         return
     }
-
-    $remoteTemplates = if ($CoreName -eq "mihomo") {
-        @(
-            "common_tpl.yaml",
-            "generic_tpl.yaml",
-            "generic_tpl_with_all.yaml",
-            "generic_tpl_with_filter.yaml",
-            "generic_tpl_with_ruleset.yaml"
-        )
+    if (-not $isAdmin) {
+        throw "Service $ServiceName is installed and $serviceScript was not found; run PowerShell as Administrator to remove it."
+    }
+    if ($svc.Status.ToString() -ne "Stopped") {
+        Write-Info "Stopping service: $ServiceName"
+        Stop-Service -Name $ServiceName -Force -ErrorAction Stop
+        for ($i = 0; $i -lt 50; $i++) {
+            $svc.Refresh()
+            if ($svc.Status.ToString() -eq "Stopped") { break }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($svc.Status.ToString() -ne "Stopped") { throw "Service $ServiceName did not stop in time" }
+    }
+    $nssm = Get-Command nssm.exe -CommandType Application -ErrorAction SilentlyContinue
+    if ($nssm) {
+        & $nssm.Source remove $ServiceName confirm
+        if ($LASTEXITCODE -ne 0) { throw "nssm remove $ServiceName failed (exit code $LASTEXITCODE)" }
     } else {
-        @(
-            "v1.12-tun_common_tpl.json",
-            "v1.12-tun_bypass.json"
-        )
-    }
-
-    foreach ($tpl in $remoteTemplates) {
-        Copy-Contrib "templates/$CoreName/$tpl" (Join-Path $destDir $tpl)
+        & sc.exe delete $ServiceName
+        if ($LASTEXITCODE -ne 0) { throw "sc.exe delete $ServiceName failed (exit code $LASTEXITCODE)" }
     }
 }
 
-function Invoke-OptionalDownloads {
-    if ($Core -eq "mihomo" -or $Core -eq "all") {
-        if ($Templates -eq "yes") {
-            Write-Info "Installing mihomo templates..."
-            Install-CoreTemplates "mihomo"
-        }
-
-        if ($RulesDat -eq "yes") {
-            Write-Info "Downloading rules-dat..."
-            Save-RemoteFile -Uri "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" -Destination (Join-Path $MIHOMO_CONFIG_DIR "geoip.metadb")
-            Save-RemoteFile -Uri "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat" -Destination (Join-Path $MIHOMO_CONFIG_DIR "GeoSite.dat")
+function Uninstall-Project([pscustomobject]$Opts) {
+    $cores = @(Get-SelectedCores $Opts.Core)
+    foreach ($core in $cores) { Remove-CoreService (Get-ServiceName $core) $Opts }
+    foreach ($core in $cores) {
+        $coreExe = Join-Path $Opts.InstallDir "$core\${core}.exe"
+        if (Test-Path -LiteralPath $coreExe -PathType Leaf) {
+            Remove-Item -LiteralPath $coreExe -Force
+            Write-Info "Removed: $coreExe"
         }
     }
-
-    if ($Core -eq "sing-box" -or $Core -eq "all") {
-        if ($Templates -eq "yes") {
-            Write-Info "Installing sing-box templates..."
-            Install-CoreTemplates "sing-box"
+    $mihomoLeft = Test-Path -LiteralPath (Join-Path $Opts.InstallDir "mihomo\mihomo.exe") -PathType Leaf
+    $singboxLeft = Test-Path -LiteralPath (Join-Path $Opts.InstallDir "sing-box\sing-box.exe") -PathType Leaf
+    if ($Opts.Core -eq "all" -or (-not $mihomoLeft -and -not $singboxLeft)) {
+        $clashtuiExe = Join-Path $Opts.InstallDir "bin\clashtui.exe"
+        if (Test-Path -LiteralPath $clashtuiExe -PathType Leaf) {
+            Remove-Item -LiteralPath $clashtuiExe -Force
+            Write-Info "Removed: $clashtuiExe"
         }
     }
+    Write-Info "Uninstalled $($Opts.Core) in $($Opts.InstallDir); configs, backups, and logs are preserved."
 }
 
-# --- Main ---
-function Main {
-    if (Test-HelpRequested) {
+# --- Entrypoint ---
+function Main([pscustomobject]$Opts, [hashtable]$BoundParams, [bool]$HelpFlag, [string[]]$ExtraArgs) {
+    if ($HelpFlag -or ($ExtraArgs -and ($ExtraArgs | Where-Object { $_ -in @("--help", "-h", "-help", "/?", "-?") }))) {
         Show-Help
         return
     }
-
-    if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
-        Write-ErrorLog "Unknown option: $($RemainingArgs[0]) (use -Help or --help for usage)"
-        exit 1
-    }
-
-    if ((Get-OS) -ne "windows") {
-        Write-ErrorLog "This script is for Windows only. Use the bash install script for Linux/macOS."
-        exit 1
-    }
-
-    $script:Core = $Core.ToLowerInvariant()
-    $script:Templates = $Templates.ToLowerInvariant()
-    $script:RulesDat = $RulesDat.ToLowerInvariant()
-
-    if ($Repo -notmatch '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$') {
-        Write-ErrorLog "Invalid -Repo: expected OWNER/REPO"
-        exit 1
-    }
-    if ($Version -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') {
-        Write-ErrorLog "Invalid -Version: expected a release tag or latest"
-        exit 1
-    }
-
-    if ($BOUND_PARAMS.ContainsKey('ContribDir')) {
-        $null = Resolve-LocalContribDir $ContribDir
-    }
-    if ($BOUND_PARAMS.ContainsKey('InstallDir')) {
-        $dirErr = Get-InstallDirError $InstallDir
-        if ($dirErr) {
-            Write-ErrorLog $dirErr
-            exit 1
-        }
-    }
-
-    Resolve-Choices
-    Test-ValidInstallDir $InstallDir
-
-    $script:WORK_DIR = Join-Path $env:TEMP ("clashtui_install_" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $script:WORK_DIR -Force | Out-Null
-
     try {
-        Resolve-Paths
-
-        Write-Info "Install directory: $InstallDir"
-        Write-Info "Core type: $Core"
-        Write-Info "Templates: $Templates"
-        if ($Core -ne "sing-box") {
-            Write-Info "Rules-dat: $RulesDat"
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+        if ($ExtraArgs -and $ExtraArgs.Count -gt 0) { throw "Unknown option: $($ExtraArgs[0]) (use -Help or --help for usage)" }
+        if ($Opts.Repo -notmatch '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$') { throw "Invalid -Repo: expected OWNER/REPO" }
+        if ($Opts.Version -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') { throw "Invalid -Version: expected a release tag or latest" }
+        if ($Opts.Prerelease -and $Opts.Version -ne "latest") { throw "Cannot combine -Prerelease with -Version" }
+        if ($BoundParams.ContainsKey('InstallDir')) {
+            $err = Get-InstallDirError $Opts.InstallDir
+            if ($err) { throw $err }
         }
-        if ($CONTRIB_SOURCE -ne "local" -or $script:RELEASE_TAG) {
-            Write-Info "Repo: $Repo"
-            Write-Info "Version: $Version"
+        if ($Opts.Action -eq "install" -and $Opts.ContribDirBound) {
+            $null = Resolve-LocalContribDir $Opts.ContribDir $true $Opts.ScriptRoot $Opts.Version $Opts.Prerelease
         }
-
-        # Create necessary directories
-        if ($Core -eq "mihomo" -or $Core -eq "all") {
-            New-Item -ItemType Directory -Path $MIHOMO_CONFIG_DIR -Force | Out-Null
+        if (-not (Resolve-Choices $Opts $BoundParams)) { return }
+        $Opts.InstallDir = Resolve-NormalizedPath $Opts.InstallDir
+        $preflight = Invoke-Preflight $Opts
+        if ($Opts.Action -eq "uninstall") {
+            Uninstall-Project $Opts
+            return
         }
-        if ($Core -eq "sing-box" -or $Core -eq "all") {
-            New-Item -ItemType Directory -Path $SINGBOX_CONFIG_DIR -Force | Out-Null
-        }
-        New-Item -ItemType Directory -Path $CLASHTUI_CONFIG_DIR -Force | Out-Null
-
-        $upgradeCores = $Upgrade.IsPresent
-        $upgradeClashTui = $Upgrade.IsPresent -or ($Version -ne "latest")
-
-        # Install cores
-        if ($Core -eq "mihomo" -or $Core -eq "all") {
-            Install-Binary -Name "mihomo" -DestDir $INSTALL_DIR_MIHOMO -UpstreamRepo $MIHOMO_UPSTREAM -PreferCompatible $true -ForceUpgrade $upgradeCores
-        }
-        if ($Core -eq "sing-box" -or $Core -eq "all") {
-            Install-Binary -Name "sing-box" -DestDir $INSTALL_DIR_SINGBOX -UpstreamRepo $SINGBOX_UPSTREAM -ForceUpgrade $upgradeCores
-        }
-
-        # Install clashtui (binary + config)
-        Install-Binary -Name "clashtui" -DestDir $INSTALL_BIN -UpstreamRepo $Repo -TargetVersion $Version -ForceUpgrade $upgradeClashTui
-        New-ClashTuiConfig $Core
-
-        # Create core configs
-        New-CoreConfigs $Core
-
-        # Optional downloads
-        Invoke-OptionalDownloads
-
-        Write-Info "Installed cores: $Core"
-        Write-Info "Clashtui binary: $INSTALL_BIN/clashtui.exe"
-        Write-Info "Clashtui config: $CLASHTUI_CONFIG_DIR"
-        Write-Info "Service commands: $CLASHTUI_CONFIG_DIR/scripts.json"
-        Write-Info "Core configs written to core config directories"
-        Write-Info "Install directory: $InstallDir"
-        Write-Info "Use ClashTui's CoreSrvCtl to manage core services (install/start/stop via nssm)."
-    } finally {
-        if ($script:WORK_DIR -and (Test-Path -LiteralPath $script:WORK_DIR)) {
-            Remove-Item -LiteralPath $script:WORK_DIR -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        $workDir = Join-Path $env:TEMP ("clashtui_install_" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+        try { Install-Project $Opts $preflight $workDir }
+        finally { if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue } }
+    } catch {
+        Write-ErrorLog $_.Exception.Message
+        exit 1
     }
 }
 
-# Only execute Main when run directly (not dot-sourced)
 if ($MyInvocation.InvocationName -ne '.') {
-    Main
+    Main ([pscustomobject]@{
+        Action          = if ($Uninstall.IsPresent) { "uninstall" } else { "install" }
+        InstallDir      = if ([string]::IsNullOrWhiteSpace($InstallDir)) { Get-DefaultInstallDir } else { $InstallDir }
+        ConfigDir       = Get-ConfigDir
+        Core            = $Core.ToLowerInvariant()
+        Templates       = $Templates.ToLowerInvariant()
+        RulesDat        = $RulesDat.ToLowerInvariant()
+        Repo            = $Repo
+        Version         = $Version
+        Prerelease      = $Prerelease.IsPresent
+        Upgrade         = $Upgrade.IsPresent
+        NoPrompt        = $NoPrompt.IsPresent
+        ContribDir      = $ContribDir
+        ContribDirBound = $PSBoundParameters.ContainsKey('ContribDir')
+        ScriptRoot      = $PSScriptRoot
+    }) (@{} + $PSBoundParameters) $Help.IsPresent $RemainingArgs
 }

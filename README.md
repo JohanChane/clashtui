@@ -60,15 +60,15 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 
 Use `--core mihomo` or `--core sing-box` to select one core. `--templates no` skips templates; `--rules-dat no` skips mihomo rules data. User installations use `~/.local/clashtui` and disable TUN. See `bash installs/install --help` for all options.
 
-Scripts, default configs, and templates are selected in this order: `--contrib-dir PATH`, `contrib/` beside the installer or in its parent directory, then the release's `contrib.tar.gz`. `PATH` can be relative or absolute and must contain `scripts/`, `default_configs/`, and `templates/`. An explicit directory that is missing or incomplete causes an error without falling back. This option only selects resources; missing binaries and enabled rules data may still be downloaded.
+Scripts, default configs, and templates are selected in this order: `--contrib-dir PATH`, `contrib/` beside the installer or in its parent directory (only when using the default `latest` release without `--version <tag>` or `--prerelease`), then the release's `contrib.tar.gz`. `PATH` can be relative or absolute and must contain `scripts/`, `default_configs/`, and `templates/`. An explicit directory that is missing or incomplete causes an error without falling back. This option only selects resources; missing binaries and enabled rules data may still be downloaded.
 
-The installer reuses existing installed binaries, then checks `PATH`, and downloads only missing binaries. Pass `--upgrade` (`-Upgrade` on Windows) to overwrite existing ClashTui and core binaries with newer releases. Downloaded clashtui and contrib use the same selected release. `--version <tag>` pins those downloads (default: `latest`); local contrib still takes precedence. Missing cores always use their latest releases. `--repo <owner/repo>` changes the ClashTui download repository.
+The installer reuses existing installed binaries, then checks `PATH`, and downloads only missing binaries. Pass `--upgrade` (`-Upgrade` on Windows) to overwrite existing ClashTui and core binaries with newer releases. Downloaded `clashtui` and `contrib.tar.gz` use the same selected release: `--version <tag>` (`-Version <tag>`) pins a specific release tag, and `--prerelease` (`-Prerelease`) selects the latest release including pre-releases (mutually exclusive with `--version <tag>`). Both download the matching release's `contrib.tar.gz` unless `--contrib-dir` (`-ContribDir`) is given. Missing cores always use their latest stable releases. `--repo <owner/repo>` changes the ClashTui download repository.
 
 Reinstalling replaces `config.yaml`, `scripts.json`, core configs and overrides, and installed resources with the installer defaults. Previous contents are saved as `<filename>.bak.N`; identical files are not backed up again. The installer does not start services or enable autostart.
 
 Without prompts, privileged commands use `sudo -n` and fail if authorization is unavailable. For a system installation, run `sudo -v` beforehand or run as root. OpenRC user services are written to `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without sudo.
 
-To uninstall without prompts, use `bash installs/install --uninstall --no-prompt`; add `--is-user` for a user installation. Uninstalling preserves configs, backups, logs, and system accounts.
+To uninstall without prompts, use `bash installs/install --uninstall --no-prompt` (add `--is-user` for a user installation), or `-Uninstall -NoPrompt` on Windows (run PowerShell as Administrator if core services are registered). Uninstalling preserves configs, backups, logs, and system accounts.
 
 ### With root access (for TUN mode)
 
@@ -141,11 +141,17 @@ irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/instal
 # Upgrade existing binaries
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoPrompt"
 
-# Custom directory (no spaces allowed)
+# Install latest release including pre-releases
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Prerelease -NoPrompt"
+
+# Custom directory
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core all -InstallDir 'D:\MyTools\ClashTui'"
 
 # Only install mihomo core
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core mihomo"
+
+# Uninstall core services and binaries (preserves configs, backups, and logs)
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Uninstall -Core all"
 ```
 
 3. Start clashtui, then use CoreSrvCtl to install and start core services:

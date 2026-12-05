@@ -70,7 +70,7 @@ sudo install -m 755 /tmp/mihomo /opt/clashtui/mihomo/mihomo
 
 ```sh
 sb_ver=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-curl -L "https://github.com/SagerNet/sing-box/releases/latest/download/sing-box-${sb_ver}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz
+curl -L "https://github.com/SagerNet/sing-box/releases/latest/download/sing-box-${sb_ver#v}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz
 tar -xzf /tmp/sing-box.tar.gz -C /tmp/
 sudo mkdir -p /opt/clashtui/sing-box
 sudo install -m 755 /tmp/sing-box-*/sing-box /opt/clashtui/sing-box/sing-box
@@ -347,7 +347,7 @@ install -m 755 /tmp/mihomo ~/.local/clashtui/mihomo/mihomo
 
 ```sh
 sb_ver=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-curl -L "https://github.com/SagerNet/sing-box/releases/latest/download/sing-box-${sb_ver}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz
+curl -L "https://github.com/SagerNet/sing-box/releases/latest/download/sing-box-${sb_ver#v}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz
 tar -xzf /tmp/sing-box.tar.gz -C /tmp/
 mkdir -p ~/.local/clashtui/sing-box
 install -m 755 /tmp/sing-box-*/sing-box ~/.local/clashtui/sing-box/sing-box

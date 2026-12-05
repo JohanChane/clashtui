@@ -35,6 +35,7 @@ Without options, ask for choices using the defaults below.
   -y, --yes, --no-prompt      Use defaults without asking; sudo must already work
   -u, --uninstall            Stop and remove the selected cores and ClashTui
   --upgrade                  Overwrite existing ClashTui and core binaries
+  --prerelease               Install latest ClashTui release including pre-releases
   --service-controller TYPE  auto-detect, systemd, openrc, launchd (default: auto-detect)
   --contrib-dir PATH         Use this contrib directory (relative or absolute)
   --repo OWNER/REPO          Download repository (default: JohanChane/clashtui)
@@ -51,6 +52,7 @@ Examples:
   bash installs/install                              # Interactive install
   bash installs/install --yes                        # Install with defaults
   bash installs/install --upgrade --yes              # Upgrade existing binaries
+  bash installs/install --prerelease --yes           # Install latest release (incl. pre-release)
   bash installs/install --is-user --core sing-box     # User install, sing-box only
   bash installs/install --version TAG                # Download from release TAG
   bash installs/install --uninstall --core all        # Uninstall both cores and ClashTui
@@ -69,6 +71,7 @@ parse_options() {
       -y|--yes|--no-prompt) no_prompt=true ;;
       -u|--uninstall) action=uninstall ;;
       --upgrade) upgrade=true ;;
+      --prerelease) prerelease=true ;;
       --is-user) scope=user; scope_set=true ;;
       --core|--service-controller|--templates|--rules-dat|--contrib-dir|--repo|--version)
         [ "$#" -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || die "$1 requires a value"
@@ -92,6 +95,9 @@ parse_options() {
   case "$templates:$rules_dat" in yes:yes|yes:no|no:yes|no:no) ;; *) die '--templates and --rules-dat accept yes or no' ;; esac
   [[ "$repo" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || die 'Invalid --repo: expected OWNER/REPO'
   [[ "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || die 'Invalid --version: expected a release tag or latest'
+  if [ "$prerelease" = true ] && [ "$version" != latest ]; then
+    die 'Cannot combine --prerelease with --version'
+  fi
 }
 
 ask_choice() {
@@ -189,7 +195,7 @@ preflight() {
     case "$value" in /*) ;; *) die "Expected an absolute path: $value" ;; esac
     case "$value" in *$'\n'*|*$'\r'*) die 'Paths must not contain newlines' ;; esac
   done
-  for tool in install mktemp cp mv mkdir chmod tar; do
+  for tool in install mktemp cp mv mkdir chmod tar gzip; do
     command_exists "$tool" || die "Missing command: $tool"
   done
   case "$backend" in
@@ -251,18 +257,28 @@ fetch() {
 }
 
 release_tag() {
-  local repo="$1" version="$2" work="$3" metadata tag
+  local repo="$1" version="$2" work="$3" prerelease="${4:-false}" endpoint suffix="" metadata tag
   if [ "$version" != latest ]; then printf '%s' "$version"; return; fi
-  metadata="$work/${repo//\//_}.release.json"
+  if [ "$prerelease" = true ]; then
+    endpoint="https://api.github.com/repos/$repo/releases?per_page=1"
+    suffix=.prerelease
+  else
+    endpoint="https://api.github.com/repos/$repo/releases/latest"
+  fi
+  metadata="$work/${repo//\//_}${suffix}.release.json"
   if [ ! -f "$metadata" ]; then
     command_exists curl || die 'Downloads require curl'
     local -a headers
     headers=()
     if [ -n "${GITHUB_TOKEN:-}" ]; then headers=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
     curl --fail --location --silent --show-error --retry 3 --connect-timeout 15 \
-      ${headers[@]+"${headers[@]}"} "https://api.github.com/repos/$repo/releases/latest" -o "$metadata"
+      ${headers[@]+"${headers[@]}"} "$endpoint" -o "$metadata"
   fi
-  tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$metadata")
+  tag=$(
+    { grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' "$metadata" || true; } |
+      head -n 1 |
+      sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/'
+  )
   [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || die "Cannot determine latest release for $repo"
   printf '%s' "$tag"
 }
@@ -277,14 +293,16 @@ local_contrib_dir() {
 }
 
 prepare_contrib() {
-  local repo="$1" version="$2" work="$3" directory="$4" tag resolved
-  if [ -z "$directory" ]; then directory=$(local_contrib_dir); fi
+  local repo="$1" version="$2" work="$3" directory="$4" prerelease="${5:-false}" tag resolved
+  if [ -z "$directory" ] && [ "$version" = latest ] && [ "$prerelease" != true ]; then
+    directory=$(local_contrib_dir)
+  fi
   if [ -n "$directory" ]; then
     resolved=$(cd -- "$directory" >/dev/null && pwd -P) || die "Cannot access contrib directory: $directory"
     directory=$resolved
     log_info "Use local resources: $directory"
   else
-    tag=$(release_tag "$repo" "$version" "$work")
+    tag=$(release_tag "$repo" "$version" "$work" "$prerelease")
     fetch "https://github.com/$repo/releases/download/$tag/contrib.tar.gz" "$work/contrib.tar.gz"
     mkdir -p "$work/resources"
     tar -xzf "$work/contrib.tar.gz" -C "$work/resources"
@@ -339,9 +357,9 @@ existing_binary() {
 }
 
 prepare_binary() {
-  local name="$1" destination="$2" repo="$3" version="$4" work="$5" upgrade="${6:-false}"
+  local name="$1" destination="$2" repo="$3" version="$4" work="$5" upgrade="${6:-false}" prerelease="${7:-false}"
   local existing os arch tag asset upstream output platform
-  if [ "$upgrade" != true ] && { [ "$name" != clashtui ] || [ "$version" = latest ]; }; then
+  if [ "$upgrade" != true ] && { [ "$name" != clashtui ] || { [ "$version" = latest ] && [ "$prerelease" != true ]; }; }; then
     existing=$(existing_binary "$name" "$destination")
     if [ -n "$existing" ]; then printf '%s' "$existing"; return; fi
   fi
@@ -349,14 +367,14 @@ prepare_binary() {
   read -r os arch <<< "$platform"
   upstream="$repo"
   case "$name" in
-    mihomo) upstream=MetaCubeX/mihomo; version=latest ;;
-    sing-box) upstream=SagerNet/sing-box; version=latest ;;
+    mihomo) upstream=MetaCubeX/mihomo; version=latest; prerelease=false ;;
+    sing-box) upstream=SagerNet/sing-box; version=latest; prerelease=false ;;
     clashtui) case "$arch" in amd64|arm64) ;; *) die "No ClashTui release binary for $arch; install it in PATH first" ;; esac ;;
   esac
   if [ "$os" = darwin ]; then
     case "$arch" in amd64|arm64) ;; *) die "Unsupported macOS architecture: $arch" ;; esac
   fi
-  tag=$(release_tag "$upstream" "$version" "$work")
+  tag=$(release_tag "$upstream" "$version" "$work" "$prerelease")
   output="$work/$name"
   if [ "$name" = sing-box ]; then
     asset="sing-box-${tag#v}-$os-$arch"
@@ -754,16 +772,16 @@ reload_services() {
 
 install_project() {
   local selection="$1" scope="$2" backend="$3" repo="$4" version="$5" templates="$6" rules_dat="$7" work="$8"
-  local contrib_path="$9" upgrade="${10:-false}"
+  local contrib_path="$9" upgrade="${10:-false}" prerelease="${11:-false}"
   local contrib directory core binary file
-  contrib=$(prepare_contrib "$repo" "$version" "$work" "$contrib_path")
+  contrib=$(prepare_contrib "$repo" "$version" "$work" "$contrib_path" "$prerelease")
   validate_contrib "$contrib" "$selection" "$scope" "$backend" "$templates"
   directory=$(installation_dir "$scope" "$backend")
 
   # Finish downloads before changing the installed tree.
-  prepare_binary clashtui "$directory/bin/clashtui" "$repo" "$version" "$work" "$upgrade" > "$work/clashtui.source"
+  prepare_binary clashtui "$directory/bin/clashtui" "$repo" "$version" "$work" "$upgrade" "$prerelease" > "$work/clashtui.source"
   for core in $(selected_cores "$selection"); do
-    prepare_binary "$core" "$directory/$core/$core" "$repo" "$version" "$work" "$upgrade" > "$work/$core.source"
+    prepare_binary "$core" "$directory/$core/$core" "$repo" "$version" "$work" "$upgrade" false > "$work/$core.source"
   done
   if [ "$selection" != sing-box ] && [ "$rules_dat" = yes ]; then
     fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb' "$work/geoip.metadb"
@@ -833,13 +851,13 @@ main() (
   trap 'die "Installer failed at line $LINENO"' ERR
   export LC_ALL=C
   local action=install scope=system selection=all backend=auto-detect
-  local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes no_prompt=false upgrade=false
+  local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes no_prompt=false upgrade=false prerelease=false
   local contrib_path=
   local scope_set=false core_set=false templates_set=false rules_set=false work
   parse_options "$@"
   resolve_choices
   backend=$(resolve_backend "$backend")
-  readonly action scope selection backend repo version templates rules_dat no_prompt upgrade contrib_path
+  readonly action scope selection backend repo version templates rules_dat no_prompt upgrade prerelease contrib_path
   preflight "$scope" "$backend" "$no_prompt" "$action"
   if [ "$action" = uninstall ]; then
     uninstall_project "$selection" "$scope" "$backend"
@@ -848,7 +866,7 @@ main() (
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    install_project "$selection" "$scope" "$backend" "$repo" "$version" "$templates" "$rules_dat" "$work" "$contrib_path" "$upgrade"
+    install_project "$selection" "$scope" "$backend" "$repo" "$version" "$templates" "$rules_dat" "$work" "$contrib_path" "$upgrade" "$prerelease"
   fi
 )
 
