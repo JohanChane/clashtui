@@ -39,7 +39,7 @@ impl Document for Action {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsOp {
     SwitchMode,
     AllowLan,
@@ -51,9 +51,10 @@ enum SettingsOp {
 }
 
 impl SettingsOp {
-    fn all() -> Vec<Self> {
-        let mut ops = vec![Self::SwitchMode, Self::AllowLan];
-        if CONFIG.current_core() == CoreType::Mihomo {
+    fn for_core(core: CoreType) -> Vec<Self> {
+        let mut ops = vec![Self::SwitchMode];
+        if core == CoreType::Mihomo {
+            ops.push(Self::AllowLan);
             ops.push(Self::TunEnable);
             ops.push(Self::TunStackOp);
             ops.push(Self::FlushFakeIP);
@@ -96,7 +97,7 @@ impl Page for SettingsContent {
     fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
             Event::Init => {
-                self.ops = SettingsOp::all();
+                self.ops = SettingsOp::for_core(CONFIG.current_core());
             }
             Event::Shown | Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
                 self.load(cx)
@@ -430,6 +431,26 @@ mod tests {
     use super::*;
     use crate::tui::bus::{UiBus, UiMsg};
     use std::sync::Arc;
+
+    #[test]
+    fn for_core_exposes_only_supported_clash_api_controls() {
+        assert_eq!(
+            SettingsOp::for_core(CoreType::Singbox),
+            vec![SettingsOp::SwitchMode]
+        );
+        assert_eq!(
+            SettingsOp::for_core(CoreType::Mihomo),
+            vec![
+                SettingsOp::SwitchMode,
+                SettingsOp::AllowLan,
+                SettingsOp::TunEnable,
+                SettingsOp::TunStackOp,
+                SettingsOp::FlushFakeIP,
+                SettingsOp::FlushDNSCache,
+                SettingsOp::UpdateGeo,
+            ]
+        );
+    }
 
     #[test]
     fn available_modes_prefers_core_mode_list_and_falls_back_to_defaults() {

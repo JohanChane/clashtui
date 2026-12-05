@@ -332,6 +332,8 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 - 数组：整体替换（你写了哪些，最终就是哪些）
 - 数字/字符串：直接覆盖
 
+> `sing-box` 没有全局 `allow-lan` 开关（`Settings` 页因此不显示 `Allow LAN`）。如需允许局域网设备接入代理，将对应 `inbound` 的 `"listen": "127.0.0.1"` 改为 `"0.0.0.0"`（或 `"::"`），再到 `File` 页按 `Enter` 重新应用当前 Profile 即可。
+
 ### 自定义文件编辑器与目录浏览器（`scripts.json`）
 
 文件页的编辑操作（`e` / `E`）和全局打开目录快捷键（`<C-g> c` / `<C-g> m`）对应 `CONFIG_ROOT/scripts.json` 中的 `edit_file` 和 `open_dir` 动作（默认路径：Linux/macOS 为 `~/.config/clashtui/scripts.json`，Windows 为 `%APPDATA%\clashtui\scripts.json`），默认调用系统关联的桌面程序。

@@ -332,6 +332,8 @@ Override rules:
 - Arrays: full replacement (what you write is exactly what you get)
 - Numbers/Strings: direct override
 
+> `sing-box` has no global `allow-lan` toggle (so `Allow LAN` is omitted from the `Settings` tab). To accept LAN proxy connections, change the inbound's `"listen": "127.0.0.1"` to `"0.0.0.0"` (or `"::"`) and press `Enter` on the active profile in the `File` tab to re-apply it.
+
 ### Custom File Editor and Directory Opener (`scripts.json`)
 
 File editing (`e` / `E` in Files) and global directory shortcuts (`<C-g> c` / `<C-g> m`) run the `edit_file` and `open_dir` actions in `CONFIG_ROOT/scripts.json` (default: `~/.config/clashtui/scripts.json` on Linux/macOS, `%APPDATA%\clashtui\scripts.json` on Windows). By default, they open the system's associated desktop application.
