@@ -38,13 +38,14 @@ fn render_panel(f: &mut Frame, area: Rect, hints: &ChordView<'_>, accent: Style)
     };
     let hidden = hints.bindings().len().saturating_sub(rows * cols);
     let footer = if hidden == 0 {
-        " Esc cancel ".to_owned()
+        "Esc cancel".to_owned()
     } else {
-        format!(" Esc cancel | +{hidden} more ")
+        format!("Esc cancel | +{hidden} more")
     };
-    let block = Block::bordered()
-        .title(format!(" Which? {} ", hints.prefix))
-        .title_bottom(Line::raw(footer).right_aligned());
+    let block = super::footer::Footer::new().right_text(footer).apply(
+        Block::bordered().title(format!(" Which? {} ", hints.prefix)),
+        false,
+    );
     let inner = block.inner(popup);
     f.render_widget(Clear, popup);
     f.render_widget(block, popup);

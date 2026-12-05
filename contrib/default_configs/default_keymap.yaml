@@ -302,9 +302,6 @@ settings:
   - on: "<Enter>"
     action: Execute
     desc: Execute
-  - on: "<Esc>"
-    action: Esc
-    desc: Back
   - on: "<Up>"
     action: MoveUp
     desc: Move Up

@@ -91,8 +91,8 @@ impl Job {
         match self {
             Self::SwitchCore(src, dst) => {
                 let section = &sections[src.index()];
-                let result = scripts_ref().and_then(|config| {
-                    service::switch_core(
+                let result = match scripts_config.as_ref() {
+                    Ok(config) => service::switch_core(
                         src,
                         &cancel_flag,
                         |request| {
@@ -107,8 +107,15 @@ impl Job {
                             )
                         },
                         || crate::config::CONFIG.switch_next_core(dst),
-                    )
-                });
+                    ),
+                    Err(script_error) => service::switch_core_without_scripts(
+                        src,
+                        script_error,
+                        &cancel_flag,
+                        service::core_api_running,
+                        || crate::config::CONFIG.switch_next_core(dst),
+                    ),
+                };
                 CommandEvent::CoreSwitched { src, dst, result }
             }
             Self::Script(core, request) => {

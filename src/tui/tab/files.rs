@@ -5,20 +5,6 @@ use ratatui::{
 
 use super::dev::*;
 
-macro_rules! get_name {
-    ($self:expr, $state:expr) => {
-        if let Some(idx) = $state.selected() {
-            if idx < $self.items.len() {
-                $self.items[idx].clone()
-            } else {
-                return;
-            }
-        } else {
-            return;
-        }
-    };
-}
-
 pub(crate) mod profile;
 pub(crate) mod template;
 
@@ -43,6 +29,10 @@ impl crate::tui::tab::TuiTab for FileTab {
         }
     }
 
+    fn poll_scope(&self) -> crate::tui::monitor::PollScope {
+        self.0.poll_scope()
+    }
+
     fn handle_action(
         &mut self,
         action: crate::tui::key::Action,
@@ -59,12 +49,16 @@ impl crate::tui::tab::TuiTab for FileTab {
         }
     }
 
-    fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect) {
-        self.0.render(f, area);
+    fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect, notice_active: bool) {
+        self.0.render(f, area, notice_active);
     }
 
     fn deliver(&mut self, event: &crate::tui::event::Event) {
         self.0.deliver(event);
+    }
+
+    fn deliver_background(&mut self, event: &crate::tui::event::Event) {
+        self.0.deliver_background(event);
     }
 
     fn sync(&mut self, now: std::time::Instant) {
@@ -82,11 +76,6 @@ impl crate::tui::tab::TuiTab for FileTab {
     fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
         self.0.poll_tasks(cx)
     }
-}
-
-/// Match ratatui's clamping when a filter shrinks a list under its cursor.
-pub(super) fn selected<I: IntoIterator>(items: I, index: Option<usize>) -> Option<I::Item> {
-    items.into_iter().take(index?.saturating_add(1)).last()
 }
 
 pub(super) fn path_text(path: &std::path::Path) -> String {
@@ -108,6 +97,7 @@ mod tests {
         ).unwrap(), "mihomo").unwrap();
         // No await: background file loading is cancelled when this tab is dropped.
         let mut tab = FileTab::with_ctx(UiTx::noop(), MonitorView::default());
+        assert_eq!(tab.poll_scope(), PollScope::None);
         let (tx, _rx) = crate::tui::bus::UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(

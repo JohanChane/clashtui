@@ -4,6 +4,7 @@ use crate::tui::theme::Theme;
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::widgets::{Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
 
 /// To erease the type `C` in `Instance<C>`
 pub type Wrapped = Box<dyn Wrapper + Send>;
@@ -16,6 +17,9 @@ pub trait Wrapper {
 
 impl<C: Msg> Wrapper for Instance<C> {
     fn handle_key_event(&mut self, kv: &Key) -> Route {
+        if self.content.dismiss_on_any_key() {
+            return self.content.match_key_event(kv);
+        }
         if matches!(kv.code, KeyCode::Tab) {
             self.is_focus_prompt = (!self.is_focus_prompt) && self.prompt.is_some();
             return Route::Keep;
@@ -48,10 +52,10 @@ impl<C: Msg> Wrapper for Instance<C> {
                 let prompt_text_w = prompt
                     .prompt
                     .lines()
-                    .map(|l| l.len() as u16)
+                    .map(|l| UnicodeWidthStr::width(l) as u16)
                     .max()
                     .unwrap_or(0);
-                let title_w = self.title.len() as u16;
+                let title_w = UnicodeWidthStr::width(self.title.as_str()) as u16;
                 let w = content_width.max(prompt_text_w).max(title_w).max(20);
                 let h = content_height + prompt_height + 1;
                 let area = match layout {
@@ -80,7 +84,7 @@ impl<C: Msg> Wrapper for Instance<C> {
         } else {
             let area = {
                 let (width, height) = self.content.size();
-                let title_w = self.title.len() as u16;
+                let title_w = UnicodeWidthStr::width(self.title.as_str()) as u16;
                 let w = width.max(title_w).max(20);
                 match layout {
                     PopupLayout::Centered => calc_area_from(w, height, f.area()),
@@ -239,5 +243,40 @@ mod tests {
         assert!(rows[19].chars().all(|ch| ch == 'X'));
         assert!(rows.iter().any(|row| row.contains("Enter a value")));
         assert!(rows.iter().any(|row| row.contains("Find Proxy")));
+    }
+
+    #[test]
+    fn dismiss_any_confirm_closes_on_tab_even_with_prompt() {
+        let builder = Confirm::dismiss_any("Traffic".into()).with_prompt("Line 1\nLine 2".into());
+        let (ui, mut rx) = crate::tui::bus::UiBus::channel();
+        let _recv = builder.send(&ui);
+        let crate::tui::bus::UiMsg::Popup(mut wrapped) = rx.try_recv().unwrap() else {
+            panic!("expected popup message");
+        };
+        assert!(matches!(
+            wrapped.handle_key_event(&KeyCode::Tab.into()),
+            Route::Send
+        ));
+    }
+
+    #[test]
+    fn cjk_prompt_uses_display_width_instead_of_byte_length() {
+        let mut popup = instance(Input::new());
+        popup.title = "标题".into();
+        // 15 CJK chars = 30 display columns (45 bytes).
+        popup.prompt = Some(Prompt::new("中文测试文本提示内容共十五字".into()));
+        let rows = draw(&mut popup, 80, 20);
+        // Box border should be 32 columns wide (30 + 2), not 47 columns.
+        let top_border = rows
+            .iter()
+            .find(|r| r.contains('┌') && r.contains('┐'))
+            .unwrap();
+        let left = top_border.chars().position(|c| c == '┌').unwrap();
+        let right = top_border.chars().position(|c| c == '┐').unwrap();
+        let box_width = right - left + 1;
+        assert!(
+            box_width <= 34,
+            "expected CJK box width <= 34, got {box_width}"
+        );
     }
 }

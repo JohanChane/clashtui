@@ -5,33 +5,30 @@ use crate::tui::theme::Theme;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem};
 
-pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut ListState) {
+pub(super) fn render(
+    content: &Proxies,
+    f: &mut Frame,
+    area: Rect,
+    state: &mut ListState,
+    notice_active: bool,
+) {
     let theme = Theme::get();
     let section = theme.section("proxies");
 
-    // Clamp cursor to valid range
-    if let Some(idx) = state.selected() {
-        let len = content.tree.len();
-        if len == 0 {
-            state.select(None);
-        } else if idx >= len {
-            state.select(Some(len.saturating_sub(1)));
-        }
-    } else if !content.tree.is_empty() {
-        state.select(Some(0));
-    }
-
-    let block = Block::bordered()
+    let base_block = Block::bordered()
         .border_style(section.border)
         .title(Proxies::TITLE);
 
     let spinner_str = content.testing_since.map(|since| {
         let c = spinner_char((since.elapsed().as_millis() / 100) as u8);
         let msg = content.error.as_deref().unwrap_or("Testing...");
-        format!(" {c} {msg}")
+        format!("{c} {msg}")
     });
 
     if content.tree.is_empty() {
+        let block = Footer::new()
+            .filter(&content.filter)
+            .apply(base_block, notice_active);
         let msg = spinner_str
             .as_deref()
             .unwrap_or(content.error.as_deref().unwrap_or(""));
@@ -40,46 +37,20 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
         return;
     }
 
-    // Compute filtered view
     let all_nodes = &content.tree.nodes;
-    let pat_lower = content.filter.as_deref().map(str::to_lowercase);
-    let filtered_indices: Vec<usize> = all_nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| {
-            pat_lower
-                .as_deref()
-                .is_none_or(|pat| node.name.to_lowercase().contains(pat))
-        })
-        .map(|(i, _)| i)
-        .collect();
+    let visible = content.visible_indices();
+    filter::clamp_list_state(state, visible.len());
 
-    let current = state.selected().unwrap_or(0);
-    let filter_cursor = if content.filter.is_some() && !filtered_indices.is_empty() {
-        // Snap cursor to nearest visible match
-        if filtered_indices.contains(&current) {
-            filtered_indices.iter().position(|&i| i == current)
-        } else {
-            // Find nearest match (first index >= current, or last)
-            filtered_indices
-                .iter()
-                .position(|&i| i >= current)
-                .or_else(|| Some(filtered_indices.len().saturating_sub(1)))
-        }
-    } else {
-        if current >= all_nodes.len() {
-            None
-        } else {
-            Some(current)
-        }
-    };
+    let mut footer = Footer::new();
+    if let Some(ref s) = spinner_str {
+        footer = footer.left(s.as_str());
+    } else if let Some(ref error) = content.error {
+        footer = footer.left(error.as_str());
+    }
 
-    // Build footer
-    let mut footer_parts: Vec<String> = Vec::new();
-
-    // Sort indicator
-    if current < all_nodes.len() {
-        let node = &all_nodes[current];
+    if let Some(node_idx) = filter::selected_visible_index(state.selected(), &visible)
+        && let Some(node) = all_nodes.get(node_idx)
+    {
         let group_resolved: Option<&str> = match node.node_type {
             NodeType::Folder => Some(node.name.as_str()),
             NodeType::Link | NodeType::File => node.parent.as_deref(),
@@ -88,32 +59,19 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
             && let Some(idx) = content.tree.find_folder_index(gname)
         {
             match content.tree.nodes[idx].sort_mode {
-                SortMode::ByDelay => footer_parts.push("delay ".to_owned()),
-                SortMode::ByName => footer_parts.push("name ".to_owned()),
+                SortMode::ByDelay => footer = footer.right_text("sort: delay"),
+                SortMode::ByName => footer = footer.right_text("sort: name"),
                 SortMode::None => {}
             }
         }
     }
 
-    // Filter indicator
-    if let Some(ref f) = content.filter {
-        footer_parts.push(format!("/ {f} "));
-    }
-
-    let footer = footer_parts.join("");
-
-    let block = if let Some(ref s) = spinner_str {
-        block.title_bottom(Line::raw(s.as_str()))
-    } else if let Some(ref error) = content.error {
-        block.title_bottom(Line::raw(error.as_str()))
-    } else if !footer.is_empty() {
-        block.title_bottom(Line::raw(footer).right_aligned().reversed())
-    } else {
-        block
-    };
+    let block = footer
+        .filter(&content.filter)
+        .apply(base_block, notice_active);
 
     const INDENT_SPACES: &str = "                    ";
-    let items: Vec<ListItem> = filtered_indices
+    let items: Vec<ListItem> = visible
         .iter()
         .map(|&i| {
             let node = &all_nodes[i];
@@ -126,14 +84,7 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
                         "▶"
                     }
                 }
-                NodeType::Link => {
-                    if node.is_now {
-                        "*"
-                    } else {
-                        " "
-                    }
-                }
-                NodeType::File => {
+                NodeType::Link | NodeType::File => {
                     if node.is_now {
                         "*"
                     } else {
@@ -203,19 +154,6 @@ pub(super) fn render(content: &Proxies, f: &mut Frame, area: Rect, state: &mut L
         })
         .collect();
 
-    // Update state cursor for filtered view
-    if content.filter.is_some() {
-        if let Some(fc) = filter_cursor {
-            if fc < items.len() {
-                state.select(Some(fc));
-            } else {
-                state.select(None);
-            }
-        } else {
-            state.select(None);
-        }
-    }
-
     let list = List::new(items)
         .block(block)
         .highlight_style(section.highlight);
@@ -245,12 +183,20 @@ mod tests {
         };
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
         terminal
-            .draw(|frame| render(&content, frame, frame.area(), &mut ListState::default()))
+            .draw(|frame| {
+                render(
+                    &content,
+                    frame,
+                    frame.area(),
+                    &mut ListState::default(),
+                    false,
+                )
+            })
             .unwrap();
         let screen: String = terminal
             .backend()
             .buffer()
-            .content()
+            .content
             .iter()
             .map(|cell| cell.symbol())
             .collect();

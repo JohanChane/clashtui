@@ -2,9 +2,8 @@ use super::dev::*;
 use crate::config::CONFIG;
 use ratatui::text::Line;
 use ratatui::widgets::{List, ListItem};
-use std::cell::Cell;
-use std::fmt::Write as _;
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 struct LogEntry {
@@ -169,6 +168,7 @@ impl LogBuffer {
         self.len == 0
     }
 
+    #[cfg(test)]
     fn count(&self) -> usize {
         self.len
     }
@@ -186,6 +186,7 @@ impl LogBuffer {
         })
     }
 
+    #[cfg(test)]
     fn iter_formatted(&self) -> impl Iterator<Item = &str> {
         self.iter_entries().map(|b| b.formatted.as_str())
     }
@@ -198,6 +199,8 @@ impl LogBuffer {
 struct LogControl {
     paused: bool,
     ready: bool,
+    visible: bool,
+    shutdown: bool,
     level: String,
 }
 
@@ -206,6 +209,8 @@ impl Default for LogControl {
         Self {
             paused: true,
             ready: false,
+            visible: false,
+            shutdown: false,
             level: "info".to_owned(),
         }
     }
@@ -213,11 +218,11 @@ impl Default for LogControl {
 
 impl LogControl {
     fn can_connect(&self) -> bool {
-        !self.paused && self.ready
+        !self.shutdown && !self.paused && self.ready && self.visible
     }
 
     fn active_for(&self, connected_level: &str) -> bool {
-        !self.paused && self.ready && self.level == connected_level
+        self.can_connect() && self.level == connected_level
     }
 }
 
@@ -225,24 +230,37 @@ impl Default for Logs {
     fn default() -> Self {
         Self {
             buffer: LogBuffer::new(),
-            scroll: Cell::new(0),
-            jump_target: Cell::new(None),
+            jump_target: None,
             error: None,
-            filter: None,
+            filter: Filter::default(),
             control: Arc::new((Mutex::new(LogControl::default()), Condvar::new())),
             ws_pending: None,
+            worker: None,
         }
     }
 }
 
 struct Logs {
     buffer: LogBuffer,
-    scroll: Cell<usize>,
-    jump_target: Cell<Option<u64>>,
+    jump_target: Option<u64>,
     error: Option<String>,
-    filter: Option<String>,
+    filter: Filter,
     control: Arc<(Mutex<LogControl>, Condvar)>,
     ws_pending: Option<Arc<Mutex<Vec<LogEntry>>>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for Logs {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.control;
+            lock.lock().unwrap().shutdown = true;
+            cvar.notify_all();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -258,7 +276,7 @@ fn queue_log_message(
     control: &Mutex<LogControl>,
     ui: &UiTx,
 ) {
-    // Do not retain messages while paused or when the core is not ready.
+    // Do not retain messages while paused, hidden, shutting down, or when the core is not ready.
     if !control.lock().unwrap().can_connect() {
         return;
     }
@@ -293,7 +311,7 @@ fn read_log_messages(
     ui: &UiTx,
 ) {
     loop {
-        // Exit immediately if paused, core became unavailable, or desired level changed.
+        // Exit immediately if paused, hidden, shutting down, core unavailable, or level changed.
         if !control.lock().unwrap().active_for(connected_level) {
             return;
         }
@@ -326,7 +344,7 @@ fn spawn_ws_logs(
     control: Arc<(Mutex<LogControl>, Condvar)>,
     monitor: MonitorView,
     ui: UiTx,
-) {
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let ws_scheme = if controller.starts_with("https") {
             "wss"
@@ -344,14 +362,18 @@ fn spawn_ws_logs(
         loop {
             let current_level = {
                 let guard = lock.lock().unwrap();
-                let guard = cvar.wait_while(guard, |ctrl| !ctrl.can_connect()).unwrap();
+                let guard = cvar
+                    .wait_while(guard, |ctrl| !ctrl.shutdown && !ctrl.can_connect())
+                    .unwrap();
+                if guard.shutdown {
+                    return;
+                }
                 guard.level.clone()
             };
 
             if monitor.status().ready().is_err() {
-                let mut ctrl = lock.lock().unwrap();
-                ctrl.ready = false;
-                ctrl.paused = true;
+                // Reflect core unavailability without mutating the user's `paused` preference.
+                lock.lock().unwrap().ready = false;
                 continue;
             }
 
@@ -363,9 +385,9 @@ fn spawn_ws_logs(
 
             match tungstenite::connect(&url_str) {
                 Ok((mut ws, _)) => {
-                    // Set read timeout on inner TcpStream for responsive pause/level/status checks
+                    // Short read timeout keeps pause/hide/level/shutdown transitions responsive.
                     if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_mut() {
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
                     }
 
                     read_log_messages(|| ws.read(), lock, &current_level, &pending, &ui);
@@ -378,69 +400,84 @@ fn spawn_ws_logs(
                 }
             }
             let guard = lock.lock().unwrap();
+            if guard.shutdown {
+                return;
+            }
             if !guard.active_for(&current_level) {
                 continue;
             }
             let _ = cvar
                 .wait_timeout_while(guard, Duration::from_secs(2), |ctrl| {
-                    ctrl.active_for(&current_level)
+                    !ctrl.shutdown && ctrl.active_for(&current_level)
                 })
                 .unwrap();
         }
-    });
+    })
 }
 
 impl Page for Logs {
     type Action = Action;
-    type State = ();
+    type State = ListState;
     const TITLE: &str = "Logs";
-    const TICK: Option<Duration> = Some(Duration::from_secs(1));
+    const TICK: Option<Duration> = None;
 
-    fn tick_enabled(&self, _monitor: &MonitorView) -> bool {
-        !self.control.0.lock().unwrap().paused
-    }
-
-    fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
+    fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
             Event::Init => self.connect(cx.monitor().clone(), cx.ui().clone()),
-            Event::Tick => self.drain(),
-            Event::Shown | Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
-                if cx.monitor().status().ready().is_ok() {
-                    self.drain();
+            Event::Shown => {
+                {
+                    let (lock, cvar) = &*self.control;
+                    lock.lock().unwrap().visible = true;
+                    cvar.notify_all();
                 }
+                self.check_core(cx.monitor());
+            }
+            Event::Hidden => {
+                let (lock, cvar) = &*self.control;
+                lock.lock().unwrap().visible = false;
+                cvar.notify_all();
+            }
+            Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
                 self.check_core(cx.monitor());
             }
             _ => {}
         }
     }
 
-    fn on_action(&mut self, action: Action, cx: &mut Cx<Self>, _state: &mut Self::State) {
+    fn on_background_event(&mut self, event: &Event, monitor: &MonitorView) {
+        if matches!(event, Event::Core(CoreEvent::StatusChanged(_))) {
+            self.check_core(monitor);
+        }
+    }
+
+    fn on_action(&mut self, action: Action, cx: &mut ActionCx<'_, Self>, state: &mut Self::State) {
+        self.drain(state);
         match action {
             Action::MoveUp => {
-                self.scroll.set(self.scroll.get().saturating_sub(1));
+                let len = self.visible_len();
+                filter::move_list_cursor(state, len, CursorMove::Up);
             }
             Action::MoveDown => {
-                if self.scroll.get() + 1 < self.buffer.count() {
-                    self.scroll.set(self.scroll.get() + 1);
-                }
+                let len = self.visible_len();
+                filter::move_list_cursor(state, len, CursorMove::Down);
             }
             Action::GoTop => {
-                self.scroll.set(0);
+                let len = self.visible_len();
+                filter::move_list_cursor(state, len, CursorMove::First);
             }
             Action::GoBottom => {
-                if !self.buffer.is_empty() {
-                    self.scroll.set(self.buffer.count().saturating_sub(1));
-                }
+                let len = self.visible_len();
+                filter::move_list_cursor(state, len, CursorMove::Last);
             }
             Action::Search => {
                 let ui = cx.ui().clone();
                 async move {
-                    let filter = tri!(
+                    let query = tri!(
                         Input::new().with_title("Filter".to_owned()).send(&ui).await,
                         or_cancel
                     );
                     wrapper(move |content: &mut Logs| {
-                        content.filter = (!filter.is_empty()).then_some(filter);
+                        content.filter.set(query);
                     })
                 }
                 .spawn_at(cx);
@@ -457,11 +494,11 @@ impl Page for Logs {
                     now_paused
                 };
                 if now_paused {
-                    self.drain();
+                    self.drain(state);
                 }
             }
             Action::FzfFind => {
-                let (names, ids) = self.finder_snapshot();
+                let (names, ids) = self.finder_snapshot(state);
                 let ui = cx.ui().clone();
                 async move {
                     let selected = FzfFinder::new(names)
@@ -478,8 +515,7 @@ impl Page for Logs {
             }
             Action::Clear => {
                 self.buffer.clear();
-                self.scroll.set(0);
-                self.filter = None;
+                state.select(None);
             }
             Action::ToggleDebug => self.toggle_log_level("debug"),
             Action::ToggleInfo => self.toggle_log_level("info"),
@@ -489,38 +525,29 @@ impl Page for Logs {
     }
 
     fn render(
-        &self,
+        &mut self,
         f: &mut Frame,
         area: Rect,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         _focused: bool,
-        _monitor: &MonitorView,
+        cx: &RenderCx<'_>,
     ) {
-        // Tick and other callbacks may have changed the buffer after confirmation.
-        if let Some(id) = self.jump_target.take()
-            && let Some(index) = self
-                .buffer
-                .iter_with_ids()
-                .position(|(candidate, _)| candidate == id)
-        {
-            self.scroll.set(index);
-        }
-        let block = Block::bordered()
-            .border_style(Theme::get().section("logs").border)
-            .title(Self::TITLE);
+        self.drain(state);
 
-        let footer = {
+        let (level, paused) = {
             let ctrl = self.control.0.lock().unwrap();
-            let mut s = ctrl.level.clone();
-            if let Some(ref filter) = self.filter {
-                let _ = write!(s, "  / {filter} ");
-            }
-            if ctrl.paused {
-                s.push_str("  [PAUSED]");
-            }
-            s
+            (ctrl.level.clone(), ctrl.paused)
         };
-        let block = block.title_bottom(Line::raw(footer).right_aligned().reversed());
+        let block = Footer::new()
+            .right_text(level)
+            .filter(&self.filter)
+            .paused(paused)
+            .apply(
+                Block::bordered()
+                    .border_style(Theme::get().section("logs").border)
+                    .title(Self::TITLE),
+                cx.notice_active,
+            );
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.buffer.is_empty() {
             let widget =
@@ -529,11 +556,24 @@ impl Page for Logs {
             return;
         }
 
-        let visible_lines: Vec<ListItem> = self
+        let visible: Vec<(u64, &str)> = self
             .buffer
-            .iter_formatted()
-            .filter(|line| self.filter.as_deref().is_none_or(|pat| line.contains(pat)))
-            .map(|line| ListItem::new(Line::raw(line)))
+            .iter_with_ids()
+            .filter(|(_, line)| self.filter.matches(line))
+            .collect();
+
+        // Pending arrivals may have shifted or evicted entries while the finder was open.
+        if let Some(id) = self.jump_target.take()
+            && let Some(index) = visible.iter().position(|(candidate, _)| *candidate == id)
+        {
+            state.select(Some(index));
+        }
+
+        filter::clamp_list_state(state, visible.len());
+
+        let visible_lines: Vec<ListItem> = visible
+            .into_iter()
+            .map(|(_, line)| ListItem::new(Line::raw(line)))
             .collect();
 
         let highlight_style = Theme::get().section("logs").highlight;
@@ -541,16 +581,21 @@ impl Page for Logs {
             .block(block)
             .highlight_style(highlight_style);
 
-        let mut list_state =
-            ratatui::widgets::ListState::default().with_selected(Some(self.scroll.get()));
-        f.render_stateful_widget(list, area, &mut list_state);
+        f.render_stateful_widget(list, area, state);
     }
 }
 
 impl Logs {
-    fn finder_snapshot(&mut self) -> (Vec<String>, Vec<u64>) {
+    fn visible_len(&self) -> usize {
+        self.buffer
+            .iter_with_ids()
+            .filter(|(_, line)| self.filter.matches(line))
+            .count()
+    }
+
+    fn finder_snapshot(&mut self, state: &mut ListState) -> (Vec<String>, Vec<u64>) {
         // Include pending logs without changing the user's capture state.
-        self.drain();
+        self.drain(state);
         self.buffer
             .iter_with_ids()
             .map(|(id, line)| (line.to_owned(), id))
@@ -558,9 +603,9 @@ impl Logs {
     }
 
     fn set_finder_target(&mut self, id: Option<u64>) {
-        self.jump_target.set(id);
+        self.jump_target = id;
         if id.is_some() {
-            self.filter = None;
+            self.filter.clear();
         }
     }
 
@@ -574,11 +619,13 @@ impl Logs {
         let secret = CONFIG.secret_for_core().map(|s| s.to_owned());
         self.control.0.lock().unwrap().ready = monitor.status().ready().is_ok();
         let control = Arc::clone(&self.control);
-        spawn_ws_logs(controller, secret, pending, control, monitor, ui);
+        self.worker = Some(spawn_ws_logs(
+            controller, secret, pending, control, monitor, ui,
+        ));
         self.error = Some("Log capture is paused".to_owned());
     }
 
-    fn drain(&mut self) {
+    fn drain(&mut self, state: &mut ListState) {
         let Some(pending) = &self.ws_pending else {
             return;
         };
@@ -586,25 +633,24 @@ impl Logs {
         if entries.is_empty() {
             return;
         }
+        let prev_visible = self.visible_len();
+        let follow_bottom =
+            prev_visible == 0 || state.selected().is_none_or(|idx| idx + 1 >= prev_visible);
         for entry in entries {
             self.buffer.push(entry);
         }
-        if self.buffer.count() > 0 && self.scroll.get() + 1 >= self.buffer.count().saturating_sub(1)
-        {
-            self.scroll.set(self.buffer.count().saturating_sub(1));
+        if follow_bottom {
+            let new_visible = self.visible_len();
+            state.select(new_visible.checked_sub(1));
         }
     }
 
-    /// Keep the subscription level independent of core availability and configuration.
-    /// When unavailable, clear logs and pause; when ready, clear the error.
+    /// Keep user `paused` and subscription `level` independent of core availability.
+    /// When unavailable, clear logs and set `ready = false`; when ready, wake the worker.
     fn check_core(&mut self, monitor: &MonitorView) {
         let (lock, cvar) = &*self.control;
         if let Err(reason) = monitor.status().ready() {
-            {
-                let mut ctrl = lock.lock().unwrap();
-                ctrl.ready = false;
-                ctrl.paused = true;
-            }
+            lock.lock().unwrap().ready = false;
             cvar.notify_all();
             if let Some(pending) = &self.ws_pending {
                 pending.lock().unwrap().clear();
@@ -649,6 +695,8 @@ mod tests {
         Mutex::new(LogControl {
             paused: false,
             ready: true,
+            visible: true,
+            shutdown: false,
             level: level.to_owned(),
         })
     }
@@ -658,6 +706,7 @@ mod tests {
         let mut ctrl = lock.lock().unwrap();
         ctrl.paused = paused;
         ctrl.ready = ready;
+        ctrl.visible = true;
         drop(ctrl);
         cvar.notify_all();
     }
@@ -683,29 +732,67 @@ mod tests {
         assert!(pending.lock().unwrap().is_empty());
     }
 
+    fn logs_with_pending(pending: &Arc<Mutex<Vec<LogEntry>>>) -> Logs {
+        let mut logs = Logs::default();
+        logs.ws_pending = Some(Arc::clone(pending));
+        logs
+    }
+
     #[test]
-    fn unavailable_core_clears_pending_logs_without_changing_subscription() {
+    fn unavailable_core_clears_pending_logs_without_changing_pause_or_subscription() {
         let monitor = MonitorView::default();
         assert!(monitor.status().ready().is_err());
         let pending = Arc::new(Mutex::new(Vec::new()));
-        let mut logs = Logs {
-            ws_pending: Some(Arc::clone(&pending)),
-            ..Logs::default()
-        };
+        let mut logs = logs_with_pending(&pending);
+        let mut state = ListState::default();
         set_capture(&logs, false, true);
         logs.toggle_log_level("debug");
         queue("buffered", &pending, &logs.control.0);
-        logs.drain();
+        logs.drain(&mut state);
         queue("pending", &pending, &logs.control.0);
 
         logs.check_core(&monitor);
 
         assert!(logs.buffer.is_empty());
         assert!(pending.lock().unwrap().is_empty());
-        assert!(logs.is_paused());
+        // Core unavailability must NOT overwrite the user's `paused` preference.
+        assert!(!logs.is_paused());
         assert!(!logs.control.0.lock().unwrap().ready);
+        assert!(!logs.control.0.lock().unwrap().can_connect());
         assert!(logs.error.is_some());
         assert_eq!(logs.control.0.lock().unwrap().level, "debug");
+    }
+
+    #[tokio::test]
+    async fn hidden_and_background_status_updates_disconnect_without_mutating_pause() {
+        let monitor = MonitorView::default();
+        monitor.set_status(CoreStatus::Ready {
+            version: "1.0".into(),
+        });
+        let mut host = crate::tui::page::Host::<Logs>::default_with(UiTx::noop(), monitor.clone());
+        let (tx, _rx) = crate::tui::bus::UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let mut commands = crate::tui::commands::Commands::new_for_test(
+            Arc::new(Err("no scripts".into())),
+            tx,
+            client,
+        );
+
+        host.deliver(&Event::Shown);
+        host.handle_action(Action::TogglePause, &mut commands);
+        assert!(!host.page().is_paused());
+        assert!(host.page().control.0.lock().unwrap().can_connect());
+
+        // Switching away disables streaming via `visible = false`, preserving user `paused`.
+        host.deliver(&Event::Hidden);
+        assert!(!host.page().is_paused());
+        assert!(!host.page().control.0.lock().unwrap().can_connect());
+
+        // Core going offline while hidden updates `ready = false` via background delivery.
+        monitor.set_status(CoreStatus::Stopped);
+        host.deliver_background(&Event::Core(CoreEvent::StatusChanged(CoreStatus::Stopped)));
+        assert!(!host.page().is_paused());
+        assert!(!host.page().control.0.lock().unwrap().ready);
     }
 
     #[tokio::test]
@@ -733,7 +820,7 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
         terminal
-            .draw(|frame| host.render(frame, frame.area(), true))
+            .draw(|frame| host.render(frame, frame.area(), true, false))
             .unwrap();
         let footer: String = (0..60)
             .map(|x| terminal.backend().buffer()[(x, 9)].symbol())
@@ -801,16 +888,29 @@ mod tests {
             LogControl {
                 paused: false,
                 ready: true,
+                visible: true,
+                shutdown: false,
                 level: "debug".into(),
             },
             LogControl {
                 paused: true,
                 ready: true,
+                visible: true,
+                shutdown: false,
                 level: "info".into(),
             },
             LogControl {
                 paused: false,
                 ready: false,
+                visible: true,
+                shutdown: false,
+                level: "info".into(),
+            },
+            LogControl {
+                paused: false,
+                ready: true,
+                visible: false,
+                shutdown: false,
                 level: "info".into(),
             },
         ] {
@@ -825,14 +925,14 @@ mod tests {
     }
 
     #[test]
-    fn worker_never_dials_while_paused_or_offline() {
+    fn worker_never_dials_while_paused_or_offline_and_exits_cleanly_on_drop() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let control = Arc::new((Mutex::new(LogControl::default()), Condvar::new()));
         let pending = Arc::new(Mutex::new(Vec::new()));
 
-        spawn_ws_logs(
+        let worker = spawn_ws_logs(
             format!("http://{addr}"),
             None,
             Arc::clone(&pending),
@@ -840,18 +940,27 @@ mod tests {
             MonitorView::default(),
             UiTx::noop(),
         );
+        let mut logs = logs_with_pending(&pending);
+        logs.control = Arc::clone(&control);
+        logs.worker = Some(worker);
 
-        // Paused + offline (startup default), and unpaused while still offline: zero connections.
-        std::thread::sleep(Duration::from_millis(60));
+        // Paused + offline (startup default), and unpaused+visible while still offline: zero dials.
+        std::thread::sleep(Duration::from_millis(40));
         assert!(listener.accept().is_err());
 
         {
             let (lock, cvar) = &*control;
-            lock.lock().unwrap().paused = false;
+            let mut ctrl = lock.lock().unwrap();
+            ctrl.paused = false;
+            ctrl.visible = true;
             cvar.notify_all();
         }
-        std::thread::sleep(Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(40));
         assert!(listener.accept().is_err());
+
+        // Dropping `Logs` sets `shutdown = true`, wakes the condvar, and joins the worker thread.
+        drop(logs);
+        assert!(control.0.lock().unwrap().shutdown);
     }
 
     fn queue(payload: &str, pending: &Mutex<Vec<LogEntry>>, control: &Mutex<LogControl>) {
@@ -885,15 +994,13 @@ mod tests {
     }
 
     #[test]
-    fn tick_drain_keeps_entries_queued_before_pause() {
+    fn drain_keeps_entries_queued_before_pause() {
         let pending = Arc::new(Mutex::new(Vec::new()));
-        let mut logs = Logs {
-            ws_pending: Some(Arc::clone(&pending)),
-            ..Logs::default()
-        };
+        let mut logs = logs_with_pending(&pending);
+        let mut state = ListState::default();
         set_capture(&logs, false, true);
         queue("before pause", &pending, &logs.control.0);
-        logs.drain();
+        logs.drain(&mut state);
         set_capture(&logs, true, true);
         queue("during pause", &pending, &logs.control.0);
 
@@ -909,58 +1016,100 @@ mod tests {
     }
 
     #[test]
-    fn empty_tick_preserves_the_finder_selection_while_paused() {
+    fn empty_drain_preserves_the_finder_selection_while_paused() {
         let pending = Arc::new(Mutex::new(Vec::new()));
-        let mut logs = Logs {
-            ws_pending: Some(Arc::clone(&pending)),
-            ..Logs::default()
-        };
+        let mut logs = logs_with_pending(&pending);
+        let mut state = ListState::default();
         set_capture(&logs, false, true);
         queue("first", &pending, &logs.control.0);
         queue("second", &pending, &logs.control.0);
         set_capture(&logs, true, true);
-        logs.finder_snapshot();
-        logs.scroll.set(0);
-        logs.drain();
-        assert_eq!(logs.scroll.get(), 0);
+        logs.finder_snapshot(&mut state);
+        state.select(Some(0));
+        logs.drain(&mut state);
+        assert_eq!(state.selected(), Some(0));
     }
 
-    fn draw(logs: &Logs) {
+    fn draw(logs: &mut Logs, state: &mut ListState) {
         let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
         terminal
-            .draw(|frame| logs.render(frame, frame.area(), &mut (), true, &monitor))
+            .draw(|frame| logs.render(frame, frame.area(), state, true, &cx))
             .unwrap();
+    }
+
+    #[test]
+    fn filtered_navigation_uses_visible_count_and_clear_preserves_filter() {
+        let mut logs = Logs::default();
+        let mut state = ListState::default();
+        for i in 0..100 {
+            let payload = if i == 10 || i == 90 {
+                format!("NEEDLE-{i}")
+            } else {
+                format!("noise-{i}")
+            };
+            logs.buffer.push(LogEntry {
+                type_: "info".into(),
+                payload,
+                time: "00:00:00".into(),
+            });
+        }
+        logs.filter.set("needle");
+        draw(&mut logs, &mut state);
+        assert_eq!(state.selected(), Some(0));
+
+        // Moving down once reaches the second (last) match; moving up returns immediately to 0.
+        let len = logs.visible_len();
+        assert_eq!(len, 2);
+        filter::move_list_cursor(&mut state, len, CursorMove::Last);
+        assert_eq!(state.selected(), Some(1));
+        filter::move_list_cursor(&mut state, len, CursorMove::Up);
+        assert_eq!(state.selected(), Some(0));
+
+        // Clear removes buffered logs without dropping the active filter.
+        let (tx, _rx) = crate::tui::bus::UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let mut commands = crate::tui::commands::Commands::new_for_test(
+            Arc::new(Err("no scripts".into())),
+            tx.clone(),
+            client,
+        );
+        let mut host = crate::tui::page::Host::new(logs, tx, MonitorView::default());
+        host.handle_action(Action::Clear, &mut commands);
+        assert!(host.page().buffer.is_empty());
+        assert_eq!(host.page().filter.raw(), "needle");
     }
 
     #[test]
     fn finder_preserves_capture_state_on_open_confirm_and_cancel() {
         for paused in [false, true] {
             let pending = Arc::new(Mutex::new(Vec::new()));
-            let mut logs = Logs {
-                ws_pending: Some(Arc::clone(&pending)),
-                ..Logs::default()
-            };
+            let mut logs = logs_with_pending(&pending);
+            let mut state = ListState::default();
             set_capture(&logs, false, true);
             queue("before finder", &pending, &logs.control.0);
             set_capture(&logs, paused, true);
-            let (names, ids) = logs.finder_snapshot();
+            let (names, ids) = logs.finder_snapshot(&mut state);
             assert_eq!(names.len(), 1);
             assert!(names[0].ends_with("before finder"));
             assert_eq!(logs.is_paused(), paused);
 
             queue("during finder", &pending, &logs.control.0);
-            logs.drain();
+            logs.drain(&mut state);
             assert_eq!(logs.buffer.count(), if paused { 1 } else { 2 });
             logs.set_finder_target(Some(ids[0]));
-            draw(&logs);
-            assert_eq!(logs.scroll.get(), 0);
+            draw(&mut logs, &mut state);
+            assert_eq!(state.selected(), Some(0));
             assert_eq!(logs.is_paused(), paused);
 
             logs.set_finder_target(None);
-            draw(&logs);
-            assert_eq!(logs.scroll.get(), 0);
+            draw(&mut logs, &mut state);
+            assert_eq!(state.selected(), Some(0));
             assert_eq!(logs.is_paused(), paused);
         }
     }
@@ -968,6 +1117,7 @@ mod tests {
     #[test]
     fn finder_tracks_duplicate_logs_through_overflow_until_render() {
         let mut logs = Logs::default();
+        let mut state = ListState::default();
         for _ in 0..LOG_BUFFER_SIZE {
             logs.buffer.push(LogEntry {
                 type_: "info".into(),
@@ -975,9 +1125,9 @@ mod tests {
                 time: "same time".into(),
             });
         }
-        let (_, ids) = logs.finder_snapshot();
+        let (_, ids) = logs.finder_snapshot(&mut state);
         logs.set_finder_target(Some(ids[20]));
-        // Simulate a Tick after the finder callback, before the next render.
+        // Simulate new logs arriving after the finder callback, before the next render.
         for _ in 0..10 {
             logs.buffer.push(LogEntry {
                 type_: "info".into(),
@@ -985,35 +1135,33 @@ mod tests {
                 time: "same time".into(),
             });
         }
-        draw(&logs);
-        assert_eq!(logs.scroll.get(), 10);
+        draw(&mut logs, &mut state);
+        assert_eq!(state.selected(), Some(10));
         assert_eq!(logs.buffer.iter_with_ids().nth(10).unwrap().0, ids[20]);
 
         // An evicted target must not redirect the cursor to a replacement row.
         logs.set_finder_target(Some(ids[0]));
-        draw(&logs);
-        assert_eq!(logs.scroll.get(), 10);
+        draw(&mut logs, &mut state);
+        assert_eq!(state.selected(), Some(10));
     }
 
     #[test]
     fn finder_target_does_not_survive_clear_and_refill() {
         let pending = Arc::new(Mutex::new(Vec::new()));
-        let mut logs = Logs {
-            ws_pending: Some(Arc::clone(&pending)),
-            ..Logs::default()
-        };
+        let mut logs = logs_with_pending(&pending);
+        let mut state = ListState::default();
         set_capture(&logs, false, true);
         queue("old first", &pending, &logs.control.0);
         queue("old second", &pending, &logs.control.0);
-        let (_, ids) = logs.finder_snapshot();
+        let (_, ids) = logs.finder_snapshot(&mut state);
         logs.set_finder_target(Some(ids[1]));
         logs.buffer.clear();
         queue("new first", &pending, &logs.control.0);
         queue("new second", &pending, &logs.control.0);
-        logs.drain();
-        logs.scroll.set(0);
-        draw(&logs);
-        assert_eq!(logs.scroll.get(), 0);
+        logs.drain(&mut state);
+        state.select(Some(0));
+        draw(&mut logs, &mut state);
+        assert_eq!(state.selected(), Some(0));
         assert!(
             logs.buffer
                 .iter_with_ids()

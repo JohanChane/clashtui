@@ -87,14 +87,16 @@ impl HelpPanel {
         self.scroll = self.scroll.min(self.max_scroll);
         let footer = if self.max_scroll > 0 {
             format!(
-                " ↑↓/PgUp/PgDn scroll | Esc close | {}/{} ",
+                "↑↓/PgUp/PgDn scroll | Esc close | {}/{}",
                 self.scroll + 1,
                 self.max_scroll + 1
             )
         } else {
-            " Esc close ".to_owned()
+            "Esc close".to_owned()
         };
-        block = block.title_bottom(Line::raw(footer));
+        block = super::footer::Footer::new()
+            .right_text(footer)
+            .apply(block, false);
         f.render_widget(Clear, popup_area);
         f.render_widget(block, popup_area);
 

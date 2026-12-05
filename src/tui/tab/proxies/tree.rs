@@ -35,7 +35,6 @@ pub struct NodeItem {
 #[derive(Default)]
 pub struct ProxyTree {
     pub nodes: Vec<NodeItem>,
-    pub name_index: HashMap<String, usize>,
 }
 
 impl ProxyTree {
@@ -105,7 +104,6 @@ impl ProxyTree {
         }
 
         self.nodes = nodes;
-        self.rebuild_index();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -239,23 +237,12 @@ impl ProxyTree {
             .position(|n| n.node_type == NodeType::Folder && n.name == name)
     }
 
-    pub fn rebuild_index(&mut self) {
-        self.name_index.clear();
-        for (i, node) in self.nodes.iter().enumerate() {
-            self.name_index.insert(node.name.clone(), i);
-        }
-    }
-
     pub fn node_at(&self, idx: usize) -> Option<&NodeItem> {
         self.nodes.get(idx)
     }
 
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.nodes.len()
     }
 }
 

@@ -4,7 +4,7 @@ use std::time::Instant;
 use crate::config::CoreType;
 use crate::scripts::ScriptConfig;
 use crate::tui::bus::UiTx;
-use crate::tui::event::Event;
+use crate::tui::event::{CoreEvent, Event};
 use crate::tui::monitor::MonitorView;
 use crate::tui::tab::TuiTab;
 use crate::tui::tab::prelude::*;
@@ -54,10 +54,18 @@ impl Hub {
         self.tabs[self.shown].deliver(&Event::Shown);
     }
 
-    /// Deliver a broadcast to the visible tab. Hidden tabs reload on Shown.
+    /// Deliver a broadcast to the visible tab and core status updates to hidden tabs so background
+    /// streams (such as Logs) can disconnect immediately when the core goes offline.
     pub fn dispatch(&mut self, event: &Event) {
         debug_assert!(matches!(event, Event::Core(_) | Event::File(_)));
         self.tabs[self.shown].deliver(event);
+        if matches!(event, Event::Core(CoreEvent::StatusChanged(_))) {
+            for (idx, tab) in self.tabs.iter_mut().enumerate() {
+                if idx != self.shown {
+                    tab.deliver_background(event);
+                }
+            }
+        }
     }
 
     /// Each frame, all tabs apply callbacks and visible pages check Tick.
@@ -87,6 +95,10 @@ impl Hub {
 
     pub fn shown(&mut self) -> &mut Tab {
         &mut self.tabs[self.shown]
+    }
+
+    pub fn shown_ref(&self) -> &Tab {
+        &self.tabs[self.shown]
     }
 
     pub fn shown_index(&self) -> usize {

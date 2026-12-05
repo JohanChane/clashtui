@@ -296,20 +296,18 @@ impl App {
         let shown = self.hub.shown_index() as u8;
         render_tabbar(tab_titles(self.hub.titles()), shown, f, chunks[0]);
 
-        self.hub.shown().render(f, chunks[1]);
+        let active_notice = self
+            .notice
+            .as_ref()
+            .filter(|(_, until)| *until > std::time::Instant::now())
+            .map(|(message, _)| message.as_str());
 
-        if let Some((message, until)) = &self.notice
-            && *until > std::time::Instant::now()
-        {
-            let area = f.area();
-            let notice =
-                ratatui::layout::Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
-            f.render_widget(ratatui::widgets::Clear, notice);
-            f.render_widget(
-                ratatui::widgets::Paragraph::new(message.as_str())
-                    .style(theme::Theme::get().popup.text),
-                notice,
-            );
+        self.hub
+            .shown()
+            .render(f, chunks[1], active_notice.is_some());
+
+        if let Some(message) = active_notice {
+            widget::footer::render_notice(f, chunks[1], message);
         }
 
         if let Some(hints) = hints {
@@ -374,11 +372,7 @@ impl App {
     }
 
     fn poll_scope(&self) -> monitor::PollScope {
-        match self.hub.shown_index() {
-            index if index == actions::TabTarget::File as usize => monitor::PollScope::None,
-            index if index == actions::TabTarget::CoreSrvCtl as usize => monitor::PollScope::Both,
-            _ => monitor::PollScope::CurrentOnFailure,
-        }
+        self.hub.shown_ref().poll_scope()
     }
 
     fn show_notice(&mut self, message: impl Into<String>) {

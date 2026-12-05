@@ -1,7 +1,6 @@
 use super::*;
 use crate::functions::file::template::*;
 use ratatui::style::Style;
-use std::cell::Cell;
 
 key_map!(
     Template,
@@ -45,6 +44,7 @@ pub(in crate::tui) enum Action {
     #[serde(untagged)]
     Operation(Operation),
 }
+
 impl Document for Action {
     fn get_doc(&self) -> &'static str {
         use crate::tui::key::consts::*;
@@ -80,8 +80,21 @@ pub(in crate::tui) enum Operation {
 #[derive(Default)]
 pub(super) struct Template {
     items: Vec<String>,
-    filter: Option<String>,
-    jump_target: Cell<Option<String>>,
+    filter: Filter,
+    jump_target: Option<String>,
+}
+
+impl Template {
+    fn visible_indices(&self) -> Vec<usize> {
+        filter::visible_indices(&self.items, |name| self.filter.matches(name))
+    }
+
+    fn selected_name(&self, state: &ListState) -> Option<&str> {
+        let visible = self.visible_indices();
+        filter::selected_visible_index(state.selected(), &visible)
+            .and_then(|idx| self.items.get(idx))
+            .map(String::as_str)
+    }
 }
 
 impl Page for Template {
@@ -89,31 +102,35 @@ impl Page for Template {
     type State = ListState;
     const TITLE: &str = "Template";
 
-    fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
+    fn poll_scope(&self) -> PollScope {
+        PollScope::None
+    }
+
+    fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
             Event::Init | Event::Shown => self.reload(cx),
             _ => {}
         }
     }
 
-    fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State) {
+    fn on_action(
+        &mut self,
+        action: Self::Action,
+        cx: &mut ActionCx<'_, Self>,
+        state: &mut Self::State,
+    ) {
         let ui = cx.ui().clone();
-        let commands = cx.commands();
         match action {
             Action::CopyPath | Action::Operation(Operation::Edit | Operation::EditProviders) => {
                 use crate::scripts::ActionRequest;
+                let selected = self.selected_name(state).map(str::to_owned);
+                let commands = cx.commands();
                 let result = (|| -> anyhow::Result<()> {
                     let core = crate::config::CONFIG.current_core();
                     let path = if matches!(action, Action::Operation(Operation::EditProviders)) {
                         crate::config::core_data_dir(core).join("template_proxy_providers.yaml")
                     } else {
-                        let name = super::selected(
-                            self.items.iter().filter(|name| {
-                                self.filter.as_deref().is_none_or(|pat| name.contains(pat))
-                            }),
-                            state.selected(),
-                        )
-                        .ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
+                        let name = selected.ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
                         crate::config::templates_dir(core).join(name)
                     };
                     commands.submit(
@@ -130,22 +147,47 @@ impl Page for Template {
                 }
             }
             Action::Switch => {}
-            Action::MoveDown => state.select_next(),
-            Action::MoveUp => state.select_previous(),
-            Action::GoTop => state.select_first(),
-            Action::GoBottom => state.select_last(),
-
-            Action::Operation(action) => {
-                log::debug!("Template::Operation: {action:?}");
-                match action {
-                    Operation::FzfFind => {
-                        let items = self.items.clone();
-                        actions::fzf_find(items, ui).spawn_at(cx);
+            Action::MoveDown => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Down);
+            }
+            Action::MoveUp => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Up);
+            }
+            Action::GoTop => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::First);
+            }
+            Action::GoBottom => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Last);
+            }
+            Action::Operation(op) => {
+                log::debug!("Template::Operation: {op:?}");
+                match op {
+                    Operation::Search => actions::search(ui).spawn_at(cx),
+                    Operation::FzfFind => actions::fzf_find(self.items.clone(), ui).spawn_at(cx),
+                    Operation::Generate => {
+                        let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                            return;
+                        };
+                        actions::generate(name, ui).spawn_at(cx);
                     }
-                    _ => {
-                        let name = get_name!(self, state);
-                        log::debug!("Template::Operation name={name}");
-                        action.act(name, ui).spawn_at(cx);
+                    Operation::Delete => {
+                        let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                            return;
+                        };
+                        actions::delete(name, ui).spawn_at(cx);
+                    }
+                    Operation::Preview => {
+                        let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                            return;
+                        };
+                        actions::preview(name, ui).spawn_at(cx);
+                    }
+                    Operation::Edit | Operation::EditProviders => {
+                        unreachable!("handled in command branch above")
                     }
                 }
             }
@@ -153,59 +195,41 @@ impl Page for Template {
     }
 
     fn render(
-        &self,
+        &mut self,
         f: &mut Frame,
         area: Rect,
         state: &mut Self::State,
         is_focused: bool,
-        _monitor: &MonitorView,
+        cx: &RenderCx<'_>,
     ) {
+        let visible = self.visible_indices();
+
         if let Some(name) = self.jump_target.take()
-            && let Some(index) = self.items.iter().position(|item| item == &name)
+            && let Some(src_index) = self.items.iter().position(|item| item == &name)
+            && let Some(vis_index) = filter::visible_position(&visible, src_index)
         {
-            state.select(Some(index));
+            state.select(Some(vis_index));
         }
 
-        // Clamp cursor to valid range
-        if let Some(idx) = state.selected() {
-            if self.items.is_empty() {
-                state.select(None);
-            } else if idx >= self.items.len() {
-                state.select(Some(self.items.len().saturating_sub(1)));
-            }
-        } else if !self.items.is_empty() {
-            state.select(Some(0));
-        }
+        filter::clamp_list_state(state, visible.len());
 
         let theme = Theme::get();
         let section = theme.section("file");
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 
-        let block = Block::bordered()
-            .border_style(if is_focused {
-                section.border
-            } else {
-                unfocused_border
-            })
-            .title(Self::TITLE);
+        let block = Footer::new().filter(&self.filter).apply(
+            Block::bordered()
+                .border_style(if is_focused {
+                    section.border
+                } else {
+                    unfocused_border
+                })
+                .title(Self::TITLE),
+            cx.notice_active,
+        );
 
-        let block = if let Some(filter) = self.filter.as_ref() {
-            block.title_bottom(Line::raw(format!(" {filter} ")).right_aligned().reversed())
-        } else {
-            block
-        };
-
-        let iter = self
-            .items
-            .iter()
-            // filter content now
-            .filter_map(|value| {
-                self.filter
-                    .as_deref()
-                    .is_none_or(|pat| value.contains(pat))
-                    .then_some(value.as_str())
-            });
+        let iter = visible.iter().map(|&idx| self.items[idx].as_str());
         let widget = List::from_iter(iter)
             .block(block)
             .highlight_style(if is_focused {
@@ -218,7 +242,7 @@ impl Page for Template {
 }
 
 impl Template {
-    fn reload(&mut self, cx: &mut Cx<Self>) {
+    fn reload(&mut self, cx: &mut EventCx<'_, Self>) {
         let ui = cx.ui().clone();
         async move {
             let templates = tri!(&ui, get_all_templates());
@@ -231,24 +255,10 @@ impl Template {
 mod actions {
     use super::*;
 
-    impl Operation {
-        pub(super) async fn act(self, name: String, ui: UiTx) -> CB {
-            match self {
-                Self::Generate => generate(name, ui).await,
-                Self::Delete => delete(name, ui).await,
-                Self::Edit => unreachable!("Edit is submitted through Commands"),
-                Self::EditProviders => unreachable!("Edit is submitted through Commands"),
-                Self::Preview => preview(name, ui).await,
-                Self::Search => search(ui).await,
-                Self::FzfFind => unreachable!("FzfFind handled directly"),
-            }
-        }
-    }
-
     type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
     type C = Template;
 
-    async fn generate(name: String, ui: UiTx) -> CB {
+    pub(super) async fn generate(name: String, ui: UiTx) -> CB {
         let profile_name = format!("{name}.tpl");
         let core = crate::config::CONFIG.current_core();
         match tokio::task::spawn_blocking(move || apply_template(core, &name, &profile_name, false))
@@ -268,7 +278,7 @@ mod actions {
         do_nothing()
     }
 
-    async fn delete(name: String, ui: UiTx) -> CB {
+    pub(super) async fn delete(name: String, ui: UiTx) -> CB {
         let rx = Confirm::title("Delete template?".to_string())
             .with_prompt(format!("Delete {name}?\nEnter to confirm, Esc to cancel"))
             .send(&ui);
@@ -292,7 +302,7 @@ mod actions {
         })
     }
 
-    async fn preview(name: String, ui: UiTx) -> CB {
+    pub(super) async fn preview(name: String, ui: UiTx) -> CB {
         let path = crate::config::templates_dir(crate::config::CONFIG.current_core()).join(&name);
         let content = tri!(&ui, std::fs::read_to_string(&path));
         let prompt = if content.is_empty() {
@@ -306,14 +316,14 @@ mod actions {
         do_nothing()
     }
 
-    async fn search(ui: UiTx) -> CB {
-        let filter = tri!(
+    pub(super) async fn search(ui: UiTx) -> CB {
+        let query = tri!(
             Input::new().with_title("Filter".to_owned()).send(&ui).await,
             or_cancel
         );
 
-        wrapper(|content: &mut C| {
-            content.filter = (!filter.is_empty()).then_some(filter);
+        wrapper(move |content: &mut C| {
+            content.filter.set(query);
         })
     }
 
@@ -327,9 +337,9 @@ mod actions {
         wrapper(move |content: &mut C| {
             let target = selected.and_then(|pos| items.get(pos).cloned());
             if target.is_some() {
-                content.filter = None;
+                content.filter.clear();
             }
-            content.jump_target.set(target);
+            content.jump_target = target;
         })
     }
 }
@@ -341,23 +351,46 @@ mod tests {
 
     #[test]
     fn finder_target_is_resolved_at_render_and_a_removed_target_does_not_jump() {
-        let content = Template {
+        let mut content = Template {
             items: vec!["first".into(), "second".into()],
             ..Template::default()
         };
         let mut state = ListState::default().with_selected(Some(0));
         let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
-        content.jump_target.set(Some("second".into()));
+        content.jump_target = Some("second".into());
         terminal
-            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &monitor))
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
         assert_eq!(state.selected(), Some(1));
 
-        content.jump_target.set(Some("removed".into()));
+        content.jump_target = Some("removed".into());
         terminal
-            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &monitor))
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
         assert_eq!(state.selected(), Some(1));
+    }
+
+    #[test]
+    fn filtered_selection_targets_visible_template_name() {
+        let mut content = Template {
+            items: vec![
+                "alpha.yaml".into(),
+                "Beta.yaml".into(),
+                "beta-2.yaml".into(),
+            ],
+            ..Template::default()
+        };
+        content.filter.set("BETA");
+        let mut state = ListState::default().with_selected(Some(0));
+        assert_eq!(content.selected_name(&state), Some("Beta.yaml"));
+
+        let len = content.visible_indices().len();
+        filter::move_list_cursor(&mut state, len, CursorMove::Down);
+        assert_eq!(content.selected_name(&state), Some("beta-2.yaml"));
     }
 }

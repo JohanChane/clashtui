@@ -37,28 +37,6 @@ pub struct ClashConfig {
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, strum::VariantArray)]
 #[serde(rename_all = "lowercase")]
-pub enum Mode {
-    #[serde(alias = "Rule")]
-    Rule,
-    #[serde(alias = "Global")]
-    Global,
-    #[serde(alias = "Direct")]
-    Direct,
-}
-
-impl std::fmt::Display for Mode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let x = match self {
-            Mode::Rule => "Rule",
-            Mode::Global => "Global",
-            Mode::Direct => "Direct",
-        };
-        write!(f, "{}", x)
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, strum::VariantArray)]
-#[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Silent,
     Error,

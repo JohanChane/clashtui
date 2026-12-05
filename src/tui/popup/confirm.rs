@@ -64,4 +64,8 @@ impl Msg for Confirm {
     fn size(&self) -> (u16, u16) {
         (20, 1)
     }
+
+    fn dismiss_on_any_key(&self) -> bool {
+        self.dismiss_on_any_key
+    }
 }

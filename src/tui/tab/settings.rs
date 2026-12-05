@@ -1,9 +1,9 @@
 use super::dev::*;
-use crate::config::CONFIG;
+use crate::config::{CONFIG, CoreType};
+use crate::functions::restful::types::TunStack;
 use ratatui::{
-    layout::{Constraint, Layout},
     text::{Line, Span},
-    widgets::{Clear, ListItem, Paragraph},
+    widgets::{ListItem, Paragraph},
 };
 use strum::VariantArray;
 
@@ -14,7 +14,6 @@ key_map!(
     Action,
     DefaultBindings::new().with_keys([
         (KeyCode::Enter, Action::Execute),
-        (KeyCode::Esc, Action::Esc),
         (KeyCode::Up, Action::MoveUp),
         (KeyCode::Down, Action::MoveDown),
         (KeyCode::Char('k'), Action::MoveUp),
@@ -27,8 +26,8 @@ pub(in crate::tui) enum Action {
     Execute,
     MoveUp,
     MoveDown,
-    Esc,
 }
+
 impl Document for Action {
     fn get_doc(&self) -> &'static str {
         use crate::tui::key::consts::*;
@@ -36,13 +35,9 @@ impl Document for Action {
             Self::Execute => "Execute",
             Self::MoveUp => MOVE_UP,
             Self::MoveDown => MOVE_DOWN,
-            Self::Esc => "Back",
         }
     }
 }
-
-use crate::config::CoreType;
-use crate::functions::restful::types::{Mode, TunStack};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsOp {
@@ -69,19 +64,28 @@ impl SettingsOp {
     }
 }
 
+fn default_modes() -> Vec<String> {
+    vec!["Rule".into(), "Global".into(), "Direct".into()]
+}
+
 #[derive(Default)]
 struct SettingsContent {
     ops: Vec<SettingsOp>,
     current_mode: String,
+    mode_list: Vec<String>,
     allow_lan: bool,
     tun_enable: bool,
     tun_stack: String,
-    mode_selector_state: ListState,
-    mode_selector_visible: bool,
-    tun_selector_state: ListState,
-    tun_selector_visible: bool,
-    modes: Vec<Mode>,
-    tun_stacks: Vec<TunStack>,
+}
+
+impl SettingsContent {
+    fn available_modes(&self) -> Vec<String> {
+        if self.mode_list.is_empty() {
+            default_modes()
+        } else {
+            self.mode_list.clone()
+        }
+    }
 }
 
 impl Page for SettingsContent {
@@ -89,14 +93,10 @@ impl Page for SettingsContent {
     type State = ListState;
     const TITLE: &str = "Settings";
 
-    fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
+    fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
             Event::Init => {
                 self.ops = SettingsOp::all();
-                self.modes = Mode::VARIANTS.to_vec();
-                self.tun_stacks = TunStack::VARIANTS.to_vec();
-                self.mode_selector_state.select(Some(0));
-                self.tun_selector_state.select(Some(0));
             }
             Event::Shown | Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
                 self.load(cx)
@@ -105,137 +105,59 @@ impl Page for SettingsContent {
         }
     }
 
-    fn on_action(&mut self, action: Action, cx: &mut Cx<Self>, state: &mut Self::State) {
-        if self.mode_selector_visible {
-            match action {
-                Action::MoveUp => {
-                    let i = self.mode_selector_state.selected().unwrap_or(0);
-                    self.mode_selector_state.select(Some(i.saturating_sub(1)));
-                }
-                Action::MoveDown => {
-                    let i = self.mode_selector_state.selected().unwrap_or(0);
-                    if i + 1 < self.modes.len() {
-                        self.mode_selector_state.select(Some(i + 1));
-                    }
-                }
-                Action::Esc => {
-                    self.mode_selector_visible = false;
-                }
-                Action::Execute => {
-                    let idx = self.mode_selector_state.selected().unwrap_or(0);
-                    if let Some(mode) = self.modes.get(idx) {
-                        let mode = *mode;
-                        self.mode_selector_visible = false;
-                        let ui = cx.ui().clone();
-                        let monitor = cx.monitor().clone();
-                        async move {
-                            if monitor.status().ready().is_err() {
-                                return do_nothing();
-                            }
-                            let payload = serde_json::json!({"mode": mode.to_string()}).to_string();
-                            let ui_bg = ui.clone();
-                            let result = tokio::task::spawn_blocking(move || {
-                                ops::config::patch(payload, &ui_bg)
-                            })
-                            .await
-                            .unwrap();
-                            match result {
-                                Ok(_) => {
-                                    let new_val = mode.to_string();
-                                    wrapper(move |c: &mut SettingsContent| {
-                                        c.current_mode = new_val;
-                                    })
-                                }
-                                Err(e) => {
-                                    Confirm::err(&ui, e);
-                                    do_nothing()
-                                }
-                            }
-                        }
-                        .spawn_at(cx);
-                    }
-                }
-            }
-            return;
-        }
-
-        if self.tun_selector_visible {
-            match action {
-                Action::MoveUp => {
-                    let i = self.tun_selector_state.selected().unwrap_or(0);
-                    self.tun_selector_state.select(Some(i.saturating_sub(1)));
-                }
-                Action::MoveDown => {
-                    let i = self.tun_selector_state.selected().unwrap_or(0);
-                    if i + 1 < self.tun_stacks.len() {
-                        self.tun_selector_state.select(Some(i + 1));
-                    }
-                }
-                Action::Esc => {
-                    self.tun_selector_visible = false;
-                }
-                Action::Execute => {
-                    let idx = self.tun_selector_state.selected().unwrap_or(0);
-                    if let Some(stack) = self.tun_stacks.get(idx) {
-                        let stack = *stack;
-                        self.tun_selector_visible = false;
-                        let ui = cx.ui().clone();
-                        let monitor = cx.monitor().clone();
-                        async move {
-                            if monitor.status().ready().is_err() {
-                                return do_nothing();
-                            }
-                            let payload = serde_json::json!({"tun": {"stack": stack.to_string()}})
-                                .to_string();
-                            let ui_bg = ui.clone();
-                            let result = tokio::task::spawn_blocking(move || {
-                                ops::config::patch(payload, &ui_bg)
-                            })
-                            .await
-                            .unwrap();
-                            match result {
-                                Ok(_) => {
-                                    let new_val = stack.to_string();
-                                    wrapper(move |c: &mut SettingsContent| {
-                                        c.tun_stack = new_val;
-                                    })
-                                }
-                                Err(e) => {
-                                    Confirm::err(&ui, e);
-                                    do_nothing()
-                                }
-                            }
-                        }
-                        .spawn_at(cx);
-                    }
-                }
-            }
-            return;
-        }
-
+    fn on_action(&mut self, action: Action, cx: &mut ActionCx<'_, Self>, state: &mut Self::State) {
         match action {
-            Action::MoveUp => {
-                let i = state.selected().unwrap_or(0);
-                state.select(Some(i.saturating_sub(1)));
-            }
-            Action::MoveDown => {
-                let i = state.selected().unwrap_or(0);
-                if i + 1 < self.ops.len() {
-                    state.select(Some(i + 1));
-                }
-            }
+            Action::MoveUp => filter::move_list_cursor(state, self.ops.len(), CursorMove::Up),
+            Action::MoveDown => filter::move_list_cursor(state, self.ops.len(), CursorMove::Down),
             Action::Execute => {
                 let Some(idx) = state.selected() else { return };
-                let Some(op) = self.ops.get(idx) else { return };
+                let Some(op) = self.ops.get(idx).copied() else {
+                    return;
+                };
+                let ui = cx.ui().clone();
+                let monitor = cx.monitor().clone();
                 match op {
                     SettingsOp::SwitchMode => {
-                        self.mode_selector_visible = true;
+                        let modes = self.available_modes();
+                        let initial = modes
+                            .iter()
+                            .position(|m| m.eq_ignore_ascii_case(&self.current_mode));
+                        async move {
+                            let idx = tri!(
+                                SelectPopup::new(modes.clone(), initial)
+                                    .with_title("Mode")
+                                    .send(&ui)
+                                    .await,
+                                or_cancel
+                            );
+                            let Some(mode) = modes.get(idx).cloned() else {
+                                return do_nothing();
+                            };
+                            if monitor.status().ready().is_err() {
+                                return do_nothing();
+                            }
+                            let payload = serde_json::json!({"mode": mode}).to_string();
+                            let ui_bg = ui.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                ops::config::patch(payload, &ui_bg)
+                            })
+                            .await
+                            .unwrap();
+                            match result {
+                                Ok(_) => wrapper(move |c: &mut SettingsContent| {
+                                    c.current_mode = mode;
+                                }),
+                                Err(e) => {
+                                    Confirm::err(&ui, e);
+                                    do_nothing()
+                                }
+                            }
+                        }
+                        .spawn_at(cx);
                     }
                     SettingsOp::AllowLan => {
                         let new_val = !self.allow_lan;
                         self.allow_lan = new_val;
-                        let ui = cx.ui().clone();
-                        let monitor = cx.monitor().clone();
                         async move {
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
@@ -264,8 +186,6 @@ impl Page for SettingsContent {
                     SettingsOp::TunEnable => {
                         let new_val = !self.tun_enable;
                         self.tun_enable = new_val;
-                        let ui = cx.ui().clone();
-                        let monitor = cx.monitor().clone();
                         async move {
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
@@ -293,11 +213,45 @@ impl Page for SettingsContent {
                         .spawn_at(cx);
                     }
                     SettingsOp::TunStackOp => {
-                        self.tun_selector_visible = true;
+                        let stacks: Vec<String> =
+                            TunStack::VARIANTS.iter().map(ToString::to_string).collect();
+                        let initial = stacks
+                            .iter()
+                            .position(|s| s.eq_ignore_ascii_case(&self.tun_stack));
+                        async move {
+                            let idx = tri!(
+                                SelectPopup::new(stacks.clone(), initial)
+                                    .with_title("TUN Stack")
+                                    .send(&ui)
+                                    .await,
+                                or_cancel
+                            );
+                            let Some(stack) = stacks.get(idx).cloned() else {
+                                return do_nothing();
+                            };
+                            if monitor.status().ready().is_err() {
+                                return do_nothing();
+                            }
+                            let payload = serde_json::json!({"tun": {"stack": stack}}).to_string();
+                            let ui_bg = ui.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                ops::config::patch(payload, &ui_bg)
+                            })
+                            .await
+                            .unwrap();
+                            match result {
+                                Ok(_) => wrapper(move |c: &mut SettingsContent| {
+                                    c.tun_stack = stack;
+                                }),
+                                Err(e) => {
+                                    Confirm::err(&ui, e);
+                                    do_nothing()
+                                }
+                            }
+                        }
+                        .spawn_at(cx);
                     }
                     SettingsOp::FlushFakeIP => {
-                        let ui = cx.ui().clone();
-                        let monitor = cx.monitor().clone();
                         async move {
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
@@ -308,7 +262,10 @@ impl Page for SettingsContent {
                             .await
                             .unwrap();
                             match result {
-                                Ok(_) => do_nothing(),
+                                Ok(_) => {
+                                    ui.notice("Fake-IP cache flushed");
+                                    do_nothing()
+                                }
                                 Err(e) => {
                                     Confirm::err(&ui, e);
                                     do_nothing()
@@ -318,8 +275,6 @@ impl Page for SettingsContent {
                         .spawn_at(cx);
                     }
                     SettingsOp::FlushDNSCache => {
-                        let ui = cx.ui().clone();
-                        let monitor = cx.monitor().clone();
                         async move {
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
@@ -330,7 +285,10 @@ impl Page for SettingsContent {
                             .await
                             .unwrap();
                             match result {
-                                Ok(_) => do_nothing(),
+                                Ok(_) => {
+                                    ui.notice("DNS cache flushed");
+                                    do_nothing()
+                                }
                                 Err(e) => {
                                     Confirm::err(&ui, e);
                                     do_nothing()
@@ -340,8 +298,6 @@ impl Page for SettingsContent {
                         .spawn_at(cx);
                     }
                     SettingsOp::UpdateGeo => {
-                        let ui = cx.ui().clone();
-                        let monitor = cx.monitor().clone();
                         async move {
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
@@ -352,7 +308,10 @@ impl Page for SettingsContent {
                             .await
                             .unwrap();
                             match result {
-                                Ok(_) => do_nothing(),
+                                Ok(_) => {
+                                    ui.notice("GEO database updated");
+                                    do_nothing()
+                                }
                                 Err(e) => {
                                     Confirm::err(&ui, e);
                                     do_nothing()
@@ -363,26 +322,23 @@ impl Page for SettingsContent {
                     }
                 }
             }
-            _ => {}
         }
     }
 
     fn render(
-        &self,
+        &mut self,
         f: &mut Frame,
         area: Rect,
         state: &mut Self::State,
         _focused: bool,
-        monitor: &MonitorView,
+        cx: &RenderCx<'_>,
     ) {
-        if state.selected().is_none() && !self.ops.is_empty() {
-            state.select(Some(0));
-        }
+        filter::clamp_list_state(state, self.ops.len());
         let block = Block::bordered()
             .border_style(Theme::get().section("settings").border)
             .title(Self::TITLE);
 
-        if let Err(reason) = monitor.status().ready() {
+        if let Err(reason) = cx.monitor.status().ready() {
             let widget = Paragraph::new(reason).block(block);
             f.render_widget(widget, area);
             return;
@@ -422,53 +378,14 @@ impl Page for SettingsContent {
             .highlight_style(highlight_style);
 
         f.render_stateful_widget(list, area, state);
-
-        if self.mode_selector_visible {
-            let select_area = centered_rect(60, 30, area);
-            let mode_items: Vec<ListItem> = self
-                .modes
-                .iter()
-                .map(|m| ListItem::new(format!("  {}", m)))
-                .collect();
-            let mode_list = List::new(mode_items)
-                .block(
-                    Block::bordered()
-                        .border_style(Theme::get().section("settings").border)
-                        .title("Mode"),
-                )
-                .highlight_style(highlight_style);
-            f.render_widget(Clear, select_area);
-            f.render_stateful_widget(
-                mode_list,
-                select_area,
-                &mut self.mode_selector_state.clone(),
-            );
-        }
-
-        if self.tun_selector_visible {
-            let select_area = centered_rect(60, 30, area);
-            let tun_items: Vec<ListItem> = self
-                .tun_stacks
-                .iter()
-                .map(|s| ListItem::new(format!("  {}", s)))
-                .collect();
-            let tun_list = List::new(tun_items)
-                .block(
-                    Block::bordered()
-                        .border_style(Theme::get().section("settings").border)
-                        .title("TUN Stack"),
-                )
-                .highlight_style(highlight_style);
-            f.render_widget(Clear, select_area);
-            f.render_stateful_widget(tun_list, select_area, &mut self.tun_selector_state.clone());
-        }
     }
 }
 
 impl SettingsContent {
-    fn load(&mut self, cx: &mut Cx<Self>) {
+    fn load(&mut self, cx: &mut EventCx<'_, Self>) {
         if cx.monitor().status().ready().is_err() {
             self.current_mode.clear();
+            self.mode_list.clear();
             self.allow_lan = false;
             self.tun_enable = false;
             self.tun_stack.clear();
@@ -481,7 +398,8 @@ impl SettingsContent {
                 .unwrap();
             match result {
                 Ok(config) => {
-                    let mode = config.mode.to_string();
+                    let mode = config.mode;
+                    let mode_list = config.mode_list.unwrap_or_default();
                     let allow_lan = config.allow_lan.unwrap_or(false);
                     let tun_enable = config.tun.as_ref().map(|t| t.enable).unwrap_or(false);
                     let tun_stack = config
@@ -491,6 +409,7 @@ impl SettingsContent {
                         .unwrap_or_else(|| "Mixed".to_owned());
                     wrapper(move |c: &mut SettingsContent| {
                         c.current_mode = mode;
+                        c.mode_list = mode_list;
                         c.allow_lan = allow_lan;
                         c.tun_enable = tun_enable;
                         c.tun_stack = tun_stack;
@@ -506,18 +425,47 @@ impl SettingsContent {
     }
 }
 
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let popup_layout = Layout::vertical([
-        Constraint::Percentage((100 - percent_y) / 2),
-        Constraint::Percentage(percent_y),
-        Constraint::Percentage((100 - percent_y) / 2),
-    ])
-    .split(area);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::bus::{UiBus, UiMsg};
+    use std::sync::Arc;
 
-    Layout::horizontal([
-        Constraint::Percentage((100 - percent_x) / 2),
-        Constraint::Percentage(percent_x),
-        Constraint::Percentage((100 - percent_x) / 2),
-    ])
-    .split(popup_layout[1])[1]
+    #[test]
+    fn available_modes_prefers_core_mode_list_and_falls_back_to_defaults() {
+        let mut settings = SettingsContent::default();
+        assert_eq!(settings.available_modes(), vec!["Rule", "Global", "Direct"]);
+
+        settings.mode_list = vec!["Rule".into(), "Proxy".into(), "Direct".into()];
+        assert_eq!(settings.available_modes(), vec!["Rule", "Proxy", "Direct"]);
+    }
+
+    #[tokio::test]
+    async fn switch_mode_opens_modal_select_popup_instead_of_inline_selector() {
+        let (tx, mut rx) = UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let mut commands = crate::tui::commands::Commands::new_for_test(
+            Arc::new(Err("no scripts".into())),
+            tx.clone(),
+            client,
+        );
+        let content = SettingsContent {
+            ops: vec![SettingsOp::SwitchMode],
+            current_mode: "Proxy".into(),
+            mode_list: vec!["Rule".into(), "Proxy".into(), "Direct".into()],
+            ..Default::default()
+        };
+        let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        terminal
+            .draw(|f| host.render(f, f.area(), true, false))
+            .unwrap();
+        host.handle_action(Action::Execute, &mut commands);
+        tokio::task::yield_now().await;
+        let msg = rx
+            .try_recv()
+            .expect("SelectPopup should be pushed to UiBus");
+        assert!(matches!(msg, UiMsg::Popup(_)));
+    }
 }

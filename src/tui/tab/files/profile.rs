@@ -1,8 +1,6 @@
 use crate::functions::file::profile::db;
 use crate::functions::http;
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 
 use ratatui::style::Style;
 
@@ -16,9 +14,6 @@ pub struct TrafficInfo {
     pub total: u64,
     pub expire: u64,
 }
-
-static TRAFFIC_CACHE: std::sync::LazyLock<Mutex<HashMap<String, TrafficInfo>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Parse subscription-userinfo header value into TrafficInfo.
 /// Format: "upload=123; download=456; total=789; expire=1234567890"
@@ -38,16 +33,6 @@ fn parse_traffic_info(header_value: &str) -> TrafficInfo {
         }
     }
     info
-}
-
-pub fn fetch_traffic_for_url(url: &str, with_proxy: bool) {
-    let url = url.to_owned();
-    std::thread::spawn(move || {
-        if let Ok(Some(userinfo)) = http::fetch_subscription_userinfo(&url, with_proxy) {
-            let info = parse_traffic_info(&userinfo);
-            TRAFFIC_CACHE.lock().unwrap().insert(url, info);
-        }
-    });
 }
 
 fn traffic_percentage(used: u64, total: u64) -> f64 {
@@ -180,22 +165,23 @@ pub(in crate::tui) enum Operation {
 pub(super) struct Profile {
     items: Vec<String>,
     atime: Vec<String>,
-    filter: Option<String>,
+    filter: Filter,
     updating: HashSet<String>,
     updating_since: Option<std::time::Instant>,
-    jump_target: Cell<Option<String>>,
+    jump_target: Option<String>,
+    traffic_cache: HashMap<String, TrafficInfo>,
 }
 
 impl Profile {
-    fn selected_name(&self, state: &ListState) -> Option<&String> {
-        super::selected(
-            self.items
-                .iter()
-                .zip(&self.atime)
-                .filter(|(name, _)| self.filter.as_deref().is_none_or(|pat| name.contains(pat))),
-            state.selected(),
-        )
-        .map(|(name, _)| name)
+    fn visible_indices(&self) -> Vec<usize> {
+        filter::visible_indices(&self.items, |name| self.filter.matches(name))
+    }
+
+    fn selected_name(&self, state: &ListState) -> Option<&str> {
+        let visible = self.visible_indices();
+        filter::selected_visible_index(state.selected(), &visible)
+            .and_then(|idx| self.items.get(idx))
+            .map(String::as_str)
     }
 }
 
@@ -211,11 +197,15 @@ impl Page for Profile {
     type State = ListState;
     const TITLE: &str = "Profile";
 
+    fn poll_scope(&self) -> PollScope {
+        PollScope::None
+    }
+
     fn is_animating(&self) -> bool {
         !self.updating.is_empty()
     }
 
-    fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
+    fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
             Event::Init | Event::Shown | Event::File(FileEvent::ProfilesChanged) => {
                 self.reload_list(cx)
@@ -224,20 +214,23 @@ impl Page for Profile {
         }
     }
 
-    fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State) {
+    fn on_action(
+        &mut self,
+        action: Self::Action,
+        cx: &mut ActionCx<'_, Self>,
+        state: &mut Self::State,
+    ) {
         let ui = cx.ui().clone();
-        let commands = cx.commands();
         match action {
             Action::CopySubscription
             | Action::CopyPath
             | Action::Select
             | Action::Operation(Operation::Edit | Operation::Check) => {
                 use crate::scripts::ActionRequest;
+                let selected = self.selected_name(state).map(str::to_owned);
+                let commands = cx.commands();
                 let result = (|| -> anyhow::Result<()> {
-                    let name = self
-                        .selected_name(state)
-                        .ok_or_else(|| anyhow::anyhow!("Nothing selected"))?
-                        .clone();
+                    let name = selected.ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
                     let profile = db::get(&name)
                         .ok_or_else(|| anyhow::anyhow!("Profile no longer exists"))?;
                     let core = profile.core;
@@ -263,21 +256,26 @@ impl Page for Profile {
                 }
             }
             Action::Switch => {}
-            Action::MoveUp => state.select_previous(),
-            Action::MoveDown => state.select_next(),
-
-            Action::GoTop => state.select_first(),
-            Action::GoBottom => state.select_last(),
-            Action::Operation(action) => match action {
-                Operation::Traffic => {
-                    let name = get_name!(self, state);
-                    actions::show_traffic(name, ui).spawn_at(cx);
-                }
-                Operation::FzfFind => {
-                    let items = self.items.clone();
-                    actions::fzf_find(items, ui).spawn_at(cx)
-                }
-                Operation::Import => action.act(String::new(), ui).spawn_at(cx),
+            Action::MoveUp => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Up);
+            }
+            Action::MoveDown => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Down);
+            }
+            Action::GoTop => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::First);
+            }
+            Action::GoBottom => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Last);
+            }
+            Action::Operation(op) => match op {
+                Operation::Search => actions::search(ui).spawn_at(cx),
+                Operation::Import => actions::import(ui).spawn_at(cx),
+                Operation::FzfFind => actions::fzf_find(self.items.clone(), ui).spawn_at(cx),
                 Operation::UpdateAll => {
                     if !self.items.is_empty() {
                         self.updating_since
@@ -286,64 +284,94 @@ impl Page for Profile {
                     for name in &self.items {
                         self.updating.insert(name.clone());
                     }
-                    actions::update_all(self.items.clone(), ui).spawn_at(cx)
+                    actions::update_all(self.items.clone(), ui).spawn_at(cx);
                 }
-                _ => {
-                    let name = get_name!(self, state);
-                    if matches!(action, Operation::Update) {
-                        self.updating_since
-                            .get_or_insert_with(std::time::Instant::now);
-                        self.updating.insert(name.clone());
+                Operation::Traffic => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    let cached = self.traffic_cache.clone();
+                    actions::show_traffic(name, cached, ui).spawn_at(cx);
+                }
+                Operation::Delete => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    actions::delete(name, ui).spawn_at(cx);
+                }
+                Operation::Preview => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    actions::preview(name, ui).spawn_at(cx);
+                }
+                Operation::Update => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    self.updating_since
+                        .get_or_insert_with(std::time::Instant::now);
+                    self.updating.insert(name.clone());
+                    if let Some(pf) = db::get(&name)
+                        && let crate::config::database::ProfileType::Url(url) = pf.dtype
+                    {
+                        actions::prefetch_traffic(url, pf.update_with_proxy).spawn_at(cx);
                     }
-                    action.act(name, ui).spawn_at(cx)
+                    actions::update(name, ui).spawn_at(cx);
+                }
+                Operation::ToggleNoPp => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    actions::toggle_no_pp(name, ui).spawn_at(cx);
+                }
+                Operation::ToggleUpdateWithProxy => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    actions::toggle_update_with_proxy(name, ui).spawn_at(cx);
+                }
+                Operation::Edit | Operation::Check => {
+                    unreachable!("handled in command branch above")
                 }
             },
         }
     }
 
     fn render(
-        &self,
+        &mut self,
         f: &mut Frame,
         area: Rect,
         state: &mut Self::State,
         is_focused: bool,
-        _monitor: &MonitorView,
+        cx: &RenderCx<'_>,
     ) {
+        let visible = self.visible_indices();
+
         if let Some(name) = self.jump_target.take()
-            && let Some(index) = self.items.iter().position(|item| item == &name)
+            && let Some(src_index) = self.items.iter().position(|item| item == &name)
+            && let Some(vis_index) = filter::visible_position(&visible, src_index)
         {
-            state.select(Some(index));
+            state.select(Some(vis_index));
         }
 
-        // Clamp cursor to valid range
-        if let Some(idx) = state.selected() {
-            if self.items.is_empty() {
-                state.select(None);
-            } else if idx >= self.items.len() {
-                state.select(Some(self.items.len().saturating_sub(1)));
-            }
-        } else if !self.items.is_empty() {
-            state.select(Some(0));
-        }
+        filter::clamp_list_state(state, visible.len());
 
         let theme = Theme::get();
         let section = theme.section("file");
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 
-        let block = Block::bordered()
-            .border_style(if is_focused {
-                section.border
-            } else {
-                unfocused_border
-            })
-            .title(Self::TITLE);
-
-        let block = if let Some(filter) = self.filter.as_ref() {
-            block.title_bottom(Line::raw(format!(" {filter} ")).right_aligned().reversed())
-        } else {
-            block
-        };
+        let block = Footer::new().filter(&self.filter).apply(
+            Block::bordered()
+                .border_style(if is_focused {
+                    section.border
+                } else {
+                    unfocused_border
+                })
+                .title(Self::TITLE),
+            cx.notice_active,
+        );
 
         let current =
             crate::config::CONFIG.current_profile_name(crate::config::CONFIG.current_core());
@@ -352,28 +380,25 @@ impl Page for Profile {
                 .map_or(0, |since| (since.elapsed().as_millis() / 100) as u8),
         );
 
-        let iter = self
-            .items
-            .iter()
-            .zip(self.atime.iter())
-            .filter(|(value, _)| self.filter.as_deref().is_none_or(|pat| value.contains(pat)))
-            .map(|(value, extra)| {
-                let mut spans = Vec::with_capacity(5);
+        let iter = visible.iter().map(|&idx| {
+            let value = &self.items[idx];
+            let extra = &self.atime[idx];
+            let mut spans = Vec::with_capacity(5);
 
-                if self.updating.contains(value.as_str()) {
-                    spans.push(Span::raw(format!("{spin} ")));
-                } else if current.as_deref() == Some(value.as_str()) {
-                    spans.push(Span::raw("* ").style(section.border));
-                } else {
-                    spans.push(Span::raw("  "));
-                }
+            if self.updating.contains(value.as_str()) {
+                spans.push(Span::raw(format!("{spin} ")));
+            } else if current.as_deref() == Some(value.as_str()) {
+                spans.push(Span::raw("* ").style(section.border));
+            } else {
+                spans.push(Span::raw("  "));
+            }
 
-                spans.push(Span::raw(value.as_str()));
-                spans.push(Span::raw(" "));
-                spans.push(Span::raw(extra.as_str()).style(section.muted));
+            spans.push(Span::raw(value.as_str()));
+            spans.push(Span::raw(" "));
+            spans.push(Span::raw(extra.as_str()).style(section.muted));
 
-                ListItem::new(Line::from(spans))
-            });
+            ListItem::new(Line::from(spans))
+        });
         let widget = List::from_iter(iter)
             .block(block)
             .highlight_style(if is_focused {
@@ -388,38 +413,17 @@ impl Page for Profile {
 mod actions {
     use super::*;
 
-    impl Operation {
-        pub(super) async fn act(self, name: String, ui: UiTx) -> CB {
-            match self {
-                Self::Search => search(ui).await,
-                Self::Import => import(ui).await,
-                Self::Edit => unreachable!("Edit is submitted through Commands"),
-                Self::Delete => delete(name, ui).await,
-                Self::Preview => preview(name, ui).await,
-                Self::Update => update(name, ui).await,
-                Self::Check => unreachable!("Check is submitted through Commands"),
-                Self::ToggleNoPp => toggle_no_pp(name, ui).await,
-                Self::ToggleUpdateWithProxy => toggle_update_with_proxy(name, ui).await,
-                Self::Traffic => {
-                    unreachable!("traffic handled in handle_action directly")
-                }
-                Self::FzfFind => unreachable!("FzfFind handled directly"),
-                Self::UpdateAll => unreachable!("UpdateAll handled directly in handle_action"),
-            }
-        }
-    }
-
     type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
     type C = Profile;
 
-    async fn search(ui: UiTx) -> CB {
-        let filter = tri!(
+    pub(super) async fn search(ui: UiTx) -> CB {
+        let query = tri!(
             Input::new().with_title("Filter".to_owned()).send(&ui).await,
             or_cancel
         );
 
-        wrapper(|content: &mut C| {
-            content.filter = (!filter.is_empty()).then_some(filter);
+        wrapper(move |content: &mut C| {
+            content.filter.set(query);
         })
     }
 
@@ -433,13 +437,13 @@ mod actions {
         wrapper(move |content: &mut C| {
             let target = selected.and_then(|pos| items.get(pos).cloned());
             if target.is_some() {
-                content.filter = None;
+                content.filter.clear();
             }
-            content.jump_target.set(target);
+            content.jump_target = target;
         })
     }
 
-    async fn import(ui: UiTx) -> CB {
+    pub(super) async fn import(ui: UiTx) -> CB {
         let name = tri!(
             Input::new().with_title("Name".to_owned()).send(&ui).await,
             or_cancel
@@ -473,7 +477,7 @@ mod actions {
         do_nothing()
     }
 
-    async fn toggle_no_pp(name: String, ui: UiTx) -> CB {
+    pub(super) async fn toggle_no_pp(name: String, ui: UiTx) -> CB {
         {
             let pf = tri!(
                 &ui,
@@ -494,13 +498,13 @@ mod actions {
         do_nothing()
     }
 
-    async fn toggle_update_with_proxy(name: String, ui: UiTx) -> CB {
+    pub(super) async fn toggle_update_with_proxy(name: String, ui: UiTx) -> CB {
         tri!(&ui, db::toggle_update_with_proxy(&name));
         ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn delete(name: String, ui: UiTx) -> CB {
+    pub(super) async fn delete(name: String, ui: UiTx) -> CB {
         let rx = Confirm::title("Delete profile?".to_string())
             .with_prompt(format!("Delete {name}?\nEnter to confirm, Esc to cancel"))
             .send(&ui);
@@ -508,14 +512,16 @@ mod actions {
             return do_nothing();
         }
 
-        let pf = db::get(name).unwrap();
+        let Some(pf) = db::get(&name) else {
+            return do_nothing();
+        };
         tri!(&ui, db::remove(pf));
 
         ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn preview(name: String, ui: UiTx) -> CB {
+    pub(super) async fn preview(name: String, ui: UiTx) -> CB {
         let mut lines = Vec::with_capacity(512);
         let pf = tri!(
             &ui,
@@ -542,17 +548,32 @@ mod actions {
         do_nothing()
     }
 
-    async fn update(name: String, ui: UiTx) -> CB {
-        let with_proxy = db::get(&name)
-            .map(|pf| pf.update_with_proxy)
-            .unwrap_or(false);
-        // Fetch traffic info before updating
-        if let Some(pf) = db::get(&name)
-            && let crate::config::database::ProfileType::Url(ref url) = pf.dtype
-        {
-            fetch_traffic_for_url(url, with_proxy);
-        }
-        let result = ops::profile::update(db::get(&name).unwrap(), with_proxy, ui.clone()).await;
+    pub(super) async fn prefetch_traffic(url: String, with_proxy: bool) -> CB {
+        let fetch_url = url.clone();
+        let fetched = tokio::task::spawn_blocking(move || {
+            http::fetch_subscription_userinfo(&fetch_url, with_proxy)
+                .ok()
+                .flatten()
+                .map(|header| parse_traffic_info(&header))
+        })
+        .await
+        .ok()
+        .flatten();
+        wrapper(move |content: &mut C| {
+            if let Some(info) = fetched {
+                content.traffic_cache.insert(url, info);
+            }
+        })
+    }
+
+    pub(super) async fn update(name: String, ui: UiTx) -> CB {
+        let result = match db::get(&name) {
+            Some(pf) => {
+                let with_proxy = pf.update_with_proxy;
+                ops::profile::update(pf, with_proxy, ui.clone()).await
+            }
+            None => Err(anyhow::anyhow!("Profile no longer exists: {name}")),
+        };
 
         wrapper(move |content: &mut C| {
             content.updating.remove(&name);
@@ -580,10 +601,13 @@ mod actions {
     pub(super) async fn update_all(names: Vec<String>, ui: UiTx) -> CB {
         let mut results = Vec::with_capacity(names.len());
         for name in &names {
-            let with_proxy = db::get(name)
-                .map(|pf| pf.update_with_proxy)
-                .unwrap_or(false);
-            let result = ops::profile::update(db::get(name).unwrap(), with_proxy, ui.clone()).await;
+            let result = match db::get(name) {
+                Some(pf) => {
+                    let with_proxy = pf.update_with_proxy;
+                    ops::profile::update(pf, with_proxy, ui.clone()).await
+                }
+                None => Err(anyhow::anyhow!("Profile no longer exists: {name}")),
+            };
             results.push((name.clone(), result));
         }
 
@@ -625,7 +649,11 @@ mod actions {
         })
     }
 
-    pub(super) async fn show_traffic(name: String, ui: UiTx) -> CB {
+    pub(super) async fn show_traffic(
+        name: String,
+        cached_map: HashMap<String, TrafficInfo>,
+        ui: UiTx,
+    ) -> CB {
         use crate::config::database::ProfileType;
         use crate::functions::file::net_resource::{ExtractNetResources, ResourceSection};
 
@@ -638,12 +666,8 @@ mod actions {
         if let Some(ref p) = pf
             && let ProfileType::Url(ref url) = p.dtype
         {
-            let cached = {
-                let cache = TRAFFIC_CACHE.lock().unwrap();
-                cache.get(url).cloned()
-            };
-            if let Some(info) = cached {
-                lines.extend(format_traffic_entry(&name, url, &info));
+            if let Some(info) = cached_map.get(url) {
+                lines.extend(format_traffic_entry(&name, url, info));
             } else {
                 urls_to_fetch.push((name.clone(), url.clone()));
             }
@@ -710,13 +734,11 @@ mod actions {
         .await
         .unwrap_or_default();
 
+        let mut new_entries = Vec::new();
         for item in fetched.into_iter().flatten() {
             let (entry_name, entry_url, userinfo) = item;
             let info = parse_traffic_info(&userinfo);
-            {
-                let mut cache = TRAFFIC_CACHE.lock().unwrap();
-                cache.insert(entry_url.clone(), info.clone());
-            }
+            new_entries.push((entry_url.clone(), info.clone()));
             if !lines.is_empty() {
                 lines.push(String::new());
             }
@@ -731,7 +753,9 @@ mod actions {
             .with_prompt(lines.join("\n"))
             .send(&ui);
 
-        do_nothing()
+        wrapper(move |content: &mut C| {
+            content.traffic_cache.extend(new_entries);
+        })
     }
 }
 
@@ -777,7 +801,7 @@ pub(super) fn sync_helper(content: &mut Profile, name: Vec<String>, atime: Vec<S
 }
 
 impl Profile {
-    fn reload_list(&mut self, cx: &mut Cx<Self>) {
+    fn reload_list(&mut self, cx: &mut EventCx<'_, Self>) {
         async {
             let (name, atime) = get_profiles_with_readable_atime();
             wrapper(move |content: &mut Self| sync_helper(content, name, atime))
@@ -804,28 +828,46 @@ fn display_duration(t: std::time::Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn copy_selection_matches_filtered_display_and_clamps_cursor() {
         let mut profile = Profile {
-            items: ["first", "selected", "last"].map(String::from).to_vec(),
+            items: ["first", "Selected", "last"].map(String::from).to_vec(),
             atime: vec![String::new(); 3],
-            filter: Some("selected".into()),
             ..Default::default()
         };
+        profile.filter.set("selected");
         let state = ListState::default().with_selected(Some(99));
-        assert_eq!(
-            profile.selected_name(&state).map(String::as_str),
-            Some("selected")
-        );
-        profile.filter = Some("no matches".into());
+        assert_eq!(profile.selected_name(&state), Some("Selected"));
+        profile.filter.set("no matches");
         assert!(profile.selected_name(&state).is_none());
-        profile.filter = None;
+        profile.filter.clear();
         assert!(profile.selected_name(&ListState::default()).is_none());
-        assert_eq!(
-            profile.selected_name(&state).map(String::as_str),
-            Some("last")
-        );
+        assert_eq!(profile.selected_name(&state), Some("last"));
     }
+
+    #[test]
+    fn filtered_navigation_stays_within_visible_profiles() {
+        let mut profile = Profile {
+            items: ["alpha", "beta-1", "gamma", "BETA-2"]
+                .map(String::from)
+                .to_vec(),
+            atime: vec![String::new(); 4],
+            ..Default::default()
+        };
+        profile.filter.set("beta");
+        let mut state = ListState::default().with_selected(Some(0));
+        assert_eq!(profile.selected_name(&state), Some("beta-1"));
+
+        let len = profile.visible_indices().len();
+        filter::move_list_cursor(&mut state, len, CursorMove::Down);
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(profile.selected_name(&state), Some("BETA-2"));
+        filter::move_list_cursor(&mut state, len, CursorMove::Down);
+        assert_eq!(state.selected(), Some(1));
+    }
+
     #[test]
     fn subscription_copy_preserves_url_and_rejects_profiles_without_one() {
         use crate::config::database::ProfileType;
@@ -849,7 +891,6 @@ mod tests {
             );
         }
     }
-    use super::*;
 
     #[test]
     fn parse_traffic_info_handles_valid_partial_and_malformed_headers() {

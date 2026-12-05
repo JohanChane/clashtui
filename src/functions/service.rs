@@ -226,6 +226,28 @@ pub fn switch_core(
     persist().context("Failed to save destination core")
 }
 
+/// Switch cores when `scripts.json` is unavailable: only succeeds when the source core API is not
+/// running, so users can still switch away from a broken scripts configuration.
+pub fn switch_core_without_scripts(
+    src: CoreType,
+    script_error: &str,
+    cancel: &AtomicBool,
+    api_running: impl FnOnce(CoreType) -> bool,
+    persist: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(CommandError::cancelled().into());
+    }
+    ensure!(
+        !api_running(src),
+        "Cannot stop running {src} service because scripts.json failed to load: {script_error}"
+    );
+    if cancel.load(Ordering::Acquire) {
+        return Err(CommandError::cancelled().into());
+    }
+    persist().context("Failed to save destination core")
+}
+
 fn query_service_state(
     core: CoreType,
     config: &ScriptConfig,
@@ -683,6 +705,34 @@ mod tests {
             format!("{error:#}"),
             "Failed to save destination core: disk full"
         );
+    }
+
+    #[test]
+    fn switch_core_without_scripts_persists_only_when_source_api_is_offline() {
+        let cancel = AtomicBool::new(false);
+        let err = switch_core_without_scripts(
+            CoreType::Mihomo,
+            "invalid json",
+            &cancel,
+            |_| true,
+            || panic!("must not persist while source API is running"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("invalid json"));
+
+        let mut persisted = false;
+        switch_core_without_scripts(
+            CoreType::Mihomo,
+            "invalid json",
+            &cancel,
+            |_| false,
+            || {
+                persisted = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(persisted);
     }
 
     #[test]

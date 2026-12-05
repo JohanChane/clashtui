@@ -6,7 +6,7 @@ use super::content::Proxies;
 use super::tree::{NodeType, ProxyTree};
 
 impl Proxies {
-    pub fn fzf_find(&mut self, items: Vec<(String, usize)>, cx: &mut Cx<Self>) {
+    pub fn fzf_find(&mut self, items: Vec<(String, usize)>, cx: &mut ActionCx<'_, Self>) {
         self.fzf_find_with_prompt(items, "Find Proxy", cx);
     }
 
@@ -14,12 +14,12 @@ impl Proxies {
         &mut self,
         items: Vec<(String, usize)>,
         prompt: impl Into<String> + Send + 'static,
-        cx: &mut Cx<Self>,
+        cx: &mut ActionCx<'_, Self>,
     ) {
         let names: Vec<String> = items.iter().map(|(name, _)| name.clone()).collect();
         let targets: Vec<_> = items
             .iter()
-            .map(|(_, index)| self.selection_key(&ListState::default().with_selected(Some(*index))))
+            .map(|(_, index)| self.selection_key_at(*index))
             .collect();
         let ui = cx.ui().clone();
         async move {
@@ -33,9 +33,9 @@ impl Proxies {
             let target = selected.and_then(|pos| targets.get(pos).cloned().flatten());
             wrapper(move |content: &mut Self| {
                 if target.is_some() {
-                    content.filter = None;
+                    content.filter.clear();
                 }
-                content.jump_target.set(target);
+                content.jump_target = target;
             })
         }
         .spawn_at(cx);
@@ -43,7 +43,7 @@ impl Proxies {
 }
 
 impl Proxies {
-    pub fn select_inline(&mut self, group: String, node: String, cx: &mut Cx<Self>) {
+    pub fn select_inline(&mut self, group: String, node: String, cx: &mut ActionCx<'_, Self>) {
         if self.unavailable(cx.monitor()) {
             return;
         }
@@ -81,7 +81,7 @@ impl Proxies {
         .spawn_at(cx);
     }
 
-    pub fn test_delay(&mut self, name: String, ntype: NodeType, cx: &mut Cx<Self>) {
+    pub fn test_delay(&mut self, name: String, ntype: NodeType, cx: &mut ActionCx<'_, Self>) {
         if self.unavailable(cx.monitor()) {
             return;
         }
@@ -195,7 +195,7 @@ impl Proxies {
         }
     }
 
-    pub fn test_all_delay(&mut self, cx: &mut Cx<Self>) {
+    pub fn test_all_delay(&mut self, cx: &mut ActionCx<'_, Self>) {
         if self.unavailable(cx.monitor()) {
             return;
         }
@@ -302,7 +302,7 @@ impl Proxies {
         }
     }
 
-    pub fn reload(&mut self, cx: &mut Cx<Self>) {
+    pub fn reload(&mut self, cx: &mut EventCx<'_, Self>) {
         if self.unavailable(cx.monitor()) {
             return;
         }

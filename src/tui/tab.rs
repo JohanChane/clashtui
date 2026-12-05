@@ -11,10 +11,14 @@ mod dev {
 
     pub(in crate::tui) use crate::tui::bus::UiTx;
     pub(in crate::tui) use crate::tui::event::{CoreEvent, CoreStatus, Event, FileEvent};
-    pub(in crate::tui) use crate::tui::monitor::MonitorView;
+    pub(in crate::tui) use crate::tui::monitor::{MonitorView, PollScope};
     pub(in crate::tui) use crate::tui::ops;
-    pub(in crate::tui) use crate::tui::page::{Cx, FutureSetExt, Page, do_nothing, wrapper};
+    pub(in crate::tui) use crate::tui::page::{
+        ActionCx, EventCx, FutureSetExt, Page, RenderCx, do_nothing, wrapper,
+    };
     pub(in crate::tui) use crate::tui::utils::{human_bytes, spinner_char};
+    pub(in crate::tui) use crate::tui::widget::filter::{self, CursorMove, Filter};
+    pub(in crate::tui) use crate::tui::widget::footer::Footer;
 }
 
 macro_rules! tri {
@@ -67,17 +71,23 @@ macro_rules! newtype_tab {
             fn input_scope(&self) -> crate::tui::key::Scope {
                 crate::tui::key::Scope::$scope
             }
+            fn poll_scope(&self) -> crate::tui::monitor::PollScope {
+                self.0.poll_scope()
+            }
             fn handle_action(&mut self, action: crate::tui::key::Action, commands: &mut crate::tui::commands::Commands) {
                 let crate::tui::key::Action::$scope(action) = action else {
                     unreachable!("action routed to the wrong page");
                 };
                 self.0.handle_action(action, commands);
             }
-            fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect) {
-                self.0.render(f, area, true);
+            fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect, notice_active: bool) {
+                self.0.render(f, area, true, notice_active);
             }
             fn deliver(&mut self, event: &crate::tui::event::Event) {
                 self.0.deliver(event);
+            }
+            fn deliver_background(&mut self, event: &crate::tui::event::Event) {
+                self.0.deliver_background(event);
             }
             fn sync(&mut self, now: std::time::Instant) {
                 self.0.sync(now);
@@ -107,14 +117,20 @@ macro_rules! newtype_tab {
         impl crate::tui::tab::TuiTab for $tab {
             fn title(&self) -> &'static str { $inner::TITLE }
             fn input_scope(&self) -> crate::tui::key::Scope { crate::tui::key::Scope::App }
+            fn poll_scope(&self) -> crate::tui::monitor::PollScope {
+                self.0.poll_scope()
+            }
             fn handle_action(&mut self, _: crate::tui::key::Action, _: &mut crate::tui::commands::Commands) {
                 unreachable!("this page has no local actions");
             }
-            fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect) {
-                self.0.render(f, area, true);
+            fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect, notice_active: bool) {
+                self.0.render(f, area, true, notice_active);
             }
             fn deliver(&mut self, event: &crate::tui::event::Event) {
                 self.0.deliver(event);
+            }
+            fn deliver_background(&mut self, event: &crate::tui::event::Event) {
+                self.0.deliver_background(event);
             }
             fn sync(&mut self, now: std::time::Instant) {
                 self.0.sync(now);
@@ -135,13 +151,15 @@ macro_rules! newtype_tab {
 pub(in crate::tui) trait TuiTab {
     fn title(&self) -> &'static str;
     fn input_scope(&self) -> crate::tui::key::Scope;
+    fn poll_scope(&self) -> crate::tui::monitor::PollScope;
     fn handle_action(
         &mut self,
         action: crate::tui::key::Action,
         commands: &mut crate::tui::commands::Commands,
     );
-    fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect);
+    fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect, notice_active: bool);
     fn deliver(&mut self, event: &crate::tui::event::Event);
+    fn deliver_background(&mut self, event: &crate::tui::event::Event);
     fn sync(&mut self, now: std::time::Instant);
     fn next_tick(&self) -> Option<std::time::Instant>;
     fn is_animating(&self) -> bool;
@@ -183,19 +201,29 @@ macro_rules! enum_dispatch {
                 $(Self::$item(inner) => inner.input_scope(),)+
             }
         }
+        fn poll_scope(&self) -> crate::tui::monitor::PollScope {
+            match self {
+                $(Self::$item(inner) => inner.poll_scope(),)+
+            }
+        }
         fn handle_action(&mut self, action: crate::tui::key::Action, commands: &mut crate::tui::commands::Commands) {
             match self {
                 $(Self::$item(inner) => inner.handle_action(action, commands),)+
             }
         }
-        fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect) {
+        fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect, notice_active: bool) {
             match self {
-                $(Self::$item(inner) => inner.render(f, area),)+
+                $(Self::$item(inner) => inner.render(f, area, notice_active),)+
             }
         }
         fn deliver(&mut self, event: &crate::tui::event::Event) {
             match self {
                 $(Self::$item(inner) => inner.deliver(event),)+
+            }
+        }
+        fn deliver_background(&mut self, event: &crate::tui::event::Event) {
+            match self {
+                $(Self::$item(inner) => inner.deliver_background(event),)+
             }
         }
         fn sync(&mut self, now: std::time::Instant) {

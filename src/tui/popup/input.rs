@@ -16,6 +16,13 @@ impl Msg for Input {
     type Result = String;
 
     fn match_key_event(&mut self, kv: &Key) -> Route {
+        use crossterm::event::KeyModifiers;
+        if kv
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return Route::Keep;
+        }
         match kv.code {
             KeyCode::Enter => return Route::Send,
             KeyCode::Esc => return Route::Drop,
@@ -99,7 +106,6 @@ impl Input {
             .enumerate()
             .filter_map(|(pos, (_, ch))| (pos != self.cursor).then_some(ch))
             .collect();
-        self.cursor = self.cursor.saturating_sub(1);
     }
     fn enter_char(&mut self, ch: char) {
         let pos = self.byte_offset();
@@ -175,5 +181,48 @@ mod tests {
         inp.delete_char();
         assert_eq!(inp.buffer, "你好");
         assert_eq!(inp.cursor, 1);
+    }
+
+    #[test]
+    fn delete_key_removes_char_under_cursor_without_moving_cursor_back() {
+        let mut inp = Input {
+            buffer: "a中b".into(),
+            cursor: 1,
+        };
+        assert!(matches!(
+            inp.match_key_event(&KeyCode::Delete.into()),
+            Route::Keep
+        ));
+        assert_eq!(inp.buffer, "ab");
+        assert_eq!(inp.cursor, 1);
+
+        assert!(matches!(
+            inp.match_key_event(&KeyCode::Delete.into()),
+            Route::Keep
+        ));
+        assert_eq!(inp.buffer, "a");
+        assert_eq!(inp.cursor, 1);
+
+        // At end of buffer, Delete is a no-op and cursor stays at end.
+        assert!(matches!(
+            inp.match_key_event(&KeyCode::Delete.into()),
+            Route::Keep
+        ));
+        assert_eq!(inp.buffer, "a");
+        assert_eq!(inp.cursor, 1);
+    }
+
+    #[test]
+    fn control_and_alt_modified_chars_are_not_inserted() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let mut inp = Input::new();
+        let ctrl_g: Key = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL).into();
+        let alt_x: Key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT).into();
+        let shift_a: Key = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT).into();
+        assert!(matches!(inp.match_key_event(&ctrl_g), Route::Keep));
+        assert!(matches!(inp.match_key_event(&alt_x), Route::Keep));
+        assert_eq!(inp.buffer, "");
+        assert!(matches!(inp.match_key_event(&shift_a), Route::Keep));
+        assert_eq!(inp.buffer, "A");
     }
 }

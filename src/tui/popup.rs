@@ -7,6 +7,7 @@ mod builder;
 mod confirm;
 mod fzf;
 pub(crate) mod input;
+mod select;
 mod wrapper;
 
 pub use builder::MsgBuilder;
@@ -28,6 +29,7 @@ pub mod prelude {
     pub use super::confirm::Confirm;
     pub use super::fzf::FzfFinder;
     pub use super::input::Input;
+    pub use super::select::SelectPopup;
 }
 
 pub enum Route {
@@ -54,6 +56,10 @@ pub trait Msg {
     /// (Width, Height) preferred by centered popups; fullscreen content uses the frame area.
     fn size(&self) -> (u16, u16) {
         (0, 0)
+    }
+    /// When true, any key immediately reaches `match_key_event` without wrapper `Tab` interception.
+    fn dismiss_on_any_key(&self) -> bool {
+        false
     }
 }
 

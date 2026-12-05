@@ -68,7 +68,7 @@ impl Page for Status {
         monitor.status().ready().is_ok()
     }
 
-    fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
+    fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
             Event::Shown
             | Event::Tick
@@ -89,17 +89,22 @@ impl Page for Status {
         }
     }
 
-    fn on_action(&mut self, action: Self::Action, _cx: &mut Cx<Self>, _state: &mut Self::State) {
+    fn on_action(
+        &mut self,
+        action: Self::Action,
+        _cx: &mut ActionCx<'_, Self>,
+        _state: &mut Self::State,
+    ) {
         match action {}
     }
 
     fn render(
-        &self,
+        &mut self,
         f: &mut Frame,
         area: Rect,
         _state: &mut Self::State,
         _focused: bool,
-        _monitor: &MonitorView,
+        _cx: &RenderCx<'_>,
     ) {
         let block = Block::bordered()
             .border_style(Theme::get().section("status").border)
@@ -153,7 +158,7 @@ impl Status {
         }
     }
 
-    fn fetch_config(&mut self, cx: &mut Cx<Self>) {
+    fn fetch_config(&mut self, cx: &mut EventCx<'_, Self>) {
         let core = CONFIG.current_core();
         let singbox_config_path = (core == CoreType::Singbox)
             .then(|| CONFIG.cfg_file.singbox.core.config_path.clone())

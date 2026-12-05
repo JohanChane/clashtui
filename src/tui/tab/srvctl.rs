@@ -3,7 +3,11 @@ use crate::{
     config::CoreType,
     scripts::{ActionDefinition, ActionRequest, ScriptConfig, ServiceState},
 };
-use ratatui::widgets::ListItem;
+use ratatui::{
+    layout::{Constraint, Layout},
+    text::Span,
+    widgets::{ListItem, Paragraph, Wrap},
+};
 use std::sync::Arc;
 
 newtype_tab!(CoreSrvCtlTab(SrvCtlContent), Srvctl, custom);
@@ -84,7 +88,12 @@ impl Page for SrvCtlContent {
     type Action = Action;
     type State = ListState;
     const TITLE: &str = "CoreSrvCtl";
-    fn on_event(&mut self, event: &Event, _: &mut Cx<Self>) {
+
+    fn poll_scope(&self) -> PollScope {
+        PollScope::Both
+    }
+
+    fn on_event(&mut self, event: &Event, _: &mut EventCx<'_, Self>) {
         if *event != Event::Init {
             return;
         }
@@ -93,24 +102,15 @@ impl Page for SrvCtlContent {
             Err(error) => self.error = Some(error.clone()),
         }
     }
-    fn on_action(&mut self, action: Action, cx: &mut Cx<Self>, state: &mut ListState) {
-        if self.error.is_some() {
-            return;
-        }
+
+    fn on_action(&mut self, action: Action, cx: &mut ActionCx<'_, Self>, state: &mut ListState) {
         let ui = cx.ui().clone();
         let commands = cx.commands();
-        if state.selected().is_none() {
-            state.select(Some(0));
-        }
+        let item_count = self.entries.len() + 1; // entries + Switch Core
+        filter::clamp_list_state(state, item_count);
         match action {
-            Action::MoveUp => {
-                state.select(Some(state.selected().unwrap_or(0).saturating_sub(1)));
-            }
-            Action::MoveDown => {
-                if state.selected().unwrap_or(0) < self.entries.len() {
-                    state.select(Some(state.selected().unwrap_or(0) + 1));
-                }
-            }
+            Action::MoveUp => filter::move_list_cursor(state, item_count, CursorMove::Up),
+            Action::MoveDown => filter::move_list_cursor(state, item_count, CursorMove::Down),
             Action::Execute => {
                 if state.selected() == Some(self.entries.len()) {
                     let dst = CoreType::ALL[1 - self.core.index()];
@@ -127,21 +127,18 @@ impl Page for SrvCtlContent {
             }
         }
     }
+
     fn render(
-        &self,
+        &mut self,
         frame: &mut Frame,
         area: Rect,
         state: &mut Self::State,
         _: bool,
-        monitor: &MonitorView,
+        cx: &RenderCx<'_>,
     ) {
-        use ratatui::{
-            text::{Line, Span},
-            widgets::Paragraph,
-        };
-        if state.selected().is_none() {
-            state.select(Some(0));
-        }
+        let item_count = self.entries.len() + 1;
+        filter::clamp_list_state(state, item_count);
+
         let theme = Theme::get();
         let section = theme.section("srvctl");
         let mut status = Vec::new();
@@ -149,7 +146,7 @@ impl Page for SrvCtlContent {
             if !status.is_empty() {
                 status.push(Span::raw("   "));
             }
-            let report = monitor.service_status(core);
+            let report = cx.monitor.service_status(core);
             let label = match report {
                 None => "...",
                 Some(Err(())) => "unknown",
@@ -166,21 +163,15 @@ impl Page for SrvCtlContent {
                 text
             });
         }
-        let block = Block::bordered()
-            .border_style(section.border)
-            .title(format!("{} — {}", Self::TITLE, self.core))
-            .title_bottom(Line::from(status).right_aligned());
-        if let Some(error) = &self.error {
-            frame.render_widget(
-                Paragraph::new(error.as_str())
-                    .wrap(ratatui::widgets::Wrap { trim: false })
-                    .block(block),
-                area,
-            );
-            return;
-        }
+        let block = Footer::new().right_spans(status).apply(
+            Block::bordered()
+                .border_style(section.border)
+                .title(format!("{} — {}", Self::TITLE, self.core)),
+            cx.notice_active,
+        );
         let inner = block.inner(area);
         frame.render_widget(block, area);
+
         let items: Vec<_> = self
             .entries
             .iter()
@@ -189,10 +180,65 @@ impl Page for SrvCtlContent {
             })
             .chain(std::iter::once(ListItem::new("  Switch Core")))
             .collect();
-        frame.render_stateful_widget(
-            List::new(items).highlight_style(section.highlight),
-            inner,
-            state,
+        let list = List::new(items).highlight_style(section.highlight);
+
+        if let Some(error) = &self.error {
+            if inner.height <= 1 {
+                frame.render_stateful_widget(list, inner, state);
+                return;
+            }
+            let max_err_height = inner.height.saturating_sub(1);
+            let err_lines = (error.lines().count() as u16 + 1).min(max_err_height);
+            let [err_area, list_area] =
+                Layout::vertical([Constraint::Length(err_lines), Constraint::Min(1)]).areas(inner);
+            frame.render_widget(
+                Paragraph::new(error.as_str()).wrap(Wrap { trim: false }),
+                err_area,
+            );
+            frame.render_stateful_widget(list, list_area, state);
+            return;
+        }
+        frame.render_stateful_widget(list, inner, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn scripts_load_error_still_renders_and_allows_switch_core() {
+        let (tx, _rx) = crate::tui::bus::UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let scripts: Arc<Result<ScriptConfig, String>> =
+            Arc::new(Err("broken scripts.json".into()));
+        let mut commands =
+            crate::tui::commands::Commands::new_for_test(Arc::clone(&scripts), tx.clone(), client);
+        let mut host = crate::tui::page::Host::new(
+            SrvCtlContent::new(CoreType::Mihomo, scripts),
+            tx,
+            MonitorView::default(),
         );
+        host.deliver(&Event::Init);
+        assert_eq!(host.poll_scope(), PollScope::Both);
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        terminal
+            .draw(|frame| host.render(frame, frame.area(), true, false))
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("broken scripts.json"));
+        assert!(screen.contains("Switch Core"));
+
+        // Pressing Enter submits SwitchCore despite scripts.json failing to load.
+        host.handle_action(Action::Execute, &mut commands);
+        assert!(commands.is_busy());
     }
 }

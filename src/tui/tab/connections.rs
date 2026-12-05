@@ -1,8 +1,6 @@
 use super::dev::*;
 use crate::functions::restful::connection::{self, Conn};
-use ratatui::text::Line;
-use ratatui::widgets::{Cell, Row, Table};
-use std::cell::Cell as SelectionCell;
+use ratatui::widgets::{Cell, Row, Table, TableState};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -136,12 +134,11 @@ struct DisplayRow {
 struct Connections {
     conns: Vec<Conn>,
     display_rows: Vec<DisplayRow>,
-    row: SelectionCell<Option<usize>>,
-    jump_target: SelectionCell<Option<String>>,
+    jump_target: Option<String>,
     error: Option<String>,
     last_bytes: HashMap<String, (u64, u64)>,
     sort_state: SortState,
-    filter: Option<String>,
+    filter: Filter,
     paused: bool,
 }
 
@@ -242,7 +239,7 @@ fn sort_header(sort_state: SortState, column: SortColumn, base: &str) -> String 
 
 impl Page for Connections {
     type Action = Action;
-    type State = ();
+    type State = TableState;
     const TITLE: &str = "Connections";
     const TICK: Option<Duration> = Some(Duration::from_secs(1));
 
@@ -250,7 +247,7 @@ impl Page for Connections {
         !self.paused && monitor.status().ready().is_ok()
     }
 
-    fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
+    fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
             Event::Tick if self.paused => {}
             Event::Shown
@@ -262,40 +259,26 @@ impl Page for Connections {
         }
     }
 
-    fn on_action(&mut self, action: Action, cx: &mut Cx<Self>, _state: &mut Self::State) {
+    fn on_action(&mut self, action: Action, cx: &mut ActionCx<'_, Self>, state: &mut Self::State) {
         match action {
             Action::MoveUp => {
-                if let Some(r) = self.row.get() {
-                    if r > 0 {
-                        self.row.set(Some(r - 1));
-                    }
-                } else if !self.display_rows.is_empty() {
-                    self.row.set(Some(self.display_rows.len() - 1));
-                }
+                let len = self.visible_indices().len();
+                filter::move_table_cursor(state, len, CursorMove::Up);
             }
             Action::MoveDown => {
-                if let Some(r) = self.row.get() {
-                    if r + 1 < self.display_rows.len() {
-                        self.row.set(Some(r + 1));
-                    }
-                } else if !self.display_rows.is_empty() {
-                    self.row.set(Some(0));
-                }
+                let len = self.visible_indices().len();
+                filter::move_table_cursor(state, len, CursorMove::Down);
             }
             Action::GoTop => {
-                if !self.display_rows.is_empty() {
-                    self.row.set(Some(0));
-                }
+                let len = self.visible_indices().len();
+                filter::move_table_cursor(state, len, CursorMove::First);
             }
             Action::GoBottom => {
-                if !self.display_rows.is_empty() {
-                    self.row
-                        .set(Some(self.display_rows.len().saturating_sub(1)));
-                }
+                let len = self.visible_indices().len();
+                filter::move_table_cursor(state, len, CursorMove::Last);
             }
             Action::Terminate => {
-                let Some(row) = self.row.get() else { return };
-                let Some(display_row) = self.display_rows.get(row) else {
+                let Some(display_row) = self.selected_row(state) else {
                     return;
                 };
                 let id = display_row.id.clone();
@@ -309,42 +292,16 @@ impl Page for Connections {
                     let info = tri!(result, or_cancel);
                     wrapper(move |content: &mut Connections| {
                         content.replace_after_terminate(info.connections.unwrap_or_default());
-                        if content.row.get().unwrap_or(0) >= content.display_rows.len() {
-                            content.row.set(content.display_rows.len().checked_sub(1));
-                        }
                     })
                 }
                 .spawn_at(cx);
             }
             Action::TerminateAll => {
-                let (use_bulk, ids): (bool, Vec<String>) = if let Some(ref pat) = self.filter {
-                    let ids: Vec<String> = self
-                        .display_rows
-                        .iter()
-                        .filter(|r| {
-                            r.host.contains(pat)
-                                || r.rule.contains(pat)
-                                || r.chains.contains(pat)
-                                || r.id.contains(pat)
-                        })
-                        .map(|r| r.id.clone())
-                        .collect();
-                    (false, ids)
-                } else {
-                    (true, Vec::new())
-                };
-
-                let count = if self.filter.is_some() {
-                    ids.len()
-                } else {
-                    self.display_rows.len()
-                };
-
-                if count == 0 {
+                let visible = self.visible_indices();
+                if visible.is_empty() {
                     return;
                 }
-
-                if use_bulk {
+                if !self.filter.is_active() {
                     let ui = cx.ui().clone();
                     async move {
                         let ui_bg = ui.clone();
@@ -360,6 +317,10 @@ impl Page for Connections {
                     }
                     .spawn_at(cx);
                 } else {
+                    let ids: Vec<String> = visible
+                        .into_iter()
+                        .map(|idx| self.display_rows[idx].id.clone())
+                        .collect();
                     async move {
                         let result = tokio::task::spawn_blocking(move || {
                             for id in &ids {
@@ -372,7 +333,6 @@ impl Page for Connections {
                         let info = tri!(result, or_cancel);
                         wrapper(move |content: &mut Connections| {
                             content.replace_after_terminate(info.connections.unwrap_or_default());
-                            content.row.set(None);
                         })
                     }
                     .spawn_at(cx);
@@ -386,12 +346,12 @@ impl Page for Connections {
             Action::Search => {
                 let ui = cx.ui().clone();
                 async move {
-                    let filter = tri!(
+                    let query = tri!(
                         Input::new().with_title("Filter".to_owned()).send(&ui).await,
                         or_cancel
                     );
                     wrapper(move |content: &mut Connections| {
-                        content.filter = (!filter.is_empty()).then_some(filter);
+                        content.filter.set(query);
                     })
                 }
                 .spawn_at(cx);
@@ -415,8 +375,8 @@ impl Page for Connections {
                         .unwrap_or_default();
                     wrapper(move |content: &mut Connections| {
                         if let Some(id) = selected.and_then(|pos| ids.get(pos)) {
-                            content.jump_target.set(Some(id.clone()));
-                            content.filter = None;
+                            content.jump_target = Some(id.clone());
+                            content.filter.clear();
                         }
                     })
                 }
@@ -426,35 +386,28 @@ impl Page for Connections {
     }
 
     fn render(
-        &self,
+        &mut self,
         f: &mut Frame,
         area: Rect,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         _focused: bool,
-        _monitor: &MonitorView,
+        cx: &RenderCx<'_>,
     ) {
-        self.apply_finder_target();
+        let visible = self.visible_indices();
+        self.apply_finder_target(&visible, state);
+        filter::clamp_table_state(state, visible.len());
+
         let theme = Theme::get();
         let section = theme.section("connections");
-        let block = Block::bordered()
+        let base_block = Block::bordered()
             .border_style(section.border)
             .title(Self::TITLE);
 
-        let mut title = if let Some(filter) = self.filter.as_ref() {
-            format!(" / {filter} ")
-        } else {
-            String::new()
-        };
-        if self.paused {
-            title.push_str(" [PAUSED]");
-        }
-        let block = if title.is_empty() {
-            block
-        } else {
-            block.title_bottom(Line::raw(title).right_aligned().reversed())
-        };
-
         if !self.error.as_deref().unwrap_or("").is_empty() && self.display_rows.is_empty() {
+            let block = Footer::new()
+                .filter(&self.filter)
+                .paused(self.paused)
+                .apply(base_block, cx.notice_active);
             let widget =
                 ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or("")).block(block);
             f.render_widget(widget, area);
@@ -481,18 +434,10 @@ impl Page for Connections {
             String::new()
         };
 
-        let rows: Vec<Row> = self
-            .display_rows
+        let rows: Vec<Row> = visible
             .iter()
-            .filter(|r| {
-                self.filter.as_deref().is_none_or(|pat| {
-                    r.host.contains(pat)
-                        || r.rule.contains(pat)
-                        || r.chains.contains(pat)
-                        || r.id.contains(pat)
-                })
-            })
-            .map(|r| {
+            .map(|&idx| {
+                let r = &self.display_rows[idx];
                 Row::new(vec![
                     Cell::from(r.host.as_str()),
                     Cell::from(r.rule.as_str()),
@@ -506,17 +451,22 @@ impl Page for Connections {
             })
             .collect();
 
-        let filtered_count = rows.len();
-        let count_text = if self.filter.is_some() {
+        let count_text = if self.filter.is_active() {
             format!(
                 "{}/{} conns{}",
-                filtered_count,
+                visible.len(),
                 self.display_rows.len(),
                 sort_indicator
             )
         } else {
             format!("{} conns{}", self.display_rows.len(), sort_indicator)
         };
+
+        let block = Footer::new()
+            .right_text(count_text)
+            .filter(&self.filter)
+            .paused(self.paused)
+            .apply(base_block, cx.notice_active);
 
         let header_style = section.border;
         let header_cells = [
@@ -543,40 +493,46 @@ impl Page for Connections {
             ratatui::prelude::Constraint::Max(10),
         ];
 
-        let highlight_style = section.highlight;
         let table = Table::new(rows, widths)
             .header(header)
-            .block(block.title_bottom(Line::raw(count_text).right_aligned()))
-            .row_highlight_style(highlight_style);
+            .block(block)
+            .row_highlight_style(section.highlight);
 
-        if let Some(selected) = self.row.get() {
-            f.render_stateful_widget(
-                table,
-                area,
-                &mut ratatui::widgets::TableState::new()
-                    .with_selected(Some(selected))
-                    .with_offset(0),
-            );
-        } else {
-            f.render_stateful_widget(
-                table,
-                area,
-                &mut ratatui::widgets::TableState::default().with_offset(0),
-            );
-        }
+        f.render_stateful_widget(table, area, state);
     }
 }
 
 impl Connections {
-    fn apply_finder_target(&self) {
+    fn visible_indices(&self) -> Vec<usize> {
+        filter::visible_indices(&self.display_rows, |r| {
+            self.filter.matches_any([
+                r.host.as_str(),
+                r.rule.as_str(),
+                r.chains.as_str(),
+                r.id.as_str(),
+            ])
+        })
+    }
+
+    fn selected_row(&self, state: &TableState) -> Option<&DisplayRow> {
+        let visible = self.visible_indices();
+        filter::selected_visible_index(state.selected(), &visible)
+            .and_then(|idx| self.display_rows.get(idx))
+    }
+
+    fn apply_finder_target(&mut self, visible: &[usize], state: &mut TableState) {
         // Resolve after all callbacks, immediately before rendering the current list.
         if let Some(id) = self.jump_target.take() {
-            self.row
-                .set(self.display_rows.iter().position(|row| row.id == id));
+            let found = self
+                .display_rows
+                .iter()
+                .position(|row| row.id == id)
+                .and_then(|src| filter::visible_position(visible, src));
+            state.select(found);
         }
     }
 
-    fn reload(&mut self, cx: &mut Cx<Self>) {
+    fn reload(&mut self, cx: &mut EventCx<'_, Self>) {
         if let Err(reason) = cx.monitor().status().ready() {
             self.conns.clear();
             self.display_rows.clear();
@@ -627,17 +583,6 @@ impl Connections {
     fn rebuild_display_rows(&mut self, speeds: &[(u64, u64)]) {
         self.display_rows = build_display_rows(&self.conns, speeds);
         self.apply_sort();
-        // Clamp cursor to valid range
-        if self.display_rows.is_empty() {
-            self.row.set(None);
-        } else if let Some(r) = self.row.get() {
-            if r >= self.display_rows.len() {
-                self.row
-                    .set(Some(self.display_rows.len().saturating_sub(1)));
-            }
-        } else {
-            self.row.set(Some(0));
-        }
     }
 
     fn toggle_sort(&mut self, column: SortColumn) {
@@ -723,6 +668,7 @@ impl Connections {
 mod tests {
     use super::*;
     use crate::functions::restful::connection::ConnMetaData;
+    use ratatui::{Terminal, backend::TestBackend};
 
     fn row(id: &str) -> DisplayRow {
         DisplayRow {
@@ -762,16 +708,71 @@ mod tests {
             display_rows: vec![row("first"), row("second")],
             ..Connections::default()
         };
+        let mut state = TableState::default();
         let selected_id = content.display_rows[0].id.clone();
-        content.jump_target.set(Some(selected_id.clone()));
+        content.jump_target = Some(selected_id.clone());
         content.display_rows.swap(0, 1);
-        content.apply_finder_target();
-        assert_eq!(content.row.get(), Some(1));
+        let visible = content.visible_indices();
+        content.apply_finder_target(&visible, &mut state);
+        assert_eq!(state.selected(), Some(1));
 
-        content.jump_target.set(Some(selected_id));
+        content.jump_target = Some(selected_id);
         content.display_rows.pop();
-        content.apply_finder_target();
-        assert_eq!(content.row.get(), None);
+        let visible = content.visible_indices();
+        content.apply_finder_target(&visible, &mut state);
+        assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn filtered_selection_targets_visible_connection_and_preserves_scroll_offset() {
+        let mut content = Connections::default();
+        content.update_snapshot(
+            (0..20)
+                .map(|i| {
+                    let host = if i == 3 || i == 15 {
+                        format!("Target-{i}.example.com")
+                    } else {
+                        format!("other-{i}.example.com")
+                    };
+                    conn(&format!("id-{i}"), &host, i as u64, 0)
+                })
+                .collect(),
+        );
+        content.filter.set("target");
+        let mut state = TableState::default().with_selected(Some(0));
+        assert_eq!(
+            content.selected_row(&state).map(|r| r.id.as_str()),
+            Some("id-3")
+        );
+        let len = content.visible_indices().len();
+        filter::move_table_cursor(&mut state, len, CursorMove::Down);
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(
+            content.selected_row(&state).map(|r| r.id.as_str()),
+            Some("id-15")
+        );
+
+        // Clear filter and scroll past the first screen: TableState offset stays persisted.
+        content.filter.clear();
+        state.select(Some(19));
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        terminal
+            .draw(|f| content.render(f, f.area(), &mut state, true, &cx))
+            .unwrap();
+        let offset_at_bottom = state.offset();
+        assert!(offset_at_bottom > 0);
+
+        filter::move_table_cursor(&mut state, content.display_rows.len(), CursorMove::Up);
+        terminal
+            .draw(|f| content.render(f, f.area(), &mut state, true, &cx))
+            .unwrap();
+        assert_eq!(state.selected(), Some(18));
+        assert_eq!(state.offset(), offset_at_bottom);
     }
 
     #[test]
