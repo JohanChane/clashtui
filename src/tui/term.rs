@@ -376,16 +376,18 @@ impl LeaseRequest {
 pub(in crate::tui) struct TerminalClient {
     tx: UiTx,
     lock: Arc<Mutex<()>>,
+    #[cfg(unix)]
     external: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
 }
 
 impl TerminalClient {
+    #[cfg(unix)]
     pub fn is_external(&self) -> bool {
         self.external.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     pub fn set_external_for_test(&self, active: bool) {
         self.external.store(active, Ordering::Release);
     }
@@ -509,21 +511,31 @@ impl Drop for TerminalLease {
 
 /// Main-loop side of terminal handoff, paired 1:1 with a [`TerminalClient`].
 pub(in crate::tui) struct Coordinator {
+    #[cfg(unix)]
     external: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
 }
 
 impl Coordinator {
     pub fn new(tx: UiTx) -> (Self, TerminalClient) {
+        #[cfg(unix)]
         let external = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
         let client = TerminalClient {
             tx,
             lock: Arc::new(Mutex::new(())),
+            #[cfg(unix)]
             external: Arc::clone(&external),
             closed: Arc::clone(&closed),
         };
-        (Self { external, closed }, client)
+        (
+            Self {
+                #[cfg(unix)]
+                external,
+                closed,
+            },
+            client,
+        )
     }
 
     pub fn close(&mut self) {
@@ -560,13 +572,16 @@ impl Coordinator {
         };
         let mut restore = RestoreTerminal {
             state: Some(state.clone()),
+            #[cfg(unix)]
             external: Arc::clone(&self.external),
         };
+        #[cfg(unix)]
         self.external.store(true, Ordering::SeqCst);
         if !cancel.is_cancelled() && request.reply.send(Ok(state)) {
             // Draw and input polling stay stopped until the worker releases ownership.
             let _ = request.released.await;
         }
+        #[cfg(unix)]
         self.external.store(false, Ordering::SeqCst);
         let modes = restore.state.take().unwrap().restore();
         let setup = raw_mode::setup();
@@ -580,18 +595,21 @@ impl Coordinator {
 impl Drop for Coordinator {
     fn drop(&mut self) {
         self.close();
+        #[cfg(unix)]
         self.external.store(false, Ordering::SeqCst);
     }
 }
 
 struct RestoreTerminal {
     state: Option<TerminalState>,
+    #[cfg(unix)]
     external: Arc<AtomicBool>,
 }
 
 impl Drop for RestoreTerminal {
     fn drop(&mut self) {
         if let Some(state) = self.state.take() {
+            #[cfg(unix)]
             self.external.store(false, Ordering::SeqCst);
             let _ = state.restore();
             let _ = raw_mode::setup();

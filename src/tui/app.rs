@@ -16,6 +16,13 @@ use widget::help::HelpPanel;
 const ANIMATION_RATE: std::time::Duration = std::time::Duration::from_millis(100);
 const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(4);
 
+enum MsgOutcome {
+    None,
+    #[cfg(unix)]
+    FullRedraw,
+    Lease(term::LeaseRequest),
+}
+
 pub struct App {
     tx: UiTx,
     hub: Hub,
@@ -130,20 +137,32 @@ impl App {
                         None => anyhow::bail!("Terminal input reader stopped"),
                     },
                     Some(msg) = rx.recv() => {
+                        #[cfg(unix)]
                         let mut full_redraw = false;
-                        let mut lease_req = app.handle_ui_msg(msg, &mut full_redraw);
-                        while lease_req.is_none()
-                            && let Some(next) = rx.try_recv()
-                        {
-                            lease_req = app.handle_ui_msg(next, &mut full_redraw);
+                        let mut lease_req = None;
+                        let mut next_msg = Some(msg);
+                        while let Some(current) = next_msg {
+                            match app.handle_ui_msg(current) {
+                                MsgOutcome::None => {}
+                                #[cfg(unix)]
+                                MsgOutcome::FullRedraw => full_redraw = true,
+                                MsgOutcome::Lease(request) => {
+                                    lease_req = Some(request);
+                                    break;
+                                }
+                            }
+                            next_msg = rx.try_recv();
                         }
                         if let Some(request) = lease_req {
                             coordinator.handoff(request, &mut events, &cancel).await?;
                             terminal.autoresize()?;
                             terminal.clear()?;
-                        } else if full_redraw {
-                            terminal.autoresize()?;
-                            terminal.clear()?;
+                        } else {
+                            #[cfg(unix)]
+                            if full_redraw {
+                                terminal.autoresize()?;
+                                terminal.clear()?;
+                            }
                         }
                         dirty = true;
                     },
@@ -172,9 +191,9 @@ impl App {
         result
     }
 
-    /// Handle one `UiMsg` inside a drained batch. Returns `Some(LeaseRequest)` when the
+    /// Handle one `UiMsg` inside a drained batch. Returns `MsgOutcome::Lease` when the
     /// main loop must pause input and hand the terminal off to an external interactive process.
-    fn handle_ui_msg(&mut self, msg: UiMsg, full_redraw: &mut bool) -> Option<term::LeaseRequest> {
+    fn handle_ui_msg(&mut self, msg: UiMsg) -> MsgOutcome {
         match msg {
             UiMsg::Broadcast(event) => self.on_event(event),
             UiMsg::Popup(wrapped) => {
@@ -184,15 +203,15 @@ impl App {
             UiMsg::Notice(message) => self.show_notice(message),
             UiMsg::CommandDone(event) => self.on_command_done(event),
             UiMsg::CoreProbed(outcome) => self.on_core_probed(outcome),
-            UiMsg::TerminalLease(request) => return Some(request),
+            UiMsg::TerminalLease(request) => return MsgOutcome::Lease(request),
             UiMsg::Signal(sig) => match sig {
                 #[cfg(unix)]
-                signals::SignalEvent::Continue => *full_redraw = true,
+                signals::SignalEvent::Continue => return MsgOutcome::FullRedraw,
                 signals::SignalEvent::Shutdown => self.quit = true,
             },
             UiMsg::LogsArrived => {}
         }
-        None
+        MsgOutcome::None
     }
 
     fn on_core_probed(&mut self, outcome: monitor::ProbeOutcome) {

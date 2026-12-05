@@ -1057,15 +1057,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn normal_exit_reaps_without_50ms_terminate_delay() {
-        let start = Instant::now();
-        for _ in 0..5 {
-            let output = execute(command("true")).unwrap();
-            assert!(output.status.success());
+        let mut spawned = platform::SpawnedProcess::spawn(&command("true")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = spawned.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for `true`");
+            thread::sleep(Duration::from_millis(1));
         }
-        // Previously each normal exit slept 50ms in ProcessGroup::terminate (250ms+ total).
+        // Once the child has been reaped, terminating its empty process group must return
+        // immediately on ESRCH instead of sleeping 50ms (unrelated to OS fork/exec latency).
+        let start = Instant::now();
+        spawned.terminate_group();
         assert!(
-            start.elapsed() < Duration::from_millis(200),
-            "5 trivial commands took too long: {:?}",
+            start.elapsed() < Duration::from_millis(25),
+            "terminating already-exited process group took too long: {:?}",
             start.elapsed()
         );
     }

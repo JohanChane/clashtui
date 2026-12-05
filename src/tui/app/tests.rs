@@ -49,9 +49,8 @@ impl TestHarness {
     }
 
     fn drain_bus(&mut self) {
-        let mut full_redraw = false;
         while let Some(msg) = self.rx.try_recv() {
-            if let Some(req) = self.app.handle_ui_msg(msg, &mut full_redraw) {
+            if let MsgOutcome::Lease(req) = self.app.handle_ui_msg(msg) {
                 req.cancel();
             }
         }
@@ -67,8 +66,7 @@ impl TestHarness {
                 .await
                 .expect("timed out waiting for CommandDone")
                 .expect("UiBus closed unexpectedly");
-            let mut full_redraw = false;
-            if let Some(req) = self.app.handle_ui_msg(msg, &mut full_redraw) {
+            if let MsgOutcome::Lease(req) = self.app.handle_ui_msg(msg) {
                 req.cancel();
             }
             self.drain_bus();
@@ -809,8 +807,7 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() 
                     return view.status();
                 }
                 let msg = rx.recv().await.expect("UiBus closed");
-                let mut full_redraw = false;
-                if let Some(req) = app.handle_ui_msg(msg, &mut full_redraw) {
+                if let MsgOutcome::Lease(req) = app.handle_ui_msg(msg) {
                     req.cancel();
                 }
                 app.sync();
@@ -889,8 +886,7 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() 
         while view.service_status(CoreType::Mihomo) != Some(Ok(ServiceState::Active)) {
             app.sync();
             let msg = rx.recv().await.unwrap();
-            let mut full_redraw = false;
-            if let Some(req) = app.handle_ui_msg(msg, &mut full_redraw) {
+            if let MsgOutcome::Lease(req) = app.handle_ui_msg(msg) {
                 req.cancel();
             }
         }
