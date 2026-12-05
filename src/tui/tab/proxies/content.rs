@@ -21,6 +21,22 @@ impl Proxies {
         filter::visible_indices(&self.tree.nodes, |node| self.filter.matches(&node.name))
     }
 
+    pub(super) fn finder_items(
+        &self,
+        parent_filter: Option<&Option<String>>,
+    ) -> Vec<(String, usize)> {
+        self.tree
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                parent_filter.is_none_or(|parent| &n.parent == parent)
+                    && self.filter.matches(&n.name)
+            })
+            .map(|(i, n)| (Self::fzf_display(n), i))
+            .collect()
+    }
+
     pub(super) fn selected_node_index(&self, state: &ListState) -> Option<usize> {
         let visible = self.visible_indices();
         filter::selected_visible_index(state.selected(), &visible)
@@ -330,24 +346,15 @@ impl Page for Proxies {
             super::Action::Search => {
                 let ui = cx.ui().clone();
                 async move {
-                    let query = tri!(
-                        Input::new().with_title("Filter".to_owned()).send(&ui).await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter(&ui).await, or_cancel);
                     wrapper(move |content: &mut Self| {
-                        content.filter.set(query);
+                        content.filter = filter;
                     })
                 }
                 .spawn_at(cx);
             }
             super::Action::FzfFind => {
-                let items: Vec<(String, usize)> = self
-                    .tree
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| (Self::fzf_display(n), i))
-                    .collect();
+                let items = self.finder_items(None);
                 self.fzf_find(items, cx);
             }
             super::Action::GroupSelect => {
@@ -357,14 +364,7 @@ impl Page for Proxies {
                     .and_then(|n| n.parent.clone());
                 let group_name = parent.as_deref().unwrap_or("top");
                 let prompt = format!("Select in {group_name}");
-                let items: Vec<(String, usize)> = self
-                    .tree
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| n.parent == parent)
-                    .map(|(i, n)| (Self::fzf_display(n), i))
-                    .collect();
+                let items = self.finder_items(Some(&parent));
                 if !items.is_empty() {
                     self.fzf_find_with_prompt(items, prompt, cx);
                 }
@@ -576,5 +576,46 @@ mod tests {
         assert!(folder_display.contains("FAIL"));
         assert!(!folder_display.contains("TCP"));
         assert!(!folder_display.contains("UDP"));
+    }
+
+    #[test]
+    fn filtered_finder_and_group_select_scope_candidates_and_preserve_filter() {
+        let (mut content, mut state) = load_fixture();
+        content.tree.expand_all(&content.proxies);
+        content.filter = Filter::new("hajimi");
+
+        let expected = content.visible_indices();
+        assert!(
+            expected.len() >= 2,
+            "expected multiple matches: {expected:?}"
+        );
+
+        let finder = content.finder_items(None);
+        let finder_indices: Vec<usize> = finder.iter().map(|(_, i)| *i).collect();
+        assert_eq!(finder_indices, expected);
+
+        let entry_parent = Some("Entry".to_owned());
+        let group_finder = content.finder_items(Some(&entry_parent));
+        assert!(!group_finder.is_empty());
+        assert!(group_finder.iter().all(|(_, i)| {
+            let node = &content.tree.nodes[*i];
+            node.parent == entry_parent && content.filter.matches(&node.name)
+        }));
+
+        let second_raw = expected[1];
+        content.jump_target = content.selection_key_at(second_raw);
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
+            .unwrap();
+        assert_eq!(content.filter.raw(), "hajimi");
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(content.selected_node_index(&state), Some(second_raw));
     }
 }

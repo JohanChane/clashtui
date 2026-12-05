@@ -174,14 +174,11 @@ pub(super) struct Profile {
 
 impl Profile {
     fn visible_indices(&self) -> Vec<usize> {
-        filter::visible_indices(&self.items, |name| self.filter.matches(name))
+        super::visible_indices(&self.items, &self.filter)
     }
 
     fn selected_name(&self, state: &ListState) -> Option<&str> {
-        let visible = self.visible_indices();
-        filter::selected_visible_index(state.selected(), &visible)
-            .and_then(|idx| self.items.get(idx))
-            .map(String::as_str)
+        super::selected_name(&self.items, &self.filter, state)
     }
 }
 
@@ -273,9 +270,17 @@ impl Page for Profile {
                 filter::move_list_cursor(state, len, CursorMove::Last);
             }
             Action::Operation(op) => match op {
-                Operation::Search => actions::search(ui).spawn_at(cx),
+                Operation::Search => {
+                    super::prompt_filter(ui, |p: &mut Self, f| p.filter = f).spawn_at(cx)
+                }
                 Operation::Import => actions::import(ui).spawn_at(cx),
-                Operation::FzfFind => actions::fzf_find(self.items.clone(), ui).spawn_at(cx),
+                Operation::FzfFind => super::prompt_find(
+                    "Find Profile",
+                    super::finder_items(&self.items, &self.filter),
+                    ui,
+                    |p: &mut Self, target| p.jump_target = target,
+                )
+                .spawn_at(cx),
                 Operation::UpdateAll => {
                     if !self.items.is_empty() {
                         self.updating_since
@@ -346,16 +351,8 @@ impl Page for Profile {
         is_focused: bool,
         cx: &RenderCx<'_>,
     ) {
-        let visible = self.visible_indices();
-
-        if let Some(name) = self.jump_target.take()
-            && let Some(src_index) = self.items.iter().position(|item| item == &name)
-            && let Some(vis_index) = filter::visible_position(&visible, src_index)
-        {
-            state.select(Some(vis_index));
-        }
-
-        filter::clamp_list_state(state, visible.len());
+        let visible =
+            super::apply_finder_target(&self.items, &self.filter, &mut self.jump_target, state);
 
         let theme = Theme::get();
         let section = theme.section("file");
@@ -413,35 +410,8 @@ impl Page for Profile {
 mod actions {
     use super::*;
 
-    type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
+    type CB = crate::tui::page::CallBack<Profile>;
     type C = Profile;
-
-    pub(super) async fn search(ui: UiTx) -> CB {
-        let query = tri!(
-            Input::new().with_title("Filter".to_owned()).send(&ui).await,
-            or_cancel
-        );
-
-        wrapper(move |content: &mut C| {
-            content.filter.set(query);
-        })
-    }
-
-    pub(super) async fn fzf_find(items: Vec<String>, ui: UiTx) -> CB {
-        let selected = FzfFinder::new(items.clone())
-            .with_title("Find Profile")
-            .send(&ui)
-            .await
-            .unwrap_or_default();
-
-        wrapper(move |content: &mut C| {
-            let target = selected.and_then(|pos| items.get(pos).cloned());
-            if target.is_some() {
-                content.filter.clear();
-            }
-            content.jump_target = target;
-        })
-    }
 
     pub(super) async fn import(ui: UiTx) -> CB {
         let name = tri!(
@@ -866,6 +836,53 @@ mod tests {
         assert_eq!(profile.selected_name(&state), Some("BETA-2"));
         filter::move_list_cursor(&mut state, len, CursorMove::Down);
         assert_eq!(state.selected(), Some(1));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn filtered_finder_scopes_profiles_preserves_filter_and_allows_reopening_search_when_empty()
+     {
+        let mut profile = Profile {
+            items: ["alpha", "HK-01", "beta", "hk-02"]
+                .map(String::from)
+                .to_vec(),
+            atime: vec![String::new(); 4],
+            filter: Filter::new("hk"),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::super::finder_items(&profile.items, &profile.filter),
+            vec!["HK-01", "hk-02"]
+        );
+
+        let mut state = ListState::default().with_selected(Some(0));
+        profile.jump_target = Some("hk-02".into());
+        let visible = super::super::apply_finder_target(
+            &profile.items,
+            &profile.filter,
+            &mut profile.jump_target,
+            &mut state,
+        );
+        assert_eq!(visible, vec![1, 3]);
+        assert_eq!(profile.filter.raw(), "hk");
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(profile.selected_name(&state), Some("hk-02"));
+
+        // When no profiles match the active filter, reopening Search ("/") still pushes the Filter popup.
+        profile.filter.set("nonexistent");
+        let (tx, mut rx) = crate::tui::bus::UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let mut commands = crate::tui::commands::Commands::new_for_test(
+            std::sync::Arc::new(Err("no scripts".into())),
+            tx.clone(),
+            client,
+        );
+        let mut host = crate::tui::page::Host::new(profile, tx, MonitorView::default());
+        host.handle_action(Action::Operation(Operation::Search), &mut commands);
+        let msg = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv())
+            .await
+            .expect("Filter popup should open even when zero profiles match")
+            .unwrap();
+        assert!(matches!(msg, crate::tui::bus::UiMsg::Popup(_)));
     }
 
     #[test]

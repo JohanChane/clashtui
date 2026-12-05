@@ -11,6 +11,12 @@ pub struct Filter {
 }
 
 impl Filter {
+    pub fn new(query: impl Into<String>) -> Self {
+        let mut filter = Self::default();
+        filter.set(query);
+        filter
+    }
+
     pub fn set(&mut self, query: impl Into<String>) {
         let raw = query.into();
         if raw.is_empty() {
@@ -57,15 +63,9 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if haystack.len() < needle_lower.len() {
-        return false;
-    }
-    haystack.windows(needle_lower.len()).any(|window| {
-        window
-            .iter()
-            .zip(needle_lower)
-            .all(|(&h, &n)| h.to_ascii_lowercase() == n)
-    })
+    haystack
+        .windows(needle_lower.len())
+        .any(|window| window.eq_ignore_ascii_case(needle_lower))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,9 +149,17 @@ mod tests {
 
     #[test]
     fn filter_is_case_insensitive_for_ascii_and_unicode() {
-        let mut filter = Filter::default();
+        let mut filter = Filter::new("");
         assert!(!filter.is_active());
+        assert_eq!(filter.raw(), "");
         assert!(filter.matches("anything"));
+
+        let spaced = Filter::new(" HK ");
+        assert!(spaced.is_active());
+        assert_eq!(spaced.raw(), " HK ");
+        assert!(spaced.matches("node hk 01"));
+        assert!(spaced.matches("NODE HK 01"));
+        assert!(!spaced.matches("node hk01"));
 
         filter.set("Proxy-JP");
         assert!(filter.is_active());
@@ -163,6 +171,11 @@ mod tests {
         filter.set("日本");
         assert!(filter.matches("东京日本节点"));
         assert!(!filter.matches("新加坡"));
+
+        let ascii_on_unicode = Filter::new("tcp");
+        assert!(ascii_on_unicode.matches("Select /日本 [TCP]"));
+        assert!(!ascii_on_unicode.matches_any(["miss", "DIRECT"]));
+        assert!(Filter::new("direct").matches_any(["miss", "DIRECT"]));
 
         filter.set("");
         assert!(!filter.is_active());

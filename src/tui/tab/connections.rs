@@ -346,12 +346,9 @@ impl Page for Connections {
             Action::Search => {
                 let ui = cx.ui().clone();
                 async move {
-                    let query = tri!(
-                        Input::new().with_title("Filter".to_owned()).send(&ui).await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter(&ui).await, or_cancel);
                     wrapper(move |content: &mut Connections| {
-                        content.filter.set(query);
+                        content.filter = filter;
                     })
                 }
                 .spawn_at(cx);
@@ -360,12 +357,7 @@ impl Page for Connections {
                 self.paused = !self.paused;
             }
             Action::FzfFind => {
-                let ids: Vec<_> = self.display_rows.iter().map(|r| r.id.clone()).collect();
-                let names: Vec<String> = self
-                    .display_rows
-                    .iter()
-                    .map(|r| format!("{} | {} | {}", r.host, r.rule, r.chains))
-                    .collect();
+                let (names, ids) = self.finder_snapshot();
                 let ui = cx.ui().clone();
                 async move {
                     let selected = FzfFinder::new(names)
@@ -376,7 +368,6 @@ impl Page for Connections {
                     wrapper(move |content: &mut Connections| {
                         if let Some(id) = selected.and_then(|pos| ids.get(pos)) {
                             content.jump_target = Some(id.clone());
-                            content.filter.clear();
                         }
                     })
                 }
@@ -512,6 +503,19 @@ impl Connections {
                 r.id.as_str(),
             ])
         })
+    }
+
+    fn finder_snapshot(&self) -> (Vec<String>, Vec<String>) {
+        self.visible_indices()
+            .into_iter()
+            .map(|idx| {
+                let r = &self.display_rows[idx];
+                (
+                    format!("{} | {} | {}", r.host, r.rule, r.chains),
+                    r.id.clone(),
+                )
+            })
+            .unzip()
     }
 
     fn selected_row(&self, state: &TableState) -> Option<&DisplayRow> {
@@ -719,6 +723,38 @@ mod tests {
         let visible = content.visible_indices();
         content.apply_finder_target(&visible, &mut state);
         assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn filtered_finder_scopes_candidates_preserves_filter_and_selects_visible_row() {
+        let mut r0 = row("c0");
+        r0.host = "other.example:443".into();
+        let mut r1 = row("c1");
+        r1.host = "API.GitHub.com:443".into();
+        let mut r2 = row("c2");
+        r2.host = "other2.example:80".into();
+        let mut r3 = row("c3");
+        r3.host = "raw.github.com:443".into();
+
+        let mut content = Connections {
+            display_rows: vec![r0, r1, r2, r3],
+            filter: Filter::new("github"),
+            ..Connections::default()
+        };
+        let (names, ids) = content.finder_snapshot();
+        assert_eq!(ids, vec!["c1", "c3"]);
+        assert_eq!(names.len(), 2);
+
+        let mut state = TableState::default();
+        content.jump_target = Some(ids[1].clone());
+        let visible = content.visible_indices();
+        content.apply_finder_target(&visible, &mut state);
+        assert_eq!(content.filter.raw(), "github");
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(
+            content.selected_row(&state).map(|r| r.id.as_str()),
+            Some("c3")
+        );
     }
 
     #[test]

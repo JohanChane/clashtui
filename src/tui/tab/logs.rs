@@ -472,12 +472,9 @@ impl Page for Logs {
             Action::Search => {
                 let ui = cx.ui().clone();
                 async move {
-                    let query = tri!(
-                        Input::new().with_title("Filter".to_owned()).send(&ui).await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter(&ui).await, or_cancel);
                     wrapper(move |content: &mut Logs| {
-                        content.filter.set(query);
+                        content.filter = filter;
                     })
                 }
                 .spawn_at(cx);
@@ -507,8 +504,7 @@ impl Page for Logs {
                         .await
                         .unwrap_or_default();
                     wrapper(move |content: &mut Logs| {
-                        content
-                            .set_finder_target(selected.and_then(|index| ids.get(index).copied()));
+                        content.jump_target = selected.and_then(|index| ids.get(index).copied());
                     })
                 }
                 .spawn_at(cx);
@@ -598,15 +594,9 @@ impl Logs {
         self.drain(state);
         self.buffer
             .iter_with_ids()
+            .filter(|&(_, line)| self.filter.matches(line))
             .map(|(id, line)| (line.to_owned(), id))
             .unzip()
-    }
-
-    fn set_finder_target(&mut self, id: Option<u64>) {
-        self.jump_target = id;
-        if id.is_some() {
-            self.filter.clear();
-        }
     }
 
     fn connect(&mut self, monitor: MonitorView, ui: UiTx) {
@@ -639,8 +629,8 @@ impl Logs {
         for entry in entries {
             self.buffer.push(entry);
         }
-        if follow_bottom {
-            let new_visible = self.visible_len();
+        let new_visible = self.visible_len();
+        if follow_bottom || state.selected().is_some_and(|idx| idx >= new_visible) {
             state.select(new_visible.checked_sub(1));
         }
     }
@@ -1159,12 +1149,12 @@ mod tests {
             queue("during finder", &pending, &logs.control.0);
             logs.drain(&mut state);
             assert_eq!(logs.buffer.count(), if paused { 1 } else { 2 });
-            logs.set_finder_target(Some(ids[0]));
+            logs.jump_target = Some(ids[0]);
             draw(&mut logs, &mut state);
             assert_eq!(state.selected(), Some(0));
             assert_eq!(logs.is_paused(), paused);
 
-            logs.set_finder_target(None);
+            logs.jump_target = None;
             draw(&mut logs, &mut state);
             assert_eq!(state.selected(), Some(0));
             assert_eq!(logs.is_paused(), paused);
@@ -1183,7 +1173,7 @@ mod tests {
             });
         }
         let (_, ids) = logs.finder_snapshot(&mut state);
-        logs.set_finder_target(Some(ids[20]));
+        logs.jump_target = Some(ids[20]);
         // Simulate new logs arriving after the finder callback, before the next render.
         for _ in 0..10 {
             logs.buffer.push(LogEntry {
@@ -1197,7 +1187,7 @@ mod tests {
         assert_eq!(logs.buffer.iter_with_ids().nth(10).unwrap().0, ids[20]);
 
         // An evicted target must not redirect the cursor to a replacement row.
-        logs.set_finder_target(Some(ids[0]));
+        logs.jump_target = Some(ids[0]);
         draw(&mut logs, &mut state);
         assert_eq!(state.selected(), Some(10));
     }
@@ -1211,7 +1201,7 @@ mod tests {
         queue("old first", &pending, &logs.control.0);
         queue("old second", &pending, &logs.control.0);
         let (_, ids) = logs.finder_snapshot(&mut state);
-        logs.set_finder_target(Some(ids[1]));
+        logs.jump_target = Some(ids[1]);
         logs.buffer.clear();
         queue("new first", &pending, &logs.control.0);
         queue("new second", &pending, &logs.control.0);
@@ -1224,6 +1214,30 @@ mod tests {
                 .iter_with_ids()
                 .all(|(id, _)| !ids.contains(&id))
         );
+    }
+
+    #[test]
+    fn filtered_finder_scopes_logs_and_preserves_filter_on_jump() {
+        let mut logs = Logs::default();
+        let mut state = ListState::default();
+        for payload in ["noise 0", "TUN alpha", "noise 1", "tun beta", "noise 2"] {
+            logs.buffer.push(LogEntry {
+                type_: "info".into(),
+                payload: payload.into(),
+                time: "12:00:00".into(),
+            });
+        }
+        logs.filter.set("tun");
+
+        let (names, ids) = logs.finder_snapshot(&mut state);
+        assert_eq!(names.len(), 2);
+        assert!(names[0].ends_with("TUN alpha"));
+        assert!(names[1].ends_with("tun beta"));
+
+        logs.jump_target = Some(ids[1]);
+        draw(&mut logs, &mut state);
+        assert_eq!(logs.filter.raw(), "tun");
+        assert_eq!(state.selected(), Some(1));
     }
 
     #[test]
