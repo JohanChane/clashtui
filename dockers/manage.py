@@ -3,18 +3,21 @@
 
 import argparse
 import os
+import platform
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 # ── target definitions ──────────────────────────────────────────────
-# Each target maps to: image tag, container name, Dockerfile subdir, and
-# the service controller used by the target environment.
+# Each target maps to: image tag, container name, Dockerfile subdir, libc,
+# and the service controller used by the target environment.
 TARGETS = {
     "alpine": {
         "image": "clashtui-alpine-dev",
         "container": "clashtui-openrc-test",
         "subdir": "alpine",
+        "libc": "musl",
         "service_controller": "openrc",
         "shell": "bash",
         "user": "johan",
@@ -23,6 +26,7 @@ TARGETS = {
         "image": "clashtui-debian-dev",
         "container": "clashtui-systemd-test",
         "subdir": "debian",
+        "libc": "gnu",
         "service_controller": "systemd",
         "shell": "bash",
         "user": "johan",
@@ -31,6 +35,7 @@ TARGETS = {
         "image": "clashtui-gentoo-dev",
         "container": "clashtui-gentoo-test",
         "subdir": "gentoo",
+        "libc": "gnu",
         "service_controller": "openrc",
         "shell": "bash",
         "user": "johan",
@@ -38,6 +43,7 @@ TARGETS = {
 }
 
 DEFAULT_TARGET = "alpine"
+CONTAINER_WORKDIR = "/home/johan/workspace/clashtui"
 
 
 def _find_project_root(start: Path) -> Path:
@@ -69,15 +75,21 @@ def run(cmd, check=True, **kwargs):
 
 def list_targets(args):
     """List all available targets."""
-    width_name = max(len(k) for k in TARGETS)
-    width_img = max(len(v["image"]) for v in TARGETS.values())
-    width_ctr = max(len(v["container"]) for v in TARGETS.values())
-    header = f"  {'TARGET':<{width_name}}  {'IMAGE':<{width_img}}  {'CONTAINER':<{width_ctr}}  SERVICE"
+    width_name = max(len("TARGET"), *(len(k) for k in TARGETS))
+    width_img = max(len("IMAGE"), *(len(v["image"]) for v in TARGETS.values()))
+    width_ctr = max(len("CONTAINER"), *(len(v["container"]) for v in TARGETS.values()))
+    width_libc = max(len("LIBC"), *(len(v["libc"]) for v in TARGETS.values()))
+    header = (
+        f"  {'TARGET':<{width_name}}  {'IMAGE':<{width_img}}  "
+        f"{'CONTAINER':<{width_ctr}}  {'LIBC':<{width_libc}}  SERVICE"
+    )
     print(header)
     print("  " + "-" * (len(header) - 2))
     for name, t in TARGETS.items():
         print(
-            f"  {name:<{width_name}}  {t['image']:<{width_img}}  {t['container']:<{width_ctr}}  {t['service_controller']}"
+            f"  {name:<{width_name}}  {t['image']:<{width_img}}  "
+            f"{t['container']:<{width_ctr}}  {t['libc']:<{width_libc}}  "
+            f"{t['service_controller']}"
         )
 
 
@@ -116,18 +128,22 @@ def start_container(args):
         f"clashtui-{args.target}",
         "--privileged",
     ]
-    # systemd needs host cgroup namespace + writable cgroup fs
+    # systemd needs host cgroup namespace + writable cgroup fs;
+    # openrc runs sleep infinity, so --init (tini) is needed as PID 1 to reap
+    # zombie processes (otherwise supervise-daemon --stop spins waiting on them).
     if t["service_controller"] == "systemd":
         cmd += [
             "--cgroupns=host",
             "-v",
             "/sys/fs/cgroup:/sys/fs/cgroup:rw",
         ]
+    elif t["service_controller"] == "openrc":
+        cmd += ["--init"]
     cmd += [
         "-v",
-        f"{PROJECT_ROOT}:/home/johan/workspace/clashtui",
+        f"{PROJECT_ROOT}:{CONTAINER_WORKDIR}",
         "-w",
-        "/home/johan/workspace/clashtui",
+        CONTAINER_WORKDIR,
         *extra_args,
         t["image"],
     ]
@@ -147,7 +163,7 @@ def _stop_existing(t: dict):
         run(["docker", "rm", t["container"]], check=False)
 
 
-def _container_exists(t: dict):
+def _container_exists(t: dict) -> bool:
     result = subprocess.run(
         [
             "docker",
@@ -161,7 +177,39 @@ def _container_exists(t: dict):
         capture_output=True,
         text=True,
     )
-    return t["container"] in result.stdout
+    return t["container"] in result.stdout.splitlines()
+
+
+def _container_running(t: dict) -> bool:
+    result = subprocess.run(
+        [
+            "docker",
+            "ps",
+            "--filter",
+            f"name=^{t['container']}$",
+            "--filter",
+            "status=running",
+            "--format",
+            "{{.Names}}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        err = result.stderr.strip() or f"docker ps exited with {result.returncode}"
+        print(err, file=sys.stderr)
+        sys.exit(result.returncode)
+    return t["container"] in result.stdout.splitlines()
+
+
+def _require_running_container(t: dict, target_name: str):
+    if not _container_running(t):
+        print(
+            f"Container {t['container']} is not running. "
+            f"Start it first: ./dockers/manage.py -t {target_name} start",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def stop(args):
@@ -199,7 +247,7 @@ def shell(args):
         "exec",
         "-it",
         "-w",
-        "/home/johan/workspace/clashtui",
+        CONTAINER_WORKDIR,
         *_maybe_user_env(t),
         *extra_args,
         t["container"],
@@ -230,14 +278,247 @@ def clean(args):
         run(["docker", "rmi", t["image"]], check=False)
 
 
+# ── host build & container install/sync ──────────────────────────────
+
+
+def _build_clashtui(t: dict, debug: bool = False) -> tuple[str, str]:
+    """Cross-compile clashtui on the host for the target container."""
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        arch = "x86_64"
+    elif machine in ("aarch64", "arm64"):
+        arch = "aarch64"
+    else:
+        print(f"Unsupported host architecture: {machine}", file=sys.stderr)
+        sys.exit(1)
+
+    libc = t["libc"]
+    if libc == "musl":
+        rust_target = f"{arch}-unknown-linux-musl"
+        zig_target = rust_target
+    elif libc == "gnu":
+        rust_target = f"{arch}-unknown-linux-gnu"
+        zig_target = f"{rust_target}.2.17"
+    else:
+        print(f"Unsupported target libc: {libc}", file=sys.stderr)
+        sys.exit(1)
+
+    profile_dir = "debug" if debug else "release"
+
+    if not shutil.which("cargo") or not shutil.which("zig"):
+        print(
+            "Missing required host tools: install Zig (https://ziglang.org/) "
+            "and cargo-zigbuild (`cargo install cargo-zigbuild`).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    # Probe via `cargo zigbuild --help`: cargo resolves $CARGO_HOME/bin even when
+    # ~/.cargo/bin is not on PATH, and `cargo zigbuild --version` exits with code 2.
+    zigbuild_probe = subprocess.run(
+        ["cargo", "zigbuild", "--help"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if zigbuild_probe.returncode != 0:
+        print(
+            "cargo-zigbuild is not available. Install Zig (https://ziglang.org/) "
+            "and run: cargo install cargo-zigbuild",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    if shutil.which("rustup"):
+        installed = subprocess.run(
+            ["rustup", "target", "list", "--installed"],
+            capture_output=True,
+            text=True,
+        )
+        if installed.returncode != 0:
+            err = installed.stderr.strip() or "Failed to list installed rustup targets"
+            print(err, file=sys.stderr)
+            sys.exit(installed.returncode)
+        if rust_target not in installed.stdout.splitlines():
+            print(f"Adding rustup target: {rust_target}")
+            run(["rustup", "target", "add", rust_target])
+
+    cmd = ["cargo", "zigbuild", "--target", zig_target, "--all-features"]
+    if not debug:
+        cmd.append("--release")
+    print(f"Building clashtui ({zig_target}, {profile_dir})...")
+    run(cmd, cwd=PROJECT_ROOT)
+
+    binary = PROJECT_ROOT / "target" / rust_target / profile_dir / "clashtui"
+    if not binary.is_file() or binary.stat().st_size == 0:
+        print(f"Expected built binary not found or empty: {binary}", file=sys.stderr)
+        sys.exit(1)
+
+    return rust_target, profile_dir
+
+
+def _resolve_container_scope(t: dict, explicit_scope: str | None) -> str:
+    """Resolve install scope ('user' or 'system') from explicit flag or container config.yaml."""
+    if explicit_scope in ("user", "system"):
+        return explicit_scope
+
+    script = r"""
+cfg="${CLASHTUI_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/clashtui}/config.yaml"
+if [ -f "$cfg" ] && grep -q '/\.local/clashtui/' "$cfg"; then
+  printf user
+else
+  printf system
+fi
+"""
+    result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-w",
+            CONTAINER_WORKDIR,
+            *_maybe_user_env(t),
+            t["container"],
+            "sh",
+            "-c",
+            script,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        err = (
+            result.stderr.strip()
+            or f"Failed to detect install scope in {t['container']}"
+        )
+        print(err, file=sys.stderr)
+        sys.exit(result.returncode)
+    return result.stdout.strip()
+
+
+def _sync_container_binary(t: dict, rust_target: str, profile_dir: str, scope: str):
+    """Atomically replace the clashtui binary inside the container."""
+    src = f"{CONTAINER_WORKDIR}/target/{rust_target}/{profile_dir}/clashtui"
+    if scope == "user":
+        home = f"/home/{t['user']}" if "user" in t else "/root"
+        dest = f"{home}/.local/clashtui/bin/clashtui"
+    else:
+        dest = "/opt/clashtui/bin/clashtui"
+
+    script = r"""
+set -eu
+src="$1"; dest="$2"; scope="$3"
+as_scope() {
+  if [ "$scope" = system ] && [ "$(id -u)" -ne 0 ]; then sudo -n -- "$@"; else "$@"; fi
+}
+as_scope mkdir -p "$(dirname "$dest")"
+if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s "$src" "$dest"; then
+  as_scope chmod 755 "$dest"
+else
+  tmp=$(as_scope mktemp "$dest.tmp.XXXXXX")
+  trap 'as_scope rm -f "$tmp"' EXIT
+  as_scope install -m 755 "$src" "$tmp"
+  as_scope mv -f "$tmp" "$dest"
+  trap - EXIT
+fi
+"""
+    run(
+        [
+            "docker",
+            "exec",
+            "-w",
+            CONTAINER_WORKDIR,
+            *_maybe_user_env(t),
+            t["container"],
+            "sh",
+            "-c",
+            script,
+            "_",
+            src,
+            dest,
+            scope,
+        ]
+    )
+    print(f"Synced clashtui binary ({scope}): {dest}")
+
+
+def install_clashtui(args):
+    """Build clashtui on the host, run ./installs/install in the container, and sync binary."""
+    t = _resolve_target(args.target)
+    _require_running_container(t, args.target)
+
+    install_args = list(args.extra or [])
+    passthrough_only = any(
+        a in ("-h", "--help", "-u", "--uninstall") for a in install_args
+    )
+    remote_release = any(
+        a in ("--prerelease", "--version") or a.startswith("--version=")
+        for a in install_args
+    )
+    use_local_build = not passthrough_only and not remote_release
+
+    rust_target = ""
+    profile_dir = ""
+    if use_local_build:
+        rust_target, profile_dir = _build_clashtui(t, debug=args.debug)
+        bin_dir = f"{CONTAINER_WORKDIR}/target/{rust_target}/{profile_dir}"
+        has_contrib_dir = any(
+            a == "--contrib-dir" or a.startswith("--contrib-dir=")
+            for a in install_args
+        )
+        if not has_contrib_dir:
+            install_args = ["--contrib-dir", "./contrib", *install_args]
+    else:
+        bin_dir = ""
+
+    tty_args = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []
+    script = r"""
+bin_dir="$1"; shift
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+if [ -n "$bin_dir" ]; then
+  export PATH="$bin_dir:$PATH"
+fi
+exec ./installs/install "$@"
+"""
+    run(
+        [
+            "docker",
+            "exec",
+            *tty_args,
+            "-w",
+            CONTAINER_WORKDIR,
+            *_maybe_user_env(t),
+            t["container"],
+            "bash",
+            "-c",
+            script,
+            "_",
+            bin_dir,
+            *install_args,
+        ]
+    )
+
+    if use_local_build:
+        explicit = "user" if "--is-user" in install_args else None
+        scope = _resolve_container_scope(t, explicit)
+        _sync_container_binary(t, rust_target, profile_dir, scope)
+
+
+def update_bin(args):
+    """Rebuild clashtui on the host and overwrite the binary inside the container."""
+    t = _resolve_target(args.target)
+    _require_running_container(t, args.target)
+    rust_target, profile_dir = _build_clashtui(t, debug=args.debug)
+    scope = _resolve_container_scope(t, args.scope)
+    _sync_container_binary(t, rust_target, profile_dir, scope)
+
+
 # ── main ─────────────────────────────────────────────────────────────
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Manage clashtui Docker test containers"
-    )
-    parser.add_argument(
+    top = argparse.ArgumentParser(add_help=False)
+    top.add_argument(
         "-t",
         "--target",
         default=DEFAULT_TARGET,
@@ -245,18 +526,29 @@ def main():
         help=f"Target image to use (default: {DEFAULT_TARGET})",
     )
 
+    parser = argparse.ArgumentParser(
+        description="Manage clashtui Docker test containers",
+        parents=[top],
+    )
+
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("list-targets", help="List all available targets")
     sub.add_parser("build", help="Build the Docker image")
 
-    p_start = sub.add_parser("start", help="Start the container (detached)")
-    p_start.add_argument("extra", nargs="*", help="Extra docker run args")
+    sub.add_parser(
+        "start",
+        help="Start the container (detached)",
+        epilog="Extra arguments are forwarded to 'docker run'.",
+    )
 
     sub.add_parser("stop", help="Stop and remove the container")
 
-    p_shell = sub.add_parser("shell", help="Open a shell in the container")
-    p_shell.add_argument("extra", nargs="*", help="Extra docker exec args")
+    sub.add_parser(
+        "shell",
+        help="Open a shell in the container",
+        epilog="Extra arguments are forwarded to 'docker exec'.",
+    )
 
     sub.add_parser("status", help="Show container status (all targets)")
 
@@ -266,11 +558,59 @@ def main():
     p_clean = sub.add_parser("clean", help="Stop container and optionally remove image")
     p_clean.add_argument("--image", action="store_true", help="Also remove the image")
 
-    args = parser.parse_args()
+    p_install = sub.add_parser(
+        "install",
+        help="Build clashtui on host and run ./installs/install in the container",
+        epilog="Extra arguments are forwarded to ./installs/install (use '-- --help' to view installer options).",
+    )
+    p_install.add_argument(
+        "--debug",
+        action="store_true",
+        help="Build debug binary instead of release",
+    )
+
+    p_update_bin = sub.add_parser(
+        "update-bin",
+        help="Rebuild clashtui on host and overwrite binary in the container",
+    )
+    p_update_bin.add_argument(
+        "--debug",
+        action="store_true",
+        help="Build debug binary instead of release",
+    )
+    scope_group = p_update_bin.add_mutually_exclusive_group()
+    scope_group.add_argument(
+        "--is-user",
+        dest="scope",
+        action="store_const",
+        const="user",
+        help="Update user installation (~/.local/clashtui/bin/clashtui)",
+    )
+    scope_group.add_argument(
+        "--system",
+        dest="scope",
+        action="store_const",
+        const="system",
+        help="Update system installation (/opt/clashtui/bin/clashtui)",
+    )
+
+    argv = sys.argv[1:]
+    args, extra = parser.parse_known_args(argv)
+    if extra and extra[0] == "--":
+        extra = extra[1:]
 
     if args.command is None:
+        if extra:
+            parser.error(f"unrecognized arguments: {' '.join(extra)}")
         parser.print_help()
         sys.exit(1)
+
+    top.parse_args(argv[: argv.index(args.command)])
+
+    if args.command in ("start", "shell", "install"):
+        args.extra = extra
+    elif extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
 
     commands = {
         "list-targets": list_targets,
@@ -281,9 +621,16 @@ def main():
         "status": status,
         "logs": logs,
         "clean": clean,
+        "install": install_clashtui,
+        "update-bin": update_bin,
     }
 
-    commands[args.command](args)
+    try:
+        commands[args.command](args)
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)
+    except KeyboardInterrupt:
+        sys.exit(130)
 
 
 if __name__ == "__main__":
