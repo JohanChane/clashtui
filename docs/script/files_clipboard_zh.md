@@ -82,7 +82,7 @@
 ```
 
 注意事项：
-- Unix 默认配置如下（`mode` 默认 `"background"`、`output` 默认 `"error_only"`，成功时静默、桌面打开失败时直接弹窗展示报错诊断）：
+- Unix 默认配置如下（`mode` 默认 `"background"`、`output` 默认 `"error_only"`，成功时静默、桌面打开失败时在界面中展示报错诊断）：
   ```json
   {
     "id": "edit_file",

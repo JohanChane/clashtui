@@ -68,8 +68,8 @@ pub enum OutputMode {
     /// Silent on exit 0; show escaped diagnostics on nonzero exit or execution error.
     #[default]
     ErrorOnly,
-    /// Show escaped output in a popup (or CLI stdout) on both success and failure.
-    Popup,
+    /// Show captured escaped output on both success and failure (or exit status when empty).
+    Show,
     /// Hide captured stdout/stderr on both success and failure.
     Silent,
     /// Forward raw stdout to the host terminal on exit 0 (e.g. OSC 52); show escaped stderr if any.
@@ -174,7 +174,7 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
         );
         if action.cmd.mode == ExecMode::Interactive {
             ensure!(
-                !matches!(action.cmd.output, OutputMode::Popup | OutputMode::RawStdout),
+                !matches!(action.cmd.output, OutputMode::Show | OutputMode::RawStdout),
                 "{field}.cmd.output: interactive commands do not capture output; omit output or use error_only/silent"
             );
         }
@@ -284,11 +284,12 @@ mod tests {
             serde_json::json!({"program":"tool","args":["${root"]}),
             serde_json::json!({"program":"tool","args":[],"timeout_secs":0}),
             serde_json::json!({"program":"tool","args":[],"output":"bad"}),
+            serde_json::json!({"program":"tool","args":[],"output":"popup"}),
             serde_json::json!({"program":"tool","args":[],"output":"terminal"}),
             serde_json::json!({"program":"tool","args":[],"interactive":false}),
             serde_json::json!({"program":"tool","args":[],"mode":"AUTO"}),
             serde_json::json!({"program":"tool","args":[],"mode":true}),
-            serde_json::json!({"program":"tool","args":[],"mode":"interactive","output":"popup"}),
+            serde_json::json!({"program":"tool","args":[],"mode":"interactive","output":"show"}),
             serde_json::json!({"program":"tool","args":[],"mode":"interactive","output":"raw_stdout"}),
         ] {
             assert!(manifest(serde_json::json!([{"id":"test","cmd":cmd}])).is_err());
@@ -327,7 +328,7 @@ mod tests {
             {"id":"start_core","cmd":{"program":"tool","args":[]}},
             {"id":"enable_autostart_core","cmd":{"program":"tool","args":[],"mode":"auto"}},
             {"id":"custom_refresh","refresh_core":true,"cmd":{"program":"tool","args":[],"mode":"interactive"}},
-            {"id":"stop_core","refresh_core":false,"cmd":{"program":"tool","args":[],"output":"popup"}},
+            {"id":"stop_core","refresh_core":false,"cmd":{"program":"tool","args":[],"output":"show"}},
             {"id":"copy","cmd":{"program":"tool","args":[],"output":"raw_stdout"}}
         ]))
         .unwrap();
@@ -341,7 +342,7 @@ mod tests {
         assert_eq!(config.actions[2].cmd.mode, ExecMode::Interactive);
         assert!(config.actions[2].refreshes_core());
 
-        assert_eq!(config.actions[3].cmd.output, OutputMode::Popup);
+        assert_eq!(config.actions[3].cmd.output, OutputMode::Show);
         assert!(!config.actions[3].refreshes_core());
 
         assert_eq!(config.actions[4].cmd.output, OutputMode::RawStdout);
@@ -358,6 +359,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ExecMode::Auto).unwrap(),
             serde_json::json!("auto")
+        );
+        assert_eq!(
+            serde_json::to_value(OutputMode::Show).unwrap(),
+            serde_json::json!("show")
         );
         assert_eq!(
             serde_json::to_value(OutputMode::RawStdout).unwrap(),

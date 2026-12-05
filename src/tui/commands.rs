@@ -454,7 +454,7 @@ pub(in crate::tui) fn present_action(
     };
     let diagnostic = match display {
         OutputMode::Silent | OutputMode::ErrorOnly => return Ok(None),
-        OutputMode::Popup => {
+        OutputMode::Show => {
             let text = output.captured.diagnostic();
             if text.is_empty() {
                 format!("Command exited: {}", output.status)
@@ -591,7 +591,7 @@ mod tests {
             changes_service: false,
         };
         for display in [
-            OutputMode::Popup,
+            OutputMode::Show,
             OutputMode::Silent,
             OutputMode::ErrorOnly,
             OutputMode::RawStdout,

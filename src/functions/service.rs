@@ -354,7 +354,7 @@ fn present_cli_result(core: CoreType, id: &str, result: ActionResult) -> Result<
         let output = scripts::check_process_output(display, process)?;
         match display {
             OutputMode::Silent | OutputMode::ErrorOnly => (),
-            OutputMode::Popup => {
+            OutputMode::Show => {
                 print!("{}", output.captured.diagnostic());
                 std::io::stdout().flush()?;
             }
@@ -485,7 +485,7 @@ mod tests {
         #[cfg(windows)]
         use std::os::windows::process::ExitStatusExt;
         ActionResult::Completed {
-            display: OutputMode::Popup,
+            display: OutputMode::Show,
             process: Ok(ProcessOutput {
                 status: std::process::ExitStatus::from_raw(if success { 0 } else { 256 }),
                 captured: CapturedOutput::default(),
@@ -641,7 +641,7 @@ mod tests {
             vec![Err(anyhow::anyhow!("stop unavailable"))],
             vec![Ok(stop_result(false))],
             vec![Ok(ActionResult::Completed {
-                display: OutputMode::Popup,
+                display: OutputMode::Show,
                 process: Err(CommandError::cancelled()),
             })],
             vec![Ok(stop_result(true)), Err(anyhow::anyhow!("status failed"))],
