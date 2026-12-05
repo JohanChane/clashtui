@@ -10,24 +10,25 @@
 ## Branch Naming Convention
 
 ```
-feature/[issue/discussion-id]-xxx-xxx
-improvement/[issue/discussion-id]-xxx-xxx
-bugfix/[issue/discussion-id]-xxx-xxx
+feature/<short-description>
+improvement/<short-description>
+bugfix/<short-description>
 ```
 
 - `feature` — New features
 - `improvement` — Improvements and optimizations
 - `bugfix` — Bug fixes
-- `[issue/discussion-id]` — Linked Issue or Discussion ID, e.g. `#42`
-- `xxx-xxx` — Short description, separated by hyphens
+- `<short-description>` — Short lowercase description, separated by hyphens
 
 Examples:
 
 ```
-feature/#42-add-proxy-provider
-improvement/#15-refactor-config-parser
-bugfix/#8-fix-dns-leak
+feature/add-proxy-provider
+improvement/refactor-config-parser
+bugfix/fix-dns-leak
 ```
+
+Reference related issues in the PR description or commit message (e.g., `Closes #42`, `Refs #15`) rather than in the branch name.
 
 ## Commit Conventions
 
