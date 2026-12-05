@@ -1,5 +1,4 @@
 mod handler;
-mod update;
 mod utils;
 
 pub use handler::handle_cli;
@@ -27,10 +26,6 @@ pub struct Cmds {
     #[arg(long, short, action=clap::ArgAction::Count)]
     /// increase log level, default is Warning
     pub verbose: u8,
-    #[cfg(feature = "customized-theme")]
-    #[arg(long)]
-    /// allow theme change without restart
-    load_theme_realtime: bool,
 }
 
 /// Parse args, also handle envs(like `CLASHTUI_CONFIG_DIR`)
@@ -48,11 +43,11 @@ pub fn from_env() -> Cmds {
 
 impl Cmds {
     /// Handle `--generate-shell-completion` and internal early-exit subcommands.
-    pub fn handle_early_exit(self) -> Option<Self> {
+    pub fn handle_early_exit(self) -> anyhow::Result<Option<Self>> {
         if let Some(generate_shell_completion) = self.generate_shell_completion {
-            utils::gen_complete(generate_shell_completion);
-            eprint!("generate completion success");
-            return None;
+            utils::gen_complete(generate_shell_completion)?;
+            eprintln!("generate completion success");
+            return Ok(None);
         }
 
         #[cfg(target_os = "macos")]
@@ -61,12 +56,7 @@ impl Cmds {
             std::process::exit(code);
         }
 
-        #[cfg(feature = "customized-theme")]
-        if self.load_theme_realtime {
-            crate::tui::Theme::enable_realtime();
-        }
-
-        Some(self)
+        Ok(Some(self))
     }
 }
 
@@ -90,15 +80,6 @@ pub(crate) enum ArgCommand {
         #[command(subcommand)]
         mode: Option<ModeCommand>,
     },
-    /// check for update
-    Update {
-        /// check ci/alpha release instead
-        #[arg(long, short = 'c')]
-        ci: bool,
-        /// target to check
-        #[command(subcommand)]
-        target: Target,
-    },
     #[cfg(target_os = "macos")]
     #[command(name = "singbox-darwin-run", hide = true)]
     SingboxDarwinRun {
@@ -107,14 +88,6 @@ pub(crate) enum ArgCommand {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-}
-
-#[derive(Debug, clap::Subcommand)]
-pub(crate) enum Target {
-    /// check for ClashTUI
-    Clashtui,
-    /// check for Mihomo
-    Mihomo,
 }
 
 #[derive(clap::Subcommand)]

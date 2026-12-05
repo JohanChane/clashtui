@@ -153,10 +153,6 @@ impl Config {
         self.core_type.store(core.index() as u8, Ordering::Release);
     }
 
-    pub fn save(&self) -> Result<()> {
-        self.data.lock().unwrap().to_file()
-    }
-
     pub fn controller(&self, core: CoreType) -> &str {
         &self.endpoints[core.index()].controller
     }
@@ -295,7 +291,6 @@ fn core_subdir(base: &Path, core_type: CoreType) -> PathBuf {
     base.join(core_type.dir_name())
 }
 
-#[cfg(feature = "customized-theme")]
 pub fn theme_path() -> PathBuf {
     DATA_DIR.get().unwrap().join(defs::THEME_FILE)
 }

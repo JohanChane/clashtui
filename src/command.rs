@@ -459,10 +459,10 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
     }
 }
 
-#[cfg(all(unix, feature = "tui"))]
+#[cfg(unix)]
 pub(crate) use platform::prepare_pipe;
 
-#[cfg(any(all(unix, feature = "tui"), test))]
+#[cfg(any(unix, test))]
 pub(crate) fn notify_signal() {
     platform::notify_signal();
 }
@@ -527,7 +527,6 @@ pub fn shutdown_requested() -> bool {
 pub fn signal_scope(cancel: Arc<AtomicBool>) -> Result<SignalGuard> {
     signal_scope_inner(cancel, Box::new(|| {}))
 }
-#[cfg(feature = "tui")]
 pub(crate) fn signal_scope_with_wake(
     cancel: Arc<AtomicBool>,
     on_wake: impl Fn() + Send + Sync + 'static,
@@ -935,7 +934,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "tui")]
     #[test]
     fn signal_scope_with_wake_notifies_without_cancelling_on_plain_wake() {
         let _serial = SIGNAL_TEST_LOCK

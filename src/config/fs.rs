@@ -5,7 +5,6 @@ pub mod defs {
     pub const DATA_FILE: &str = "clashtui.db";
     pub const CORE_OVERRIDE_FILE: &str = "core_override_config.yaml";
     pub const CORE_OVERRIDE_SINGBOX_FILE: &str = "core_override_config.json";
-    #[cfg(feature = "customized-theme")]
     pub const THEME_FILE: &str = "theme.yaml";
     pub const PROFILES_DIR: &str = "profiles";
     pub const TEMPLATE_DIR: &str = "templates";

@@ -17,7 +17,6 @@ mod widget;
 
 pub use app::App;
 use key::Key;
-pub(crate) use theme::Theme;
 
 pub fn init() -> anyhow::Result<()> {
     key::load()?;

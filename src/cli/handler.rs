@@ -12,7 +12,6 @@ pub fn handle_cli(cmd: Cmds) -> Result<()> {
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         ArgCommand::Service { command } => handle_service(command),
         ArgCommand::Mode { mode } => handle_mode(mode),
-        ArgCommand::Update { ci, target } => super::update::handle_update(ci, target),
         #[cfg(target_os = "macos")]
         ArgCommand::SingboxDarwinRun { .. } => unreachable!(),
     }

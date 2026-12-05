@@ -289,11 +289,6 @@ impl Theme {
         let mut lock = GLOBAL_THEME.write().unwrap();
         let _ = std::mem::replace(&mut *lock, theme);
     }
-
-    pub fn enable_realtime() {
-        // No-op: theme is loaded eagerly via load() in the new design.
-        // Kept for backward compatibility with cli.rs call site.
-    }
 }
 
 impl TryFrom<ThemeFile> for Theme {
@@ -333,7 +328,6 @@ impl TryFrom<ThemeFile> for Theme {
 
 // ---- Loading with old format detection ----
 
-#[cfg(feature = "customized-theme")]
 pub(crate) fn load_theme(path: &std::path::Path) -> anyhow::Result<Theme> {
     use crate::config::CoreType;
 
@@ -378,18 +372,15 @@ pub(crate) fn load_theme(path: &std::path::Path) -> anyhow::Result<Theme> {
 
 impl Theme {
     pub fn load() {
-        #[cfg(feature = "customized-theme")]
-        {
-            let path = crate::config::theme_path();
-            if !path.exists() {
-                return;
-            }
-            match load_theme(&path) {
-                Ok(theme) => Self::set(theme),
-                Err(err) => {
-                    log::warn!("Failed to load theme: {err}");
-                    log::warn!("Falling back to default theme");
-                }
+        let path = crate::config::theme_path();
+        if !path.exists() {
+            return;
+        }
+        match load_theme(&path) {
+            Ok(theme) => Self::set(theme),
+            Err(err) => {
+                log::warn!("Failed to load theme: {err}");
+                log::warn!("Falling back to default theme");
             }
         }
     }

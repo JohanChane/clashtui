@@ -44,13 +44,6 @@ pub mod control {
         )
         .map(|_| ())
     }
-
-    /// Get clash core version
-    ///
-    /// for mihomo, it's like `{"meta": true, "version": "v1.1.1"}`
-    pub fn version() -> Result<String> {
-        request(Method::Get, "/version", None).and_then(|r| r.as_str().map(|s| s.to_owned()))
-    }
 }
 
 pub mod cache {
