@@ -1,11 +1,9 @@
 use super::dev::*;
 use crate::config::{CONFIG, CoreType};
-use crate::functions::restful::types::TunStack;
 use ratatui::{
     text::{Line, Span},
     widgets::{ListItem, Paragraph},
 };
-use strum::VariantArray;
 
 newtype_tab!(SettingsTab(SettingsContent), Settings);
 
@@ -65,6 +63,9 @@ impl SettingsOp {
     }
 }
 
+const DEFAULT_TUN_STACKS: &[&str] = &["Mips", "Mixed", "gVisor", "System"];
+const CUSTOM_TUN_STACK: &str = "Custom...";
+
 fn default_modes() -> Vec<String> {
     vec!["Rule".into(), "Global".into(), "Direct".into()]
 }
@@ -86,6 +87,20 @@ impl SettingsContent {
         } else {
             self.mode_list.clone()
         }
+    }
+
+    fn available_tun_stacks(&self) -> Vec<String> {
+        let mut stacks: Vec<String> = DEFAULT_TUN_STACKS.iter().map(|&s| s.to_owned()).collect();
+        if !self.tun_stack.is_empty()
+            && !self.tun_stack.eq_ignore_ascii_case(CUSTOM_TUN_STACK)
+            && !stacks
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(&self.tun_stack))
+        {
+            stacks.push(self.tun_stack.clone());
+        }
+        stacks.push(CUSTOM_TUN_STACK.to_owned());
+        stacks
     }
 }
 
@@ -214,9 +229,9 @@ impl Page for SettingsContent {
                         .spawn_at(cx);
                     }
                     SettingsOp::TunStackOp => {
-                        let stacks: Vec<String> =
-                            TunStack::VARIANTS.iter().map(ToString::to_string).collect();
-                        let initial = stacks
+                        let stacks = self.available_tun_stacks();
+                        let custom_idx = stacks.len() - 1;
+                        let initial = stacks[..custom_idx]
                             .iter()
                             .position(|s| s.eq_ignore_ascii_case(&self.tun_stack));
                         async move {
@@ -227,8 +242,24 @@ impl Page for SettingsContent {
                                     .await,
                                 or_cancel
                             );
-                            let Some(stack) = stacks.get(idx).cloned() else {
-                                return do_nothing();
+                            let stack = if idx == custom_idx {
+                                let input = tri!(
+                                    Input::new()
+                                        .with_title("Custom TUN Stack".to_owned())
+                                        .send(&ui)
+                                        .await,
+                                    or_cancel
+                                );
+                                let trimmed = input.trim();
+                                if trimmed.is_empty() {
+                                    return do_nothing();
+                                }
+                                trimmed.to_owned()
+                            } else {
+                                let Some(stack) = stacks.get(idx).cloned() else {
+                                    return do_nothing();
+                                };
+                                stack
                             };
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
@@ -406,8 +437,10 @@ impl SettingsContent {
                     let tun_stack = config
                         .tun
                         .as_ref()
-                        .map(|t| t.stack.to_string())
-                        .unwrap_or_else(|| "Mixed".to_owned());
+                        .map(|t| t.stack.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Mixed")
+                        .to_owned();
                     wrapper(move |c: &mut SettingsContent| {
                         c.current_mode = mode;
                         c.mode_list = mode_list;
@@ -459,6 +492,88 @@ mod tests {
 
         settings.mode_list = vec!["Rule".into(), "Proxy".into(), "Direct".into()];
         assert_eq!(settings.available_modes(), vec!["Rule", "Proxy", "Direct"]);
+    }
+
+    #[test]
+    fn available_tun_stacks_includes_presets_deduplicates_current_and_appends_custom() {
+        let mut settings = SettingsContent::default();
+        assert_eq!(
+            settings.available_tun_stacks(),
+            vec!["Mips", "Mixed", "gVisor", "System", "Custom..."]
+        );
+
+        settings.tun_stack = "gvisor".into();
+        assert_eq!(
+            settings.available_tun_stacks(),
+            vec!["Mips", "Mixed", "gVisor", "System", "Custom..."]
+        );
+
+        settings.tun_stack = "FutureStack".into();
+        assert_eq!(
+            settings.available_tun_stacks(),
+            vec![
+                "Mips",
+                "Mixed",
+                "gVisor",
+                "System",
+                "FutureStack",
+                "Custom..."
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn tun_stack_custom_option_opens_input_popup() {
+        use crate::tui::Key;
+        use crate::tui::popup::Route;
+        use crossterm::event::KeyModifiers;
+
+        let (tx, mut rx) = UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let mut commands = crate::tui::commands::Commands::new_for_test(
+            Arc::new(Err("no scripts".into())),
+            tx.clone(),
+            client,
+        );
+        let content = SettingsContent {
+            ops: vec![SettingsOp::TunStackOp],
+            tun_stack: "Mips".into(),
+            ..Default::default()
+        };
+        let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        terminal
+            .draw(|f| host.render(f, f.area(), true, false))
+            .unwrap();
+
+        host.handle_action(Action::Execute, &mut commands);
+        tokio::task::yield_now().await;
+
+        let Some(UiMsg::Popup(mut select_popup)) = rx.try_recv() else {
+            panic!("expected SelectPopup on UiBus");
+        };
+        assert!(matches!(
+            select_popup.handle_key_event(&Key {
+                code: KeyCode::End,
+                modifiers: KeyModifiers::NONE,
+            }),
+            Route::Keep
+        ));
+        assert!(matches!(
+            select_popup.handle_key_event(&Key {
+                code: KeyCode::Enter,
+                modifiers: KeyModifiers::NONE,
+            }),
+            Route::Send
+        ));
+        select_popup.send();
+
+        tokio::task::yield_now().await;
+        let msg = rx
+            .try_recv()
+            .expect("selecting Custom... should push Input popup to UiBus");
+        assert!(matches!(msg, UiMsg::Popup(_)));
     }
 
     #[tokio::test]
