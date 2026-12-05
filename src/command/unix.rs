@@ -1,8 +1,15 @@
 use anyhow::{Context, Result};
 use std::{
     io::{self, IsTerminal},
-    os::unix::process::{CommandExt, ExitStatusExt},
+    os::{
+        fd::AsRawFd,
+        unix::process::{CommandExt, ExitStatusExt},
+    },
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 
 use super::{CommandSpec, Input, ProcessOutputMode};
@@ -183,12 +190,90 @@ pub fn was_interrupted(status: ExitStatus) -> bool {
     status.signal() == Some(libc::SIGINT) || status.code() == Some(128 + libc::SIGINT)
 }
 
+struct SignalWake {
+    read: io::PipeReader,
+    _write: io::PipeWriter,
+}
+
+static SIGNAL_WAKE_INIT: Mutex<()> = Mutex::new(());
+static SIGNAL_WAKE: OnceLock<SignalWake> = OnceLock::new();
+static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
+
+pub fn init_signal_wake() -> io::Result<()> {
+    if WAKE_FD.load(Ordering::Acquire) >= 0 {
+        return Ok(());
+    }
+    let _guard = SIGNAL_WAKE_INIT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if WAKE_FD.load(Ordering::Acquire) >= 0 {
+        return Ok(());
+    }
+    let (read, write) = io::pipe()?;
+    prepare_pipe(&read)?;
+    prepare_pipe(&write)?;
+    let write_fd = write.as_raw_fd();
+    let _ = SIGNAL_WAKE.set(SignalWake {
+        read,
+        _write: write,
+    });
+    WAKE_FD.store(write_fd, Ordering::Release);
+    Ok(())
+}
+
+pub fn notify_signal() {
+    let fd = WAKE_FD.load(Ordering::Acquire);
+    if fd < 0 {
+        return;
+    }
+    let saved = nix::errno::Errno::last_raw();
+    let byte = 1u8;
+    let _ = unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
+    nix::errno::Errno::set_raw(saved);
+}
+
+pub fn wait_signal() {
+    let Some(wake) = SIGNAL_WAKE.get() else {
+        return;
+    };
+    let read_fd = wake.read.as_raw_fd();
+    loop {
+        let mut pfd = libc::pollfd {
+            fd: read_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, -1) };
+        if ready < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            std::thread::sleep(super::POLL_INTERVAL);
+            return;
+        }
+        if ready > 0 {
+            let mut buf = [0u8; 64];
+            loop {
+                let count = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if count > 0 {
+                    continue;
+                }
+                if count < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            return;
+        }
+    }
+}
+
 extern "C" fn receive(signal: libc::c_int) {
-    use std::sync::atomic::Ordering;
     super::INTERRUPTED.store(true, Ordering::Release);
     if signal != libc::SIGINT {
         super::SHUTDOWN.store(true, Ordering::Release);
     }
+    notify_signal();
 }
 
 pub struct Signals(Vec<(libc::c_int, libc::sigaction)>);

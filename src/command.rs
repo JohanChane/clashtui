@@ -7,8 +7,8 @@ use std::{
     path::PathBuf,
     process::ExitStatus,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -459,48 +459,123 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
     }
 }
 
-/// Signals only publish atomic flags. A short-lived monitor forwards them to the
-/// caller's cancellation token without accessing shared pointers in a handler.
+#[cfg(all(unix, feature = "tui"))]
+pub(crate) use platform::prepare_pipe;
+
+#[cfg(any(all(unix, feature = "tui"), test))]
+pub(crate) fn notify_signal() {
+    platform::notify_signal();
+}
+
+struct Subscriber {
+    id: u64,
+    cancel: Arc<AtomicBool>,
+    on_wake: Box<dyn Fn() + Send + Sync>,
+}
+
+static SIGNAL_SUBSCRIBERS: Mutex<Vec<Subscriber>> = Mutex::new(Vec::new());
+static SIGNAL_ROUTER: OnceLock<()> = OnceLock::new();
+static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
+
+fn ensure_signal_router() -> Result<()> {
+    platform::init_signal_wake()?;
+    SIGNAL_ROUTER.get_or_init(|| {
+        thread::Builder::new()
+            .name("clashtui-signals".into())
+            .spawn(signal_router_loop)
+            .expect("spawn signal router thread");
+    });
+    Ok(())
+}
+
+fn signal_router_loop() {
+    loop {
+        let interrupted = INTERRUPTED.swap(false, Ordering::AcqRel);
+        let shutdown = shutdown_requested();
+        {
+            let subscribers = SIGNAL_SUBSCRIBERS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for sub in subscribers.iter() {
+                if interrupted || shutdown {
+                    sub.cancel.store(true, Ordering::Release);
+                }
+                (sub.on_wake)();
+            }
+        }
+        platform::wait_signal();
+    }
+}
+
+fn remove_subscriber(id: u64) {
+    let mut subscribers = SIGNAL_SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    subscribers.retain(|sub| sub.id != id);
+}
+
+/// Signals only publish atomic flags and trigger an async-signal-safe wake.
+/// A single process-wide router forwards them to active subscribers without
+/// polling or accessing locks in a signal handler.
 pub struct SignalGuard {
     registration: Option<platform::Signals>,
-    stop: Arc<AtomicBool>,
-    monitor: Option<thread::JoinHandle<()>>,
+    id: u64,
 }
 pub fn shutdown_requested() -> bool {
     SHUTDOWN.load(Ordering::Acquire)
 }
 pub fn signal_scope(cancel: Arc<AtomicBool>) -> Result<SignalGuard> {
+    signal_scope_inner(cancel, Box::new(|| {}))
+}
+#[cfg(feature = "tui")]
+pub(crate) fn signal_scope_with_wake(
+    cancel: Arc<AtomicBool>,
+    on_wake: impl Fn() + Send + Sync + 'static,
+) -> Result<SignalGuard> {
+    signal_scope_inner(cancel, Box::new(on_wake))
+}
+fn signal_scope_inner(
+    cancel: Arc<AtomicBool>,
+    on_wake: Box<dyn Fn() + Send + Sync>,
+) -> Result<SignalGuard> {
+    ensure_signal_router()?;
     INTERRUPTED.store(false, Ordering::Release);
+    let id = NEXT_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut subscribers = SIGNAL_SUBSCRIBERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        subscribers.push(Subscriber {
+            id,
+            cancel: cancel.clone(),
+            on_wake,
+        });
+    }
+    let registration = match platform::Signals::install() {
+        Ok(registration) => registration,
+        Err(error) => {
+            remove_subscriber(id);
+            return Err(error);
+        }
+    };
     if shutdown_requested() {
         cancel.store(true, Ordering::Release);
-    }
-    let registration = platform::Signals::install()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = stop.clone();
-    let monitor = thread::spawn(move || {
-        loop {
-            if INTERRUPTED.swap(false, Ordering::AcqRel) || shutdown_requested() {
-                cancel.store(true, Ordering::Release);
-            }
-            if stopped.load(Ordering::Acquire) {
-                break;
-            }
-            thread::sleep(POLL_INTERVAL);
+        let subscribers = SIGNAL_SUBSCRIBERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(sub) = subscribers.iter().find(|sub| sub.id == id) {
+            (sub.on_wake)();
         }
-    });
+    }
     Ok(SignalGuard {
         registration: Some(registration),
-        stop,
-        monitor: Some(monitor),
+        id,
     })
 }
 impl Drop for SignalGuard {
     fn drop(&mut self) {
         self.registration.take();
-        self.stop.store(true, Ordering::Release);
-        if let Some(monitor) = self.monitor.take() {
-            let _ = monitor.join();
-        }
+        remove_subscriber(self.id);
     }
 }
 
@@ -826,5 +901,63 @@ mod tests {
             assert_eq!(output.captured.stdout, b"/clashtui-override-home");
             assert_eq!(std::env::var_os("HOME"), Some(parent_home));
         }
+    }
+
+    static SIGNAL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn signal_scope_forwards_interrupt_on_notify_and_drops_immediately() {
+        let _serial = SIGNAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let guard = signal_scope(cancel.clone()).unwrap();
+        assert!(!cancel.load(Ordering::Acquire));
+
+        let wake_start = Instant::now();
+        INTERRUPTED.store(true, Ordering::Release);
+        notify_signal();
+
+        let deadline = wake_start + Duration::from_millis(500);
+        while !cancel.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "signal_scope did not forward INTERRUPTED after notify_signal()"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        let drop_start = Instant::now();
+        drop(guard);
+        assert!(
+            drop_start.elapsed() < Duration::from_millis(100),
+            "SignalGuard drop should not block"
+        );
+    }
+
+    #[cfg(feature = "tui")]
+    #[test]
+    fn signal_scope_with_wake_notifies_without_cancelling_on_plain_wake() {
+        let _serial = SIGNAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let guard = signal_scope_with_wake(cancel.clone(), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+
+        notify_signal();
+        rx.recv_timeout(Duration::from_millis(500))
+            .expect("on_wake should be invoked immediately after notify_signal()");
+        while rx.try_recv().is_ok() {}
+
+        notify_signal();
+        rx.recv_timeout(Duration::from_millis(500))
+            .expect("subsequent notify_signal() should unblock wait_signal() immediately");
+        assert!(!cancel.load(Ordering::Acquire));
+
+        drop(guard);
     }
 }

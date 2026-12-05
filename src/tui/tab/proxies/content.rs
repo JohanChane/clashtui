@@ -188,6 +188,10 @@ impl Page for Proxies {
     const TITLE: &str = "Proxies";
     const TICK: Option<Duration> = Some(Duration::from_secs(5));
 
+    fn tick_enabled(&self) -> bool {
+        monitor::status().ready().is_ok()
+    }
+
     fn is_animating(&self) -> bool {
         self.testing_since.is_some()
     }

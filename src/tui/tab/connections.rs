@@ -247,7 +247,7 @@ impl Page for Connections {
     const TICK: Option<Duration> = Some(Duration::from_secs(1));
 
     fn tick_enabled(&self) -> bool {
-        !self.paused
+        !self.paused && monitor::status().ready().is_ok()
     }
 
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {

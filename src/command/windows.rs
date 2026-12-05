@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitStatus,
     ptr,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 use windows_sys::Win32::{
@@ -31,12 +31,12 @@ use windows_sys::Win32::{
         },
         Pipes::PeekNamedPipe,
         Threading::{
-            CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
             GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
-            ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
-            UpdateProcThreadAttribute, WaitForSingleObject,
+            ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, SetEvent,
+            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -585,15 +585,55 @@ pub fn was_interrupted(status: ExitStatus) -> bool {
     status.code() == Some(0xC000_013Au32 as i32)
 }
 
+static SIGNAL_WAKE_INIT: Mutex<()> = Mutex::new(());
+static SIGNAL_WAKE: OnceLock<isize> = OnceLock::new();
+
+pub fn init_signal_wake() -> io::Result<()> {
+    if SIGNAL_WAKE.get().is_some() {
+        return Ok(());
+    }
+    let _guard = SIGNAL_WAKE_INIT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if SIGNAL_WAKE.get().is_some() {
+        return Ok(());
+    }
+    let handle = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let _ = SIGNAL_WAKE.set(handle as isize);
+    Ok(())
+}
+
+pub fn notify_signal() {
+    if let Some(&handle) = SIGNAL_WAKE.get() {
+        unsafe {
+            SetEvent(handle as HANDLE);
+        }
+    }
+}
+
+pub fn wait_signal() {
+    let Some(&handle) = SIGNAL_WAKE.get() else {
+        return;
+    };
+    if unsafe { WaitForSingleObject(handle as HANDLE, INFINITE) } != WAIT_OBJECT_0 {
+        std::thread::sleep(super::POLL_INTERVAL);
+    }
+}
+
 unsafe extern "system" fn console_control(event: u32) -> i32 {
     use std::sync::atomic::Ordering;
     match event {
         0 | 1 => {
             super::INTERRUPTED.store(true, Ordering::Release);
+            notify_signal();
             1
         }
         2 | 5 | 6 => {
             super::SHUTDOWN.store(true, Ordering::Release);
+            notify_signal();
             1
         }
         _ => 0,

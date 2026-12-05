@@ -64,6 +64,10 @@ impl Page for Status {
     const TITLE: &str = "Status";
     const TICK: Option<Duration> = Some(Duration::from_secs(5));
 
+    fn tick_enabled(&self) -> bool {
+        monitor::status().ready().is_ok()
+    }
+
     fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
         match event {
             Event::Shown

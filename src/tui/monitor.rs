@@ -84,6 +84,11 @@ pub fn status() -> CoreStatus {
     STATUS.read().unwrap().clone()
 }
 
+#[cfg(test)]
+pub(in crate::tui) fn set_status(status: CoreStatus) {
+    *STATUS.write().unwrap() = status;
+}
+
 /// Reasons to wake the background task.
 enum Wake {
     /// A service command ran: publish Unknown and enter the confirmation window.

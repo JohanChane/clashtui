@@ -71,6 +71,9 @@ impl App {
             let mut dirty = true;
             while !QUIT.load(Ordering::Relaxed) && !crate::command::shutdown_requested() {
                 if dirty {
+                    if signals::take_resize() {
+                        terminal.autoresize()?;
+                    }
                     app.sync();
                     terminal.draw(|f| app.render(f))?;
                     dirty = false;

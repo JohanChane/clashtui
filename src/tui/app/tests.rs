@@ -626,13 +626,62 @@ fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
     assert_eq!(monitor::service_status(current), None);
     assert!(!app.commands.is_busy());
 
-    // 8. Idle wakeup schedule: File, Settings, and paused Logs/Connections have no timer (0 fps),
-    // while Status schedules its 5s Tick and bottom notices schedule their exact expiry.
+    // 8. Idle wakeup schedule: while the core is not Ready, all non-CoreSrvCtl tabs have zero
+    // timer wakeups (0 Hz). Once the core becomes Ready, Status/Proxies/Connections resume their
+    // periodic Tick while File, Logs (paused), and Settings stay quiet; bottom notices schedule
+    // their exact expiry.
     app.hub.start();
+    monitor::set_status(event::CoreStatus::Stopped);
+    for offline_tab in [
+        TabTarget::Status,
+        TabTarget::Proxies,
+        TabTarget::Connections,
+        TabTarget::File,
+        TabTarget::Logs,
+        TabTarget::Settings,
+    ] {
+        app.switch_tab(offline_tab as u8);
+        app.sync();
+        assert_eq!(
+            app.next_wakeup(std::time::Instant::now()),
+            None,
+            "{offline_tab:?} should have no timer wakeup while core is not Ready"
+        );
+    }
+
+    let ready = event::CoreStatus::Ready {
+        version: "test".into(),
+    };
+    app.switch_tab(TabTarget::Status as u8);
     app.sync();
+    monitor::set_status(ready.clone());
     let now = std::time::Instant::now();
-    let status_wake = app.next_wakeup(now).expect("Status tab has a 5s tick");
+    app.sync();
+    let status_wake = app
+        .next_wakeup(now)
+        .expect("Status tab should resume its 5s tick once core is Ready");
     assert!(status_wake >= now + std::time::Duration::from_secs(4));
+
+    // Proxies and Connections also resume their ticks when Ready and stop when offline again.
+    for (tab, min_delay) in [
+        (TabTarget::Proxies, std::time::Duration::from_secs(4)),
+        (
+            TabTarget::Connections,
+            std::time::Duration::from_millis(500),
+        ),
+    ] {
+        monitor::set_status(event::CoreStatus::Stopped);
+        app.switch_tab(tab as u8);
+        app.sync();
+        assert_eq!(app.next_wakeup(std::time::Instant::now()), None);
+        monitor::set_status(ready.clone());
+        let now = std::time::Instant::now();
+        app.sync();
+        let wake = app
+            .next_wakeup(now)
+            .unwrap_or_else(|| panic!("{tab:?} should schedule tick when core is Ready"));
+        assert!(wake >= now + min_delay);
+    }
 
     for quiet_tab in [TabTarget::File, TabTarget::Logs, TabTarget::Settings] {
         app.switch_tab(quiet_tab as u8);
