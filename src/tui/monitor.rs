@@ -143,7 +143,7 @@ impl CoreMonitor {
             Err(error) => {
                 log::warn!(
                     "{core}: status_core: {}",
-                    crate::tui::commands::error_text(error)
+                    crate::command::format_error(error)
                 );
             }
         }

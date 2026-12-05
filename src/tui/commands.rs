@@ -430,7 +430,7 @@ pub fn present(
 ) -> Result<Option<&'static str>> {
     match result {
         Ok(result) => present_action(target, result),
-        Err(error) => bail!("{}", error_text(error)),
+        Err(error) => bail!("{}", command::format_error(error)),
     }
 }
 
@@ -466,7 +466,7 @@ pub fn present_action(
             stdout.flush()?;
             let mut text = command::display_output(&output.captured.stderr);
             if output.captured.stderr_truncated {
-                text.push_str("\n[stderr truncated]");
+                text.push_str("\n[output truncated]");
             }
             text
         }
@@ -483,17 +483,6 @@ pub fn present_action(
             "Copy output sent to terminal"
         },
     ))
-}
-pub fn error_text(error: &anyhow::Error) -> String {
-    let mut text = format!("{error:#}");
-    if let Some(error) = error.downcast_ref::<command::CommandError>() {
-        let diagnostic = error.captured.diagnostic();
-        if !diagnostic.is_empty() {
-            text.push('\n');
-            text.push_str(&diagnostic);
-        }
-    }
-    text
 }
 
 #[cfg(test)]

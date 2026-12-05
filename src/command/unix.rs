@@ -143,11 +143,20 @@ impl ProcessGroup {
             return;
         }
         self.terminated = true;
-        unsafe {
+        let term_res = unsafe {
             // SIGTERM lets sudo relay cancellation to its privileged command.
-            libc::kill(-self.pid, libc::SIGTERM);
+            libc::kill(-self.pid, libc::SIGTERM)
+        };
+        if term_res == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let alive = unsafe { libc::kill(-self.pid, 0) };
+            if alive == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                return;
+            }
+        }
         unsafe {
             libc::kill(-self.pid, libc::SIGKILL);
         }
@@ -276,31 +285,60 @@ extern "C" fn receive(signal: libc::c_int) {
     notify_signal();
 }
 
-pub struct Signals(Vec<(libc::c_int, libc::sigaction)>);
+struct SignalRegistry {
+    count: usize,
+    previous: Vec<(libc::c_int, libc::sigaction)>,
+}
+
+static SIGNAL_REGISTRY: Mutex<SignalRegistry> = Mutex::new(SignalRegistry {
+    count: 0,
+    previous: Vec::new(),
+});
+
+pub struct Signals;
 impl Signals {
     pub fn install() -> Result<Self> {
-        let mut registered = Self(Vec::new());
-        for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM] {
-            let mut action = unsafe { std::mem::zeroed::<libc::sigaction>() };
-            let mut old = unsafe { std::mem::zeroed::<libc::sigaction>() };
-            action.sa_sigaction = receive as *const () as usize;
-            action.sa_flags = libc::SA_RESTART;
-            unsafe {
-                libc::sigemptyset(&mut action.sa_mask);
+        let mut registry = SIGNAL_REGISTRY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if registry.count == 0 {
+            let mut saved = Vec::with_capacity(4);
+            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM] {
+                let mut action = unsafe { std::mem::zeroed::<libc::sigaction>() };
+                let mut old = unsafe { std::mem::zeroed::<libc::sigaction>() };
+                action.sa_sigaction = receive as *const () as usize;
+                action.sa_flags = libc::SA_RESTART;
+                unsafe {
+                    libc::sigemptyset(&mut action.sa_mask);
+                }
+                if unsafe { libc::sigaction(signal, &action, &mut old) } != 0 {
+                    let err = io::Error::last_os_error();
+                    for (installed_sig, old_action) in saved {
+                        unsafe {
+                            libc::sigaction(installed_sig, &old_action, std::ptr::null_mut());
+                        }
+                    }
+                    return Err(err.into());
+                }
+                saved.push((signal, old));
             }
-            if unsafe { libc::sigaction(signal, &action, &mut old) } != 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            registered.0.push((signal, old));
+            registry.previous = saved;
         }
-        Ok(registered)
+        registry.count += 1;
+        Ok(Self)
     }
 }
 impl Drop for Signals {
     fn drop(&mut self) {
-        for (signal, old) in &self.0 {
-            unsafe {
-                libc::sigaction(*signal, old, std::ptr::null_mut());
+        let mut registry = SIGNAL_REGISTRY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        registry.count = registry.count.saturating_sub(1);
+        if registry.count == 0 {
+            for (signal, old) in registry.previous.drain(..) {
+                unsafe {
+                    libc::sigaction(signal, &old, std::ptr::null_mut());
+                }
             }
         }
     }

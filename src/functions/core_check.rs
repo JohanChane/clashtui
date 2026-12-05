@@ -66,7 +66,12 @@ pub fn check_rendered_config(core: CoreType, content: &str, cancel: &AtomicBool)
             tmp_path.as_os_str().into(),
         ],
     };
-    let output = command::capture(cfg.bin_path.as_ref(), &args, cancel)?;
+    let output = command::capture(
+        cfg.bin_path.as_ref(),
+        &args,
+        Some(std::time::Duration::from_secs(30)),
+        cancel,
+    )?;
     ensure!(
         output.status.success(),
         "{core} configuration check failed ({}):\n{}",

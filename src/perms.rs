@@ -11,6 +11,14 @@ use {
 };
 
 #[cfg(unix)]
+const SUDO_BATCH_SIZE: usize = 256;
+
+#[cfg(unix)]
+fn confirm_repair(input: &str) -> bool {
+    matches!(input.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
+}
+
+#[cfg(unix)]
 pub fn check_startup_perms() {
     use std::io::{IsTerminal, Write};
 
@@ -39,7 +47,7 @@ pub fn check_startup_perms() {
         let mut input = String::new();
         let _ = std::io::stdin().read_line(&mut input);
 
-        if input.trim().to_lowercase().as_str() != "y" {
+        if !confirm_repair(&input) {
             continue;
         }
 
@@ -52,11 +60,10 @@ pub fn check_startup_perms() {
             let _signals = crate::command::signal_scope(cancel.clone())?;
             repair_file_permissions(dir, &group, &cancel)
         })() {
-            eprintln!("Error: {}", e);
-            use std::io::Read;
+            eprintln!("Error: {}", crate::command::format_error(&e));
             print!("Press Enter to continue...");
             let _ = std::io::stdout().flush();
-            let _ = std::io::stdin().read(&mut [0u8]);
+            let _ = std::io::stdin().read_line(&mut String::new());
         }
     }
 }
@@ -100,63 +107,61 @@ fn has_write_access(path: &Path) -> bool {
 }
 
 #[cfg(unix)]
-fn find_files_not_group_writable(dir: &Path) -> Vec<PathBuf> {
-    let mut result = Vec::new();
+fn collect_non_symlink_entries(dir: &Path, out: &mut Vec<(PathBuf, std::fs::Metadata)>) {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() {
+        return;
+    }
 
-    if let Ok(entries) = std::fs::read_dir(dir) {
+    if dir_meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
-                result.extend(find_files_not_group_writable(&path));
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
             }
-            if let Ok(metadata) = entry.metadata()
-                && metadata.permissions().mode() & 0o0020 == 0
-            {
-                result.push(path);
+            if meta.is_dir() {
+                collect_non_symlink_entries(&path, out);
+            } else {
+                out.push((path, meta));
             }
         }
     }
 
-    if let Ok(metadata) = std::fs::metadata(dir)
-        && metadata.permissions().mode() & 0o0020 == 0
-    {
-        result.push(dir.to_path_buf());
-    }
+    out.push((dir.to_path_buf(), dir_meta));
+}
 
-    result
+#[cfg(unix)]
+fn find_files_not_group_writable(dir: &Path) -> Vec<PathBuf> {
+    let mut entries = Vec::new();
+    collect_non_symlink_entries(dir, &mut entries);
+    entries
+        .into_iter()
+        .filter(|(_, meta)| meta.permissions().mode() & 0o0020 == 0)
+        .map(|(path, _)| path)
+        .collect()
 }
 
 #[cfg(unix)]
 fn find_files_not_in_group(dir: &Path, group_name: &str) -> Vec<PathBuf> {
-    let mut result = Vec::new();
-
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                result.extend(find_files_not_in_group(&path, group_name));
-            }
-            if let Ok(metadata) = entry.metadata()
-                && let Some(group) = Group::from_gid(Gid::from_raw(metadata.gid()))
-                    .ok()
-                    .flatten()
-                && group.name != group_name
-            {
-                result.push(path);
-            }
-        }
-    }
-
-    if let Ok(metadata) = std::fs::metadata(dir)
-        && let Some(group) = Group::from_gid(Gid::from_raw(metadata.gid()))
-            .ok()
-            .flatten()
-        && group.name != group_name
-    {
-        result.push(dir.to_path_buf());
-    }
-
-    result
+    let mut entries = Vec::new();
+    collect_non_symlink_entries(dir, &mut entries);
+    entries
+        .into_iter()
+        .filter(|(_, meta)| {
+            Group::from_gid(Gid::from_raw(meta.gid()))
+                .ok()
+                .flatten()
+                .is_some_and(|group| group.name != group_name)
+        })
+        .map(|(path, _)| path)
+        .collect()
 }
 
 #[cfg(unix)]
@@ -179,23 +184,24 @@ fn repair_sudo_commands(dir: &Path, group_name: &str) -> Vec<Vec<std::ffi::OsStr
         "g+s".into(),
         dir.into(),
     ]];
-    for path in find_files_not_in_group(dir, group_name) {
-        commands.push(vec![
+    let not_in_group = find_files_not_in_group(dir, group_name);
+    for chunk in not_in_group.chunks(SUDO_BATCH_SIZE) {
+        let mut args = Vec::with_capacity(4 + chunk.len());
+        args.extend([
             "--".into(),
             "chown".into(),
             "--".into(),
             format!(":{group_name}").into(),
-            path.into(),
         ]);
+        args.extend(chunk.iter().map(|path| path.as_os_str().to_os_string()));
+        commands.push(args);
     }
-    for path in find_files_not_group_writable(dir) {
-        commands.push(vec![
-            "--".into(),
-            "chmod".into(),
-            "--".into(),
-            "g+w".into(),
-            path.into(),
-        ]);
+    let not_group_writable = find_files_not_group_writable(dir);
+    for chunk in not_group_writable.chunks(SUDO_BATCH_SIZE) {
+        let mut args = Vec::with_capacity(4 + chunk.len());
+        args.extend(["--".into(), "chmod".into(), "--".into(), "g+w".into()]);
+        args.extend(chunk.iter().map(|path| path.as_os_str().to_os_string()));
+        commands.push(args);
     }
     commands
 }
@@ -280,6 +286,71 @@ mod tests {
     }
 
     #[test]
+    fn confirm_repair_defaults_to_yes_and_accepts_yes_variants() {
+        assert!(confirm_repair(""));
+        assert!(confirm_repair("\n"));
+        assert!(confirm_repair("  \r\n"));
+        assert!(confirm_repair("y"));
+        assert!(confirm_repair("Y\n"));
+        assert!(confirm_repair("yes"));
+        assert!(confirm_repair("YES"));
+        assert!(!confirm_repair("n"));
+        assert!(!confirm_repair("no"));
+        assert!(!confirm_repair("maybe"));
+    }
+
+    #[test]
+    fn repair_skips_symlinks_and_batches_paths() {
+        use std::os::unix::fs::symlink;
+
+        let (dir, _cleanup) = make_temp_dir();
+        let (outside, _outside_cleanup) = make_temp_dir();
+        let outside_file = outside.join("secret.txt");
+        std::fs::write(&outside_file, "outside").unwrap();
+        let mut perms = std::fs::metadata(&outside_file).unwrap().permissions();
+        perms.set_mode(0o0600);
+        std::fs::set_permissions(&outside_file, perms).unwrap();
+
+        let file1 = dir.join("a.txt");
+        let file2 = dir.join("b.txt");
+        for p in [&file1, &file2] {
+            std::fs::write(p, "data").unwrap();
+            let mut p_perms = std::fs::metadata(p).unwrap().permissions();
+            p_perms.set_mode(0o0644);
+            std::fs::set_permissions(p, p_perms).unwrap();
+        }
+        let file_link = dir.join("link_file");
+        let dir_link = dir.join("link_dir");
+        symlink(&outside_file, &file_link).unwrap();
+        symlink(&outside, &dir_link).unwrap();
+
+        let not_writable = find_files_not_group_writable(&dir);
+        assert!(not_writable.contains(&file1));
+        assert!(not_writable.contains(&file2));
+        assert!(!not_writable.contains(&file_link));
+        assert!(!not_writable.contains(&dir_link));
+        assert!(!not_writable.contains(&outside_file));
+
+        let commands = repair_sudo_commands(&dir, "nonexistent_group_for_arg_check");
+        let chown_cmds: Vec<_> = commands
+            .iter()
+            .filter(|args| args.get(1).is_some_and(|p| p == "chown"))
+            .collect();
+        let chmod_gw_cmds: Vec<_> = commands
+            .iter()
+            .filter(|args| {
+                args.get(1).is_some_and(|p| p == "chmod") && args.get(3).is_some_and(|m| m == "g+w")
+            })
+            .collect();
+        assert_eq!(chown_cmds.len(), 1, "expected single batched chown");
+        assert_eq!(chmod_gw_cmds.len(), 1, "expected single batched chmod g+w");
+        assert!(chown_cmds[0][4..].contains(&file1.as_os_str().to_os_string()));
+        assert!(chown_cmds[0][4..].contains(&file2.as_os_str().to_os_string()));
+        assert!(chmod_gw_cmds[0][4..].contains(&file1.as_os_str().to_os_string()));
+        assert!(chmod_gw_cmds[0][4..].contains(&file2.as_os_str().to_os_string()));
+    }
+
+    #[test]
     fn repair_commands_place_option_terminator_before_mode_and_work_with_host_chmod() {
         let (dir, _cleanup) = make_temp_dir();
         let file = dir.join("cache.db");
@@ -299,35 +370,31 @@ mod tests {
                 dir.as_os_str().to_os_string(),
             ]
         );
-        let chown_file = commands
+        let chown_cmd = commands
             .iter()
             .find(|args| {
                 args.get(1).is_some_and(|p| p == "chown")
-                    && args.last() == Some(&file.as_os_str().to_os_string())
+                    && args[4..].contains(&file.as_os_str().to_os_string())
             })
             .expect("expected chown for mismatched group");
-        assert_eq!(
-            chown_file,
-            &vec![
-                std::ffi::OsString::from("--"),
-                "chown".into(),
-                "--".into(),
-                ":nonexistent_group_for_arg_check".into(),
-                file.as_os_str().to_os_string(),
-            ]
-        );
-        let chmod_file = commands
+        assert_eq!(chown_cmd[0], "--");
+        assert_eq!(chown_cmd[1], "chown");
+        assert_eq!(chown_cmd[2], "--");
+        assert_eq!(chown_cmd[3], ":nonexistent_group_for_arg_check");
+
+        let chmod_cmd = commands
             .iter()
             .find(|args| {
                 args.get(1).is_some_and(|p| p == "chmod")
-                    && args.last() == Some(&file.as_os_str().to_os_string())
+                    && args.get(3).is_some_and(|m| m == "g+w")
+                    && args[4..].contains(&file.as_os_str().to_os_string())
             })
             .expect("expected chmod g+w for non-group-writable file");
-        assert_eq!(chmod_file[2], "--");
-        assert_eq!(chmod_file[3], "g+w");
+        assert_eq!(chmod_cmd[2], "--");
+        assert_eq!(chmod_cmd[3], "g+w");
 
-        let status = std::process::Command::new(&chmod_file[1])
-            .args(&chmod_file[2..])
+        let status = std::process::Command::new(&chmod_cmd[1])
+            .args(&chmod_cmd[2..])
             .status()
             .unwrap();
         assert!(status.success(), "host chmod failed: {status}");

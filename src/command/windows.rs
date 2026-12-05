@@ -335,17 +335,21 @@ impl SpawnedProcess {
         let (group, job_name) = create_managed_job()?;
 
         // Bundled UAC scripts pass CLASHTUI_PROCESS_JOB to their elevated process, which must
-        // join the same Job before any service operation.
+        // join the same Job before any service operation. Detached desktop openers/editors
+        // (`keep_children_on_success`) must not inherit this internal variable.
         let inherited_env = std::env::vars_os()
             .map(|(k, v)| (k.encode_wide().collect(), v.encode_wide().collect()));
-        let mut override_env: Vec<(Vec<u16>, Vec<u16>)> = Vec::with_capacity(spec.envs.len() + 1);
+        let mut override_env: Vec<(Vec<u16>, Vec<u16>)> =
+            Vec::with_capacity(spec.envs.len() + usize::from(!spec.keep_children_on_success));
         for (k, v) in &spec.envs {
             override_env.push((k.encode_wide().collect(), v.encode_wide().collect()));
         }
-        override_env.push((
-            "CLASHTUI_PROCESS_JOB".encode_utf16().collect(),
-            job_name.encode_utf16().collect(),
-        ));
+        if !spec.keep_children_on_success {
+            override_env.push((
+                "CLASHTUI_PROCESS_JOB".encode_utf16().collect(),
+                job_name.encode_utf16().collect(),
+            ));
+        }
         let env_block = encode_env_block(inherited_env, override_env)?;
 
         let (process, thread, parent_stdin, parent_stdout, parent_stderr) = {

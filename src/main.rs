@@ -1,7 +1,7 @@
 mod cli;
 mod command;
 mod config;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod darwin_dns;
 mod functions;
 mod perms;
@@ -55,25 +55,28 @@ fn main() {
         Ok(Some(cmd)) => cmd,
         Ok(None) => return,
         Err(e) => {
-            eprintln!("Error: {e:#}");
+            eprintln!("Error: {}", command::format_error(&e));
             std::process::exit(1);
         }
     };
 
     if let Err(e) = config::init(cmd.config_dir.clone()) {
-        eprintln!("Error: Failed to load config: {e:#}");
+        eprintln!(
+            "Error: Failed to load config: {}",
+            command::format_error(&e)
+        );
         std::process::exit(1);
     }
 
     if let Err(e) = init_logger(cmd.command.is_some(), cmd.verbose) {
-        eprintln!("Error: {e:#}");
+        eprintln!("Error: {}", command::format_error(&e));
         std::process::exit(1);
     }
 
     // Handle CLI subcommands (profile, service, mode)
     if cmd.command.is_some() {
         if let Err(e) = cli::handle_cli(cmd) {
-            eprintln!("Error: {e:#}");
+            eprintln!("Error: {}", command::format_error(&e));
             std::process::exit(1);
         }
         return;
@@ -82,7 +85,10 @@ fn main() {
     perms::check_startup_perms();
 
     if let Err(e) = tui::init() {
-        eprintln!("Error: Failed to initialize TUI: {e:#}");
+        eprintln!(
+            "Error: Failed to initialize TUI: {}",
+            command::format_error(&e)
+        );
         std::process::exit(1);
     }
 
@@ -90,11 +96,14 @@ fn main() {
     let restore_res = tui::restore();
 
     if let Err(e) = serve_res {
-        eprintln!("Error: {e:#}");
+        eprintln!("Error: {}", command::format_error(&e));
         std::process::exit(1);
     }
     if let Err(e) = restore_res {
-        eprintln!("Error: Failed to restore terminal: {e:#}");
+        eprintln!(
+            "Error: Failed to restore terminal: {}",
+            command::format_error(&e)
+        );
         std::process::exit(1);
     }
 }

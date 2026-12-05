@@ -42,6 +42,58 @@ pub struct CommandSpec {
     pub keep_children_on_success: bool,
 }
 
+impl CommandSpec {
+    pub fn new(
+        program: impl Into<OsString>,
+        args: impl IntoIterator<Item = impl Into<OsString>>,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            args: args.into_iter().map(Into::into).collect(),
+            cwd: None,
+            envs: Vec::new(),
+            stdin: Input::Closed,
+            output: ProcessOutputMode::Capture {
+                stdout_limit: OUTPUT_LIMIT,
+                stderr_limit: OUTPUT_LIMIT,
+                fail_on_stdout_overflow: false,
+            },
+            timeout: None,
+            keep_children_on_success: false,
+        }
+    }
+
+    pub fn cwd(mut self, cwd: PathBuf) -> Self {
+        self.cwd = Some(cwd);
+        self
+    }
+
+    pub fn env(mut self, key: impl Into<OsString>, val: impl Into<OsString>) -> Self {
+        self.envs.push((key.into(), val.into()));
+        self
+    }
+
+    pub fn stdin(mut self, stdin: Input) -> Self {
+        self.stdin = stdin;
+        self
+    }
+
+    pub fn output(mut self, output: ProcessOutputMode) -> Self {
+        self.output = output;
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn keep_children(mut self, keep: bool) -> Self {
+        self.keep_children_on_success = keep;
+        self
+    }
+}
+
 #[derive(Debug)]
 pub enum Input {
     Inherit,
@@ -144,23 +196,11 @@ pub type CommandResult<T> = std::result::Result<T, CommandError>;
 pub fn capture(
     program: &OsStr,
     args: &[OsString],
+    timeout: Option<Duration>,
     cancel: &AtomicBool,
 ) -> CommandResult<ProcessOutput> {
     run(
-        CommandSpec {
-            program: program.into(),
-            args: args.into(),
-            cwd: None,
-            envs: Vec::new(),
-            stdin: Input::Closed,
-            output: ProcessOutputMode::Capture {
-                stdout_limit: OUTPUT_LIMIT,
-                stderr_limit: OUTPUT_LIMIT,
-                fail_on_stdout_overflow: false,
-            },
-            timeout: None,
-            keep_children_on_success: false,
-        },
+        CommandSpec::new(program, args.iter().cloned()).timeout(timeout),
         cancel,
     )
 }
@@ -172,16 +212,9 @@ pub fn inherit(
     cancel: &AtomicBool,
 ) -> CommandResult<ExitStatus> {
     run(
-        CommandSpec {
-            program: program.into(),
-            args: args.into(),
-            cwd: None,
-            envs: Vec::new(),
-            stdin: Input::Inherit,
-            output: ProcessOutputMode::Inherit,
-            timeout: None,
-            keep_children_on_success: false,
-        },
+        CommandSpec::new(program, args.iter().cloned())
+            .stdin(Input::Inherit)
+            .output(ProcessOutputMode::Inherit),
         cancel,
     )
     .map(|output| output.status)
@@ -419,9 +452,9 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
     }
     if result.is_err() {
         cancel_write.store(true, Ordering::Release);
-        status = status.or_else(|| child.terminate());
         // Always clean the managed group even if try_wait already reaped the parent.
-        child.terminate();
+        let terminated = child.terminate();
+        status = status.or(terminated);
         if let Some(out) = &mut stdout
             && let Err(error) = out.finish()
         {
@@ -593,16 +626,34 @@ pub fn display_output(bytes: &[u8]) -> String {
 
 impl CapturedOutput {
     pub fn diagnostic(&self) -> String {
-        let mut text = format!(
-            "{}{}",
-            display_output(&self.stdout),
-            display_output(&self.stderr)
-        );
+        let stdout = display_output(&self.stdout);
+        let stderr = display_output(&self.stderr);
+        let mut text = String::with_capacity(stdout.len() + stderr.len() + 20);
+        text.push_str(&stdout);
+        if !stdout.is_empty() && !stderr.is_empty() && !stdout.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&stderr);
         if self.stdout_truncated || self.stderr_truncated {
             text.push_str("\n[output truncated]");
         }
         text
     }
+}
+
+pub fn format_error(error: &anyhow::Error) -> String {
+    let mut text = format!("{error:#}");
+    for cause in error.chain() {
+        if let Some(cmd_err) = cause.downcast_ref::<CommandError>() {
+            let diagnostic = cmd_err.captured.diagnostic();
+            if !diagnostic.is_empty() && !text.contains(&diagnostic) {
+                text.push('\n');
+                text.push_str(&diagnostic);
+            }
+            break;
+        }
+    }
+    text
 }
 
 #[cfg(test)]
@@ -957,5 +1008,88 @@ mod tests {
         assert!(!cancel.load(Ordering::Acquire));
 
         drop(guard);
+    }
+
+    #[test]
+    fn diagnostic_separates_stdout_and_stderr_without_trailing_newline() {
+        let out = CapturedOutput {
+            stdout: b"out".to_vec(),
+            stderr: b"err".to_vec(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        };
+        assert_eq!(out.diagnostic(), "out\nerr");
+
+        let out_nl = CapturedOutput {
+            stdout: b"out\n".to_vec(),
+            stderr: b"err".to_vec(),
+            stdout_truncated: false,
+            stderr_truncated: true,
+        };
+        assert_eq!(out_nl.diagnostic(), "out\nerr\n[output truncated]");
+    }
+
+    #[test]
+    fn format_error_appends_command_diagnostic_once_through_context_chain() {
+        let mut cmd_err = CommandError::new(CommandErrorKind::TimedOut, None);
+        cmd_err.captured = CapturedOutput {
+            stdout: b"line1".to_vec(),
+            stderr: b"line2".to_vec(),
+            ..Default::default()
+        };
+        let err = anyhow::Error::new(cmd_err).context("outer context");
+        let text = format_error(&err);
+        assert_eq!(text, "outer context: Command timed out\nline1\nline2");
+
+        // If diagnostic is already present in the message, do not duplicate it.
+        let mut cmd_err2 = CommandError::new(CommandErrorKind::Io, None);
+        cmd_err2.captured = CapturedOutput {
+            stderr: b"already shown".to_vec(),
+            ..Default::default()
+        };
+        let err2 = anyhow::Error::new(cmd_err2).context("failed: already shown");
+        assert_eq!(
+            format_error(&err2),
+            "failed: already shown: Command I/O failed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normal_exit_reaps_without_50ms_terminate_delay() {
+        let start = Instant::now();
+        for _ in 0..5 {
+            let output = execute(command("true")).unwrap();
+            assert!(output.status.success());
+        }
+        // Previously each normal exit slept 50ms in ProcessGroup::terminate (250ms+ total).
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "5 trivial commands took too long: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multiple_signal_guards_drop_safely_out_of_order() {
+        let _serial = SIGNAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cancel1 = Arc::new(AtomicBool::new(false));
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let guard1 = signal_scope(cancel1.clone()).unwrap();
+        let guard2 = signal_scope(cancel2.clone()).unwrap();
+
+        // Drop first guard before second (non-LIFO order); second must still receive signals.
+        drop(guard1);
+        INTERRUPTED.store(true, Ordering::Release);
+        notify_signal();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while !cancel2.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(guard2);
     }
 }

@@ -219,7 +219,6 @@ impl ScriptConfig {
             .map(|arg| context.expand(arg).map(Into::into))
             .collect::<Result<_>>()?;
         let script_dir: OsString = context.expand("${root}")?.into();
-        let envs = vec![(OsString::from(SCRIPT_DIR_ENV), script_dir)];
         let timeout = action.cmd.timeout_secs.map(Duration::from_secs);
         let capture_output = ProcessOutputMode::Capture {
             stdout_limit: if !status && action.cmd.output == OutputMode::Terminal {
@@ -237,16 +236,13 @@ impl ScriptConfig {
         if status {
             let process = run(
                 RunMode::Capture,
-                CommandSpec {
-                    program,
-                    args,
-                    cwd: Some(self.root.clone()),
-                    envs,
-                    stdin: Input::Closed,
-                    output: capture_output,
-                    timeout,
-                    keep_children_on_success: action.cmd.keep_children_on_success,
-                },
+                CommandSpec::new(program, args)
+                    .cwd(self.root.clone())
+                    .env(SCRIPT_DIR_ENV, script_dir)
+                    .stdin(Input::Closed)
+                    .output(capture_output)
+                    .timeout(timeout)
+                    .keep_children(action.cmd.keep_children_on_success),
             );
             let output = process?;
             ensure!(
@@ -277,16 +273,13 @@ impl ScriptConfig {
                 };
                 let process = run(
                     RunMode::Capture,
-                    CommandSpec {
-                        program,
-                        args,
-                        cwd: Some(self.root.clone()),
-                        envs,
-                        stdin,
-                        output: capture_output,
-                        timeout,
-                        keep_children_on_success: action.cmd.keep_children_on_success,
-                    },
+                    CommandSpec::new(program, args)
+                        .cwd(self.root.clone())
+                        .env(SCRIPT_DIR_ENV, script_dir)
+                        .stdin(stdin)
+                        .output(capture_output)
+                        .timeout(timeout)
+                        .keep_children(action.cmd.keep_children_on_success),
                 );
                 Ok(ActionResult::Completed {
                     display: action.cmd.output,
@@ -300,16 +293,13 @@ impl ScriptConfig {
                 };
                 let process = run(
                     RunMode::Interactive { escalated: false },
-                    CommandSpec {
-                        program,
-                        args,
-                        cwd: Some(self.root.clone()),
-                        envs,
-                        stdin,
-                        output: ProcessOutputMode::Inherit,
-                        timeout,
-                        keep_children_on_success: action.cmd.keep_children_on_success,
-                    },
+                    CommandSpec::new(program, args)
+                        .cwd(self.root.clone())
+                        .env(SCRIPT_DIR_ENV, script_dir)
+                        .stdin(stdin)
+                        .output(ProcessOutputMode::Inherit)
+                        .timeout(timeout)
+                        .keep_children(action.cmd.keep_children_on_success),
                 );
                 Ok(ActionResult::Completed {
                     display: OutputMode::Silent,
@@ -321,16 +311,13 @@ impl ScriptConfig {
                     !matches!(request, ActionRequest::Copy(_)),
                     "copy does not support interactive: \"auto\""
                 );
-                let capture_spec = CommandSpec {
-                    program: program.clone(),
-                    args: args.clone(),
-                    cwd: Some(self.root.clone()),
-                    envs: envs.clone(),
-                    stdin: Input::Closed,
-                    output: capture_output,
-                    timeout,
-                    keep_children_on_success: action.cmd.keep_children_on_success,
-                };
+                let capture_spec = CommandSpec::new(program.clone(), args.clone())
+                    .cwd(self.root.clone())
+                    .env(SCRIPT_DIR_ENV, script_dir.clone())
+                    .stdin(Input::Closed)
+                    .output(capture_output)
+                    .timeout(timeout)
+                    .keep_children(action.cmd.keep_children_on_success);
                 match run(RunMode::Capture, capture_spec) {
                     Ok(out) if out.status.code() == Some(AUTH_REQUIRED_EXIT_CODE) => {
                         if cancel.load(Ordering::Acquire) {
@@ -350,16 +337,13 @@ impl ScriptConfig {
                                 process: Err(error),
                             });
                         }
-                        let inherit_spec = CommandSpec {
-                            program,
-                            args,
-                            cwd: Some(self.root.clone()),
-                            envs,
-                            stdin: Input::Inherit,
-                            output: ProcessOutputMode::Inherit,
-                            timeout,
-                            keep_children_on_success: action.cmd.keep_children_on_success,
-                        };
+                        let inherit_spec = CommandSpec::new(program, args)
+                            .cwd(self.root.clone())
+                            .env(SCRIPT_DIR_ENV, script_dir)
+                            .stdin(Input::Inherit)
+                            .output(ProcessOutputMode::Inherit)
+                            .timeout(timeout)
+                            .keep_children(action.cmd.keep_children_on_success);
                         let attempt2 = run(RunMode::Interactive { escalated: true }, inherit_spec);
                         Ok(ActionResult::Completed {
                             display: OutputMode::Silent,

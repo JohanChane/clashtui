@@ -355,7 +355,7 @@ impl App {
                     )),
                 }
             }
-            Err(error) => Confirm::err(commands::error_text(error)),
+            Err(error) => Confirm::err(crate::command::format_error(error)),
         }
     }
 
@@ -409,7 +409,7 @@ impl App {
                             .with_prompt(name.clone())
                             .build_and_send();
                     }
-                    Err(error) => Confirm::err(commands::error_text(error)),
+                    Err(error) => Confirm::err(crate::command::format_error(error)),
                 },
                 CommandEvent::Failed { error, .. } => Confirm::err(error.clone()),
                 CommandEvent::Status { core, result, .. } => {
@@ -466,7 +466,7 @@ impl App {
             }
             Err(error) => Confirm::err(format!(
                 "Failed to switch core to {dst}: {}",
-                commands::error_text(error)
+                crate::command::format_error(error)
             )),
         }
     }
