@@ -78,6 +78,69 @@ impl crate::tui::tab::TuiTab for FileTab {
     }
 }
 
+pub(super) fn visible_indices(items: &[String], filter: &Filter) -> Vec<usize> {
+    filter::visible_indices(items, |name| filter.matches(name))
+}
+
+pub(super) fn finder_items(items: &[String], filter: &Filter) -> Vec<String> {
+    visible_indices(items, filter)
+        .into_iter()
+        .map(|idx| items[idx].clone())
+        .collect()
+}
+
+pub(super) fn selected_name<'a>(
+    items: &'a [String],
+    filter: &Filter,
+    state: &ListState,
+) -> Option<&'a str> {
+    let visible = visible_indices(items, filter);
+    filter::selected_visible_index(state.selected(), &visible)
+        .and_then(|idx| items.get(idx))
+        .map(String::as_str)
+}
+
+pub(super) fn apply_finder_target(
+    items: &[String],
+    filter: &Filter,
+    jump_target: &mut Option<String>,
+    state: &mut ListState,
+) -> Vec<usize> {
+    let visible = visible_indices(items, filter);
+    if let Some(name) = jump_target.take()
+        && let Some(src_index) = items.iter().position(|item| item == &name)
+        && let Some(vis_index) = filter::visible_position(&visible, src_index)
+    {
+        state.select(Some(vis_index));
+    }
+    filter::clamp_list_state(state, visible.len());
+    visible
+}
+
+pub(super) async fn prompt_filter<P: 'static>(
+    ui: UiTx,
+    set: fn(&mut P, Filter),
+) -> crate::tui::page::CallBack<P> {
+    let filter = tri!(Input::prompt_filter(&ui).await, or_cancel);
+    wrapper(move |page: &mut P| set(page, filter))
+}
+
+pub(super) async fn prompt_find<P: 'static>(
+    title: &'static str,
+    items: Vec<String>,
+    ui: UiTx,
+    set_target: fn(&mut P, Option<String>),
+) -> crate::tui::page::CallBack<P> {
+    let selected = FzfFinder::new(items.clone())
+        .with_title(title)
+        .send(&ui)
+        .await
+        .unwrap_or_default();
+    wrapper(move |page: &mut P| {
+        set_target(page, selected.and_then(|pos| items.get(pos).cloned()));
+    })
+}
+
 pub(super) fn path_text(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }

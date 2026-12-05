@@ -142,13 +142,32 @@ fn offline_profile_apply_shows_bottom_notice_without_popup() {
 
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
     terminal.draw(|f| h.app.render(f)).unwrap();
-    let bottom_row = buffer_row(&terminal, 9);
-    assert!(bottom_row.contains(expected), "bottom row: {bottom_row:?}");
+    let row = buffer_row(&terminal, 9);
+    assert!(
+        row.starts_with(&format!("└ {expected} ─")),
+        "bottom row: {row:?}"
+    );
+    assert!(row.ends_with('┘'), "bottom row: {row:?}");
 
-    // Expired notice is cleared during sync.
+    // Switch to Logs tab: notice stays embedded bottom-left without erasing right-aligned state.
+    h.app.switch_tab(TabTarget::Logs as u8);
+    terminal.draw(|f| h.app.render(f)).unwrap();
+    let row = buffer_row(&terminal, 9);
+    assert!(
+        row.starts_with(&format!("└ {expected} ─")),
+        "bottom row: {row:?}"
+    );
+    assert!(row.ends_with("─  PAUSED  info ┘"), "bottom row: {row:?}");
+
+    // Expired notice is cleared during sync and restores the bottom border.
     h.app.notice = Some((expected.into(), Instant::now() - Duration::from_secs(1)));
     h.app.sync();
     assert!(h.app.notice.is_none());
+    terminal.draw(|f| h.app.render(f)).unwrap();
+    let row = buffer_row(&terminal, 9);
+    assert!(row.starts_with("└─"), "bottom row: {row:?}");
+    assert!(!row.contains(expected), "bottom row: {row:?}");
+    assert!(row.ends_with("─  PAUSED  info ┘"), "bottom row: {row:?}");
 }
 
 fn resolve_global(map: &Keymaps, keys: &[&str]) -> Option<AppAction> {

@@ -13,7 +13,7 @@ use crate::tui::bus::UiTx;
 use crate::tui::event::Event;
 use crate::tui::monitor::{MonitorView, PollScope};
 
-type CallBack<P> = Box<dyn FnOnce(&mut P) + Send>;
+pub(in crate::tui) type CallBack<P> = Box<dyn FnOnce(&mut P) + Send>;
 pub(in crate::tui) type FutureSet<P> = tokio::task::JoinSet<CallBack<P>>;
 
 /// Read-only context passed into [`Page::render`].

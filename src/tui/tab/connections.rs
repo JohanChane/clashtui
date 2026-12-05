@@ -346,12 +346,9 @@ impl Page for Connections {
             Action::Search => {
                 let ui = cx.ui().clone();
                 async move {
-                    let query = tri!(
-                        Input::new().with_title("Filter".to_owned()).send(&ui).await,
-                        or_cancel
-                    );
+                    let filter = tri!(Input::prompt_filter(&ui).await, or_cancel);
                     wrapper(move |content: &mut Connections| {
-                        content.filter.set(query);
+                        content.filter = filter;
                     })
                 }
                 .spawn_at(cx);
@@ -360,12 +357,7 @@ impl Page for Connections {
                 self.paused = !self.paused;
             }
             Action::FzfFind => {
-                let ids: Vec<_> = self.display_rows.iter().map(|r| r.id.clone()).collect();
-                let names: Vec<String> = self
-                    .display_rows
-                    .iter()
-                    .map(|r| format!("{} | {} | {}", r.host, r.rule, r.chains))
-                    .collect();
+                let (names, ids) = self.finder_snapshot();
                 let ui = cx.ui().clone();
                 async move {
                     let selected = FzfFinder::new(names)
@@ -376,7 +368,6 @@ impl Page for Connections {
                     wrapper(move |content: &mut Connections| {
                         if let Some(id) = selected.and_then(|pos| ids.get(pos)) {
                             content.jump_target = Some(id.clone());
-                            content.filter.clear();
                         }
                     })
                 }
@@ -463,9 +454,9 @@ impl Page for Connections {
         };
 
         let block = Footer::new()
-            .right_text(count_text)
             .filter(&self.filter)
             .paused(self.paused)
+            .right_text(count_text)
             .apply(base_block, cx.notice_active);
 
         let header_style = section.border;
@@ -512,6 +503,19 @@ impl Connections {
                 r.id.as_str(),
             ])
         })
+    }
+
+    fn finder_snapshot(&self) -> (Vec<String>, Vec<String>) {
+        self.visible_indices()
+            .into_iter()
+            .map(|idx| {
+                let r = &self.display_rows[idx];
+                (
+                    format!("{} | {} | {}", r.host, r.rule, r.chains),
+                    r.id.clone(),
+                )
+            })
+            .unzip()
     }
 
     fn selected_row(&self, state: &TableState) -> Option<&DisplayRow> {
@@ -722,6 +726,38 @@ mod tests {
     }
 
     #[test]
+    fn filtered_finder_scopes_candidates_preserves_filter_and_selects_visible_row() {
+        let mut r0 = row("c0");
+        r0.host = "other.example:443".into();
+        let mut r1 = row("c1");
+        r1.host = "API.GitHub.com:443".into();
+        let mut r2 = row("c2");
+        r2.host = "other2.example:80".into();
+        let mut r3 = row("c3");
+        r3.host = "raw.github.com:443".into();
+
+        let mut content = Connections {
+            display_rows: vec![r0, r1, r2, r3],
+            filter: Filter::new("github"),
+            ..Connections::default()
+        };
+        let (names, ids) = content.finder_snapshot();
+        assert_eq!(ids, vec!["c1", "c3"]);
+        assert_eq!(names.len(), 2);
+
+        let mut state = TableState::default();
+        content.jump_target = Some(ids[1].clone());
+        let visible = content.visible_indices();
+        content.apply_finder_target(&visible, &mut state);
+        assert_eq!(content.filter.raw(), "github");
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(
+            content.selected_row(&state).map(|r| r.id.as_str()),
+            Some("c3")
+        );
+    }
+
+    #[test]
     fn filtered_selection_targets_visible_connection_and_preserves_scroll_offset() {
         let mut content = Connections::default();
         content.update_snapshot(
@@ -815,5 +851,73 @@ mod tests {
         host.deliver(&Event::Shown);
         assert!(host.page().last_bytes.is_empty());
         assert!(host.page().display_rows.is_empty());
+    }
+
+    #[test]
+    fn footer_separates_reversed_badges_from_plain_count_and_handles_empty_error() {
+        use ratatui::style::Modifier;
+
+        let mut filter = Filter::default();
+        filter.set("same");
+        let mut content = Connections {
+            display_rows: vec![row("1"), row("2")],
+            filter,
+            paused: true,
+            sort_state: SortState {
+                column: Some(SortColumn::DlSpeed),
+                direction: SortDirection::Descending,
+            },
+            ..Connections::default()
+        };
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut state = TableState::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|f| content.render(f, f.area(), &mut state, true, &cx))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        assert!(
+            bottom.ends_with("─  / same   PAUSED  2/2 conns (DL ▼) ┘"),
+            "bottom: {bottom:?}"
+        );
+        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            buf[(col(" / same "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            buf[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            !buf[(col("2/2 conns"), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+
+        let mut err_filter = Filter::default();
+        err_filter.set("api");
+        let mut err_content = Connections {
+            error: Some("Core is not running".into()),
+            filter: err_filter,
+            paused: true,
+            ..Connections::default()
+        };
+        terminal
+            .draw(|f| err_content.render(f, f.area(), &mut state, true, &cx))
+            .unwrap();
+        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        assert!(
+            bottom.ends_with("─  / api   PAUSED  ┘"),
+            "bottom: {bottom:?}"
+        );
+        assert!(!bottom.contains("conns"), "bottom: {bottom:?}");
     }
 }

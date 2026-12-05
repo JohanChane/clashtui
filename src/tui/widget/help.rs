@@ -223,7 +223,8 @@ mod tests {
         panel.toggle();
         let mut seen = screen(&mut panel, 80, 24, page, globals);
         assert!(panel.max_scroll > 0);
-        assert!(seen.contains("scroll"));
+        assert!(seen.contains("─ ↑↓/PgUp/PgDn scroll | Esc close | 1/"));
+        assert!(seen.contains(" ┘"));
         while panel.scroll < panel.max_scroll {
             panel.handle_key_event(&"<Down>".parse().unwrap());
             seen.push_str(&screen(&mut panel, 80, 24, page, globals));
@@ -271,9 +272,10 @@ mod tests {
         assert_eq!(panel.scroll, 0);
         panel.handle_key_event(&"<End>".parse().unwrap());
         assert_eq!(panel.scroll, panel.max_scroll);
-        screen(&mut panel, 100, 100, page, globals);
+        let wide = screen(&mut panel, 100, 100, page, globals);
         assert_eq!(panel.scroll, 0);
         assert_eq!(panel.max_scroll, 0);
+        assert!(wide.contains("─ Esc close ┘"));
         for (width, height) in [(0, 0), (1, 1), (2, 2), (3, 3), (10, 4)] {
             screen(&mut panel, width, height, page, globals);
         }

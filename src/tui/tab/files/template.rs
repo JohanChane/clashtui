@@ -86,14 +86,11 @@ pub(super) struct Template {
 
 impl Template {
     fn visible_indices(&self) -> Vec<usize> {
-        filter::visible_indices(&self.items, |name| self.filter.matches(name))
+        super::visible_indices(&self.items, &self.filter)
     }
 
     fn selected_name(&self, state: &ListState) -> Option<&str> {
-        let visible = self.visible_indices();
-        filter::selected_visible_index(state.selected(), &visible)
-            .and_then(|idx| self.items.get(idx))
-            .map(String::as_str)
+        super::selected_name(&self.items, &self.filter, state)
     }
 }
 
@@ -166,8 +163,16 @@ impl Page for Template {
             Action::Operation(op) => {
                 log::debug!("Template::Operation: {op:?}");
                 match op {
-                    Operation::Search => actions::search(ui).spawn_at(cx),
-                    Operation::FzfFind => actions::fzf_find(self.items.clone(), ui).spawn_at(cx),
+                    Operation::Search => {
+                        super::prompt_filter(ui, |t: &mut Self, f| t.filter = f).spawn_at(cx)
+                    }
+                    Operation::FzfFind => super::prompt_find(
+                        "Find Template",
+                        super::finder_items(&self.items, &self.filter),
+                        ui,
+                        |t: &mut Self, target| t.jump_target = target,
+                    )
+                    .spawn_at(cx),
                     Operation::Generate => {
                         let Some(name) = self.selected_name(state).map(str::to_owned) else {
                             return;
@@ -202,16 +207,8 @@ impl Page for Template {
         is_focused: bool,
         cx: &RenderCx<'_>,
     ) {
-        let visible = self.visible_indices();
-
-        if let Some(name) = self.jump_target.take()
-            && let Some(src_index) = self.items.iter().position(|item| item == &name)
-            && let Some(vis_index) = filter::visible_position(&visible, src_index)
-        {
-            state.select(Some(vis_index));
-        }
-
-        filter::clamp_list_state(state, visible.len());
+        let visible =
+            super::apply_finder_target(&self.items, &self.filter, &mut self.jump_target, state);
 
         let theme = Theme::get();
         let section = theme.section("file");
@@ -255,7 +252,7 @@ impl Template {
 mod actions {
     use super::*;
 
-    type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
+    type CB = crate::tui::page::CallBack<Template>;
     type C = Template;
 
     pub(super) async fn generate(name: String, ui: UiTx) -> CB {
@@ -315,33 +312,6 @@ mod actions {
             .send(&ui);
         do_nothing()
     }
-
-    pub(super) async fn search(ui: UiTx) -> CB {
-        let query = tri!(
-            Input::new().with_title("Filter".to_owned()).send(&ui).await,
-            or_cancel
-        );
-
-        wrapper(move |content: &mut C| {
-            content.filter.set(query);
-        })
-    }
-
-    pub(super) async fn fzf_find(items: Vec<String>, ui: UiTx) -> CB {
-        let selected = FzfFinder::new(items.clone())
-            .with_title("Find Template")
-            .send(&ui)
-            .await
-            .unwrap_or_default();
-
-        wrapper(move |content: &mut C| {
-            let target = selected.and_then(|pos| items.get(pos).cloned());
-            if target.is_some() {
-                content.filter.clear();
-            }
-            content.jump_target = target;
-        })
-    }
 }
 
 #[cfg(test)]
@@ -392,5 +362,71 @@ mod tests {
         let len = content.visible_indices().len();
         filter::move_list_cursor(&mut state, len, CursorMove::Down);
         assert_eq!(content.selected_name(&state), Some("beta-2.yaml"));
+    }
+
+    #[test]
+    fn filtered_finder_scopes_templates_preserves_filter_and_selects_visible_index() {
+        let mut content = Template {
+            items: vec![
+                "base.yaml".into(),
+                "SingBox-tun.json".into(),
+                "other.yaml".into(),
+                "singbox-mixed.json".into(),
+            ],
+            filter: Filter::new("singbox"),
+            ..Template::default()
+        };
+        assert_eq!(
+            super::super::finder_items(&content.items, &content.filter),
+            vec!["SingBox-tun.json", "singbox-mixed.json"]
+        );
+
+        let mut state = ListState::default().with_selected(Some(0));
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        content.jump_target = Some("singbox-mixed.json".into());
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
+            .unwrap();
+        assert_eq!(content.filter.raw(), "singbox");
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(content.selected_name(&state), Some("singbox-mixed.json"));
+    }
+
+    #[test]
+    fn filter_badge_uses_slash_prefix_and_outer_padding() {
+        use ratatui::style::Modifier;
+
+        let mut content = Template {
+            items: vec!["my-tpl".into()],
+            filter: Filter::new(" tpl"),
+            ..Template::default()
+        };
+        let mut state = ListState::default();
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        assert!(bottom.ends_with("─  /  tpl  ┘"), "bottom: {bottom:?}");
+        let start = bottom[..bottom.find(" /  tpl ").unwrap()].chars().count();
+        let end = start + " /  tpl ".chars().count();
+        assert!(
+            !buf[((start - 1) as u16, 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(buf[(start as u16, 9)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(end as u16, 9)].modifier.contains(Modifier::REVERSED));
     }
 }

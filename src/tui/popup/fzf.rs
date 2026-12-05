@@ -6,27 +6,212 @@ use ratatui::{
     widgets::{Borders, List, ListDirection, ListItem, ListState, Paragraph},
 };
 
+const SCORE_MATCH: i32 = 16;
+const SCORE_BOUNDARY_START: i32 = 10;
+const SCORE_BOUNDARY_DELIMITER: i32 = 9;
+const SCORE_BOUNDARY_CAMEL: i32 = 7;
+const SCORE_CONSECUTIVE: i32 = 8;
+const PENALTY_GAP_START: i32 = -3;
+const PENALTY_GAP_EXTENSION: i32 = -1;
+const NEG_INF: i32 = i32::MIN / 4;
+
+#[derive(Clone, Copy)]
+struct AlignCell {
+    score: i32,
+    consec: i32,
+    start: usize,
+}
+
+impl Default for AlignCell {
+    fn default() -> Self {
+        Self {
+            score: NEG_INF,
+            consec: 0,
+            start: 0,
+        }
+    }
+}
+
+struct IndexedItem {
+    lower: Vec<char>,
+    bonus: Vec<i32>,
+}
+
+fn fold_char(ch: char) -> char {
+    ch.to_lowercase().next().unwrap_or(ch)
+}
+
+impl IndexedItem {
+    fn new(text: &str) -> Self {
+        let mut lower = Vec::with_capacity(text.len());
+        let mut bonus = Vec::with_capacity(text.len());
+        let mut prev: Option<char> = None;
+        for (idx, ch) in text.chars().enumerate() {
+            let b = if idx == 0 {
+                SCORE_BOUNDARY_START
+            } else if let Some(p) = prev {
+                if !p.is_alphanumeric() && ch.is_alphanumeric() {
+                    SCORE_BOUNDARY_DELIMITER
+                } else if (p.is_lowercase() && ch.is_uppercase())
+                    || (p.is_alphabetic() != ch.is_alphabetic() && ch.is_alphanumeric())
+                {
+                    SCORE_BOUNDARY_CAMEL
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            lower.push(fold_char(ch));
+            bonus.push(b);
+            prev = Some(ch);
+        }
+        Self { lower, bonus }
+    }
+
+    fn score_term(
+        &self,
+        term: &[char],
+        prev_row: &mut Vec<AlignCell>,
+        curr_row: &mut Vec<AlignCell>,
+    ) -> Option<(i32, usize)> {
+        let m = term.len();
+        let n = self.lower.len();
+        if m == 0 {
+            return Some((0, 0));
+        }
+        if m > n {
+            return None;
+        }
+
+        let mut t_idx = 0;
+        let mut first_pos = 0;
+        let mut forward_end = 0;
+        for (j, &ch) in self.lower.iter().enumerate() {
+            if ch == term[t_idx] {
+                if t_idx == 0 {
+                    first_pos = j;
+                }
+                t_idx += 1;
+                if t_idx == m {
+                    forward_end = j;
+                    break;
+                }
+            }
+        }
+        if t_idx < m {
+            return None;
+        }
+
+        let last_pos = self
+            .lower
+            .iter()
+            .rposition(|&ch| ch == term[m - 1])
+            .unwrap_or(forward_end);
+
+        let len = last_pos - first_pos + 1;
+        prev_row.clear();
+        prev_row.resize(len, AlignCell::default());
+
+        let first_ch = term[0];
+        for (k, cell) in prev_row.iter_mut().enumerate() {
+            let j = first_pos + k;
+            if self.lower[j] == first_ch {
+                let b = self.bonus[j];
+                *cell = AlignCell {
+                    score: SCORE_MATCH + b,
+                    consec: b.max(SCORE_CONSECUTIVE),
+                    start: j,
+                };
+            }
+        }
+
+        for &tch in &term[1..] {
+            curr_row.clear();
+            curr_row.resize(len, AlignCell::default());
+            let mut gap_score = NEG_INF;
+            let mut gap_start = 0;
+
+            for k in 1..len {
+                let j = first_pos + k;
+                if k >= 2 {
+                    let ext = if gap_score > NEG_INF {
+                        gap_score + PENALTY_GAP_EXTENSION
+                    } else {
+                        NEG_INF
+                    };
+                    let open = if prev_row[k - 2].score > NEG_INF {
+                        prev_row[k - 2].score + PENALTY_GAP_START
+                    } else {
+                        NEG_INF
+                    };
+                    if open > ext || (open == ext && prev_row[k - 2].start > gap_start) {
+                        gap_score = open;
+                        gap_start = prev_row[k - 2].start;
+                    } else {
+                        gap_score = ext;
+                    }
+                }
+
+                if self.lower[j] != tch {
+                    continue;
+                }
+
+                let consec_cell = if prev_row[k - 1].score > NEG_INF {
+                    AlignCell {
+                        score: prev_row[k - 1].score + SCORE_MATCH + prev_row[k - 1].consec,
+                        consec: prev_row[k - 1].consec,
+                        start: prev_row[k - 1].start,
+                    }
+                } else {
+                    AlignCell::default()
+                };
+
+                let gap_cell = if gap_score > NEG_INF {
+                    let b = self.bonus[j];
+                    AlignCell {
+                        score: gap_score + SCORE_MATCH + b,
+                        consec: b.max(SCORE_CONSECUTIVE),
+                        start: gap_start,
+                    }
+                } else {
+                    AlignCell::default()
+                };
+
+                curr_row[k] = if consec_cell.score >= gap_cell.score {
+                    consec_cell
+                } else {
+                    gap_cell
+                };
+            }
+
+            std::mem::swap(prev_row, curr_row);
+        }
+
+        let best = prev_row
+            .iter()
+            .filter(|c| c.score > 0)
+            .max_by(|a, b| a.score.cmp(&b.score).then_with(|| b.start.cmp(&a.start)))?;
+        Some((best.score, best.start))
+    }
+}
+
 pub struct FzfFinder {
     items: Vec<String>,
+    indexed: Vec<IndexedItem>,
     input: super::input::Input,
-    idx: simsearch::Index<usize>,
     matches: Vec<usize>,
     state: ListState,
 }
 
 impl FzfFinder {
     pub fn new(items: Vec<String>) -> Self {
-        let cfg = simsearch::Options::new().separators(['_', ':', '.']);
-        let mut idx = simsearch::Index::with_options(cfg);
-        for (id, content) in items.iter().enumerate() {
-            idx.insert(id, content);
-        }
-
+        let indexed = items.iter().map(|s| IndexedItem::new(s)).collect();
         Self {
             matches: (0..items.len()).collect(),
             state: ListState::default().with_selected((!items.is_empty()).then_some(0)),
             items,
-            idx,
+            indexed,
             input: Default::default(),
         }
     }
@@ -45,11 +230,45 @@ impl FzfFinder {
         self.matches = if self.input.buffer.is_empty() {
             (0..self.items.len()).collect()
         } else {
-            self.idx
-                .search(&self.input.buffer)
-                .into_iter()
-                .map(|hit| hit.id)
-                .collect()
+            let terms: Vec<Vec<char>> = self
+                .input
+                .buffer
+                .split_whitespace()
+                .map(|t| t.chars().map(fold_char).collect())
+                .collect();
+            if terms.is_empty() {
+                self.items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(id, item)| item.contains(&self.input.buffer).then_some(id))
+                    .collect()
+            } else {
+                let mut prev_row = Vec::new();
+                let mut curr_row = Vec::new();
+                let mut hits: Vec<(i32, usize, usize, usize)> = self
+                    .indexed
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(id, entry)| {
+                        let mut total_score = 0i32;
+                        let mut min_start = usize::MAX;
+                        for term in &terms {
+                            let (score, start) =
+                                entry.score_term(term, &mut prev_row, &mut curr_row)?;
+                            total_score = total_score.saturating_add(score);
+                            min_start = min_start.min(start);
+                        }
+                        Some((total_score, min_start, entry.lower.len(), id))
+                    })
+                    .collect();
+                hits.sort_by(|a, b| {
+                    b.0.cmp(&a.0)
+                        .then_with(|| a.1.cmp(&b.1))
+                        .then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| a.3.cmp(&b.3))
+                });
+                hits.into_iter().map(|(_, _, _, id)| id).collect()
+            }
         };
         self.state = ListState::default().with_selected((!self.matches.is_empty()).then_some(0));
     }
@@ -246,5 +465,51 @@ mod tests {
         finder.handle_paste("Tokyo\r\n");
         assert_eq!(finder.input.buffer, "Tokyo");
         assert_eq!(confirm(finder), Some(2));
+    }
+
+    #[test]
+    fn hyphenated_subsequence_cjk_and_multi_term_queries_match_and_rank_cleanly() {
+        let items = [
+            "Direct",
+            "Backup-Sl-claude-01",
+            "Sl-claude  [Selector] TCP",
+            "myclaudeproxy",
+            "香港专线01",
+        ];
+
+        for query in [
+            "claude",
+            "CLAUDE",
+            "slcld",
+            "sl claude",
+            "tcp claude",
+            "selector claude",
+        ] {
+            let mut f = finder(&items);
+            f.handle_paste(query);
+            assert!(
+                f.matches.contains(&2),
+                "expected 'Sl-claude' (idx 2) to match query {query:?}, got {:?}",
+                f.matches
+            );
+            assert!(
+                !f.matches.contains(&0),
+                "'Direct' must not match {query:?}: {:?}",
+                f.matches
+            );
+        }
+
+        // Shorter / earlier word-boundary match ("Sl-claude ...") ranks ahead of "Backup-Sl-claude-01"
+        // and unseparated "myclaudeproxy".
+        let mut f = finder(&items);
+        f.handle_paste("claude");
+        assert_eq!(f.matches, vec![2, 1, 3]);
+
+        // Unseparated CJK substrings and multi-token CJK + digit queries match without external fzf.
+        for query in ["专线", "香港 01"] {
+            let mut f = finder(&items);
+            f.handle_paste(query);
+            assert_eq!(f.matches, vec![4], "query: {query}");
+        }
     }
 }
