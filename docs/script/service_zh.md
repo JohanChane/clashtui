@@ -71,7 +71,8 @@ Windows 默认配置还额外提供 4 个菜单项：
 - **密码缓存**：是否需要重复输密码完全由系统 `sudo` 决定。在同一个终端会话有效期内通常免输；如果你的系统开启了按进程隔离的 `sudo` 策略（`tty_tickets` / `ppid`），每次运行新脚本可能都需要输一次密码。Clashtui 不会保存密码、不会后台续期，也不会修改 `sudoers`。如果你在 `sudoers` 配置了免密码规则，请确保规则匹配脚本里实际执行的命令。
 
 ### Windows 的 UAC 权限规则
-- 安装、卸载、启停服务和开关开机自启需要管理员权限时，会弹出系统 UAC 确认框；点击取消或拒绝则本次操作按失败处理。
+- 安装核心服务时（一次 UAC 确认）会自动为当前用户授予该服务的启停权限，此后日常启动、停止、重启与切换配置重载（`reload_core`）均无需再弹 UAC（旧版已安装服务若尚未写入该权限，首次启停会自动回退 UAC，重新执行一次“Install Core Service”即可原地补齐）。
+- 安装、卸载服务和开关开机自启仍需弹出系统 UAC 确认框；点击取消或拒绝则本次操作按失败处理。
 - 开启和关闭系统代理只修改当前登录用户的设置，不需要管理员权限，也不会弹出 UAC。
 
 ## 各系统默认脚本的细节差异
@@ -79,5 +80,5 @@ Windows 默认配置还额外提供 4 个菜单项：
 - **Linux (systemd)**：开启/关闭自启只改开机设置（不带 `--now`）；用户级服务（`user`）不会自动为你开启 `loginctl enable-linger`。服务运行中触发 `reload_core` 时执行 `systemctl reload`（发送 `SIGHUP`）。
 - **Linux (OpenRC)**：用户级模式（`user`）的所有操作都会带上 `--user`，要求系统 OpenRC 版本支持用户服务且存在环境变量 `XDG_RUNTIME_DIR`；自启设置只修改 `default` 运行级别。运行中重载执行 `rc-service <服务名> reload`。
 - **macOS (launchd)**：启停使用 `load` / `unload`，登录或开机自启使用 `enable` / `disable`。手动启动和重启使用 `load -F`，即使你关闭了自启也能正常手动启动，且不会改动原有的自启开关。服务状态以当前用户权限读取域和 `plist`，无权限读取时会记为状态查询错误。运行中重载发送 `launchctl kill SIGHUP`。
-- **Windows (NSSM)**：通过 NSSM 托管核心服务，通过系统服务管理器（SCM）查询状态。新安装的服务默认设为“手动启动”，开关自启会在“自动启动”与“手动启动”之间切换。由于 Windows 没有 `SIGHUP` 信号，`reload_core` 在服务运行时会通过 NSSM 重启服务。自带的 `.ps1` 脚本文件以 UTF-8 BOM 保存，但输出的状态文本不带 BOM；若系统组策略（Group Policy）禁止运行 PowerShell 脚本，默认参数里的 `-ExecutionPolicy Bypass` 无法绕过组策略限制。
+- **Windows (NSSM)**：通过 NSSM 注册并托管核心服务，通过系统服务管理器（SCM / `.NET ServiceController`）查询状态并执行启停与重载（由于 Windows 没有 `SIGHUP` 信号，`reload_core` 在服务运行时通过 SCM 重启服务）。新安装的服务默认设为“手动启动”，开关自启会在“自动启动”与“手动启动”之间切换。自带的 `.ps1` 脚本文件以 UTF-8 BOM 保存，但输出的状态文本不带 BOM；若系统组策略（Group Policy）禁止运行 PowerShell 脚本，默认参数里的 `-ExecutionPolicy Bypass` 无法绕过组策略限制。
 - **Windows 系统代理**：修改当前用户的系统代理注册表项（`HKCU`）并通知系统刷新；开启代理时会自动查询并填入当前核心的本地代理端口（`${proxy_port}`），关闭代理时不需要核心在线也能正常关闭。

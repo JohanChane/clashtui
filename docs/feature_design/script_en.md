@@ -27,7 +27,7 @@ Maintaining cross-platform external integrations directly in Rust (`systemd`/`op
 |---|---|---|
 | Linux (`systemd` / `openrc`) | `coresrvctrl/{systemd,openrc}/service.sh` + `lib/clashtui.sh` (`"mode": "auto"`, default `"output": "error_only"`; elevates writes via `sudo` as needed, never elevates status queries) | `files/open.sh`, `clipboard/copy.sh` (`"output": "raw_stdout"`) |
 | macOS (`launchd`) | `coresrvctrl/launchd/service.sh` + `lib/clashtui.sh` (`LaunchDaemons` / `LaunchAgents`, `"mode": "auto"`, default `"output": "error_only"`) | `files/open.sh`, `clipboard/copy.sh` (`"output": "raw_stdout"`) |
-| Windows (PowerShell + `nssm`) | `coresrvctrl/windows/service.ps1` (default `"mode": "background"`, `"output": "error_only"`; elevates via system UAC dialog) | `coresrvctrl/windows/sysproxy.ps1` (`background`, `error_only`), `files/open.ps1` (`Invoke-Item -LiteralPath`), `clipboard/copy.ps1` (`"output": "raw_stdout"`) |
+| Windows (PowerShell + `nssm`) | `coresrvctrl/windows/service.ps1` (default `"mode": "background"`, `"output": "error_only"`; elevates via system UAC dialog as needed) | `coresrvctrl/windows/sysproxy.ps1` (`background`, `error_only`), `files/open.ps1` (`Invoke-Item -LiteralPath`), `clipboard/copy.ps1` (`"output": "raw_stdout"`) |
 
 ## Two Exceptions Kept in Rust
 

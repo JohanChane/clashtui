@@ -28,11 +28,11 @@ Windows 平台动作由 `scripts.json` 驱动 PowerShell 脚本完成（整体�
 
 ### 1. Core 服务管理（`coresrvctrl/windows/service.ps1` + `nssm`）
 
-普通控制台二进制无法直接响应 Windows SCM 事件，因此采用轻量服务包装器 [nssm](https://nssm.cc/)（通过 `scoop install nssm` 或 [nssm.cc/download](https://nssm.cc/download) 安装）将 `mihomo` / `sing-box` 注册为 Windows 服务，自带崩溃重启与日志管理。启动带 TUN 的服务需要管理员权限，由脚本封装按需提权与 `nssm` 调用：
+普通控制台二进制无法直接响应 Windows SCM 事件，因此采用轻量服务包装器 [nssm](https://nssm.cc/)（通过 `scoop install nssm` 或 [nssm.cc/download](https://nssm.cc/download) 安装）将 `mihomo` / `sing-box` 注册为 Windows 服务，自带崩溃重启与日志管理。服务注册与自启配置需要管理员权限，日常启停与配置重载则通过服务 DACL 最小授权免 UAC 执行：
 
-- **服务注册与卸载**：无静态 unit 文件，CoreSrvCtl 额外提供安装（`nssm install <name> <bin_path> <args...>`，默认设为手动启动）与卸载（`nssm remove <name> confirm`，自动先停止运行中的服务）。
-- **状态映射（`.NET ServiceController`）**：通过 `System.ServiceProcess.ServiceController` 直接查询 Windows SCM（无需调用 `nssm` 或提权），区分 `Win32Exception(1060)` 为 `missing`（未安装），`Running` 映射为 `active`，`Stopped` / `Paused` / `*Pending` 映射为 `inactive`。
-- **UAC 提权错误回传与受管 Job**：非管理员进程触发写操作时，脚本通过 `Start-Process -Verb RunAs` 提权自调用，并传入 `-ManagedJob`（将提权子进程纳入调用方 Windows Job 以便超时/取消时统一回收）与临时 `-ErrorLog` 文件路径；提权进程异常退出时将完整报错写入该日志，外层非提权进程读回并写往 `stderr` 供 Clashtui 弹窗诊断后自动清理临时文件。
+- **服务注册、卸载与按用户 DACL 授权**：无静态 unit 文件，CoreSrvCtl 额外提供安装（`nssm install <name> <bin_path> <args...>`，默认设为手动启动）与卸载（`nssm remove <name> confirm`，自动先停止运行中的服务）。安装时通过 `QueryServiceObjectSecurity` / `SetServiceObjectSecurity`（仅更新 `DACL_SECURITY_INFORMATION`）为发起安装的当前用户 SID 授予查询与启停权限（`CCLCSWRPWPLOCRRC`，不含 `DC`/`SD`/`WD`/`WO`）；对尚未写入该权限的存量服务再次执行安装可原地幂等补齐。
+- **状态查询与免提权启停（`.NET ServiceController`）**：通过 `System.ServiceProcess.ServiceController` 直接与 Windows SCM 交互——查询状态区分 `Win32Exception(1060)` 为 `missing`（未安装）、`Running` 为 `active`、`Stopped` / `Paused` / `*Pending` 为 `inactive`；`start` / `stop` / `restart` / `reload` 直接由当前用户驱动 SCM 启停后台 `nssm` 服务宿主（无需调用要求管理员令牌的 `nssm` 客户端，使 `sing-box` 切换配置重载及日常启停免弹 UAC），仅在捕获 `ERROR_ACCESS_DENIED (5)` 时按需回退 UAC。
+- **UAC 提权错误回传与受管 Job**：安装、卸载、开关自启及回退提权时，脚本通过 `Start-Process -Verb RunAs` 提权自调用，并传入 `-ManagedJob`（将提权子进程纳入调用方 Windows Job 以便超时/取消时统一回收）与临时 `-ErrorLog` 文件路径；提权进程异常退出时将完整报错写入该日志（若在进入脚本前即被外部安全软件终止则输出退出码诊断提示），外层非提权进程读回并写往 `stderr` 供 Clashtui 弹窗诊断后自动清理临时文件。
 
 ### 2. 注册表切换系统代理（`coresrvctrl/windows/sysproxy.ps1`）
 
