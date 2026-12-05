@@ -91,13 +91,19 @@ Do not modify CHANGELOG in daily commits — only update it at release time. Sin
 
 ## Git Hooks
 
-Run once after cloning, from the repository root (use Git Bash on Windows):
+Run once after cloning, from the repository root:
 
 ```bash
 tools/githook install
 ```
 
-Check manually:
+On Windows (PowerShell):
+
+```powershell
+.\tools\githook.ps1 install
+```
+
+Check manually (use Git Bash on Windows):
 
 ```bash
 sh .githooks/pre-commit

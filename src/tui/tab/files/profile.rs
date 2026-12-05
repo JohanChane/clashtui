@@ -1,9 +1,6 @@
-use crate::functions::command::{check_config, edit, test_config};
 use crate::functions::file::profile::db;
-use crate::functions::restful::download;
-use std::cell::Cell;
+use crate::functions::http;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, atomic::Ordering};
 
 use ratatui::style::Style;
 
@@ -17,9 +14,6 @@ pub struct TrafficInfo {
     pub total: u64,
     pub expire: u64,
 }
-
-static TRAFFIC_CACHE: std::sync::LazyLock<Mutex<HashMap<String, TrafficInfo>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Parse subscription-userinfo header value into TrafficInfo.
 /// Format: "upload=123; download=456; total=789; expire=1234567890"
@@ -41,37 +35,30 @@ fn parse_traffic_info(header_value: &str) -> TrafficInfo {
     info
 }
 
-pub fn fetch_traffic_for_url(url: &str, with_proxy: bool) {
-    let url = url.to_owned();
-    std::thread::spawn(move || {
-        if let Ok(Some(userinfo)) = download::fetch_subscription_userinfo(&url, with_proxy) {
-            let info = parse_traffic_info(&userinfo);
-            TRAFFIC_CACHE.lock().unwrap().insert(url, info);
-        }
-    });
-}
-
-fn human_bytes(bytes: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
-    let mut size = bytes as f64;
-    let mut unit_idx = 0;
-    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
-        size /= 1024.0;
-        unit_idx += 1;
-    }
-    if unit_idx == 0 {
-        format!("{size:.0} {unit}", size = size, unit = UNITS[unit_idx])
-    } else {
-        format!("{size:.1} {unit}", size = size, unit = UNITS[unit_idx])
-    }
-}
-
 fn traffic_percentage(used: u64, total: u64) -> f64 {
     if total == 0 {
         0.0
     } else {
         (used as f64 / total as f64 * 100.0).min(100.0)
     }
+}
+
+fn format_traffic_entry(name: &str, url: &str, info: &TrafficInfo) -> [String; 2] {
+    let domain = http::extract_domain(url).unwrap_or(url);
+    let used = info.upload + info.download;
+    let total_str = if info.total == 0 {
+        "unlimited".to_owned()
+    } else {
+        format!(
+            "{} ({:.0}%)",
+            human_bytes(info.total),
+            traffic_percentage(used, info.total)
+        )
+    };
+    [
+        format!("[{name}] {domain}"),
+        format!("  [Used: {} / {}]", human_bytes(used), total_str),
+    ]
 }
 
 key_map!(
@@ -88,16 +75,15 @@ key_map!(
             (KeyCode::Char('j'), Action::MoveDown),
             (KeyCode::Char('k'), Action::MoveUp),
             (KeyCode::Enter, Action::Select),
-            (KeyCode::Char('i'), Action::Operation(Operation::Add)),
+            (KeyCode::Char('i'), Action::Operation(Operation::Import)),
             (KeyCode::Char('D'), Action::Operation(Operation::Delete)),
             (KeyCode::Char('e'), Action::Operation(Operation::Edit)),
             (KeyCode::Char('p'), Action::Operation(Operation::Preview)),
             (KeyCode::Char('u'), Action::Operation(Operation::Update)),
             (KeyCode::Char('/'), Action::Operation(Operation::Search)),
-            (KeyCode::Char('t'), Action::Operation(Operation::Test)),
             (KeyCode::Char('c'), Action::Operation(Operation::Check)),
             (KeyCode::Char('f'), Action::Operation(Operation::FzfFind)),
-            (KeyCode::Char('G'), Action::GoEnd),
+            (KeyCode::Char('G'), Action::GoBottom),
             (KeyCode::Char('P'), Action::Operation(Operation::ToggleNoPp)),
             (
                 KeyCode::Char('O'),
@@ -106,16 +92,25 @@ key_map!(
             (KeyCode::Char('n'), Action::Operation(Operation::Traffic)),
         ])
         .with_chords(KeyCode::Char('g'), [(KeyCode::Char('g'), Action::GoTop)])
+        .with_chords(
+            KeyCode::Char('y'),
+            [
+                (KeyCode::Char('s'), Action::CopySubscription),
+                (KeyCode::Char('p'), Action::CopyPath),
+            ]
+        )
 );
 
 #[derive_aliases::derive(..Action, Debug)]
 pub(in crate::tui) enum Action {
+    CopySubscription,
+    CopyPath,
     Switch,
     MoveUp,
     MoveDown,
     Select,
     GoTop,
-    GoEnd,
+    GoBottom,
 
     // Expose file operations as plain action names in user configuration.
     #[serde(untagged)]
@@ -126,20 +121,21 @@ impl Document for Action {
     fn get_doc(&self) -> &'static str {
         use crate::tui::key::consts::*;
         match self {
+            Self::CopySubscription => "Copy subscription URL",
+            Self::CopyPath => "Copy profile path",
             Self::Switch => "Switch panel",
             Self::MoveUp => MOVE_UP,
             Self::MoveDown => MOVE_DOWN,
             Self::Select => "Select",
             Self::GoTop => GO_TOP,
-            Self::GoEnd => GO_BOTTOM,
-            Self::Operation(Operation::Add) => "Import (URL or file)",
+            Self::GoBottom => GO_BOTTOM,
+            Self::Operation(Operation::Import) => "Import (URL or file)",
             Self::Operation(Operation::Delete) => "Delete",
             Self::Operation(Operation::Edit) => "Edit",
             Self::Operation(Operation::Preview) => "Preview",
             Self::Operation(Operation::Update) => "Update",
             Self::Operation(Operation::UpdateAll) => "Update all",
             Self::Operation(Operation::Search) => FILTER,
-            Self::Operation(Operation::Test) => "Test",
             Self::Operation(Operation::Check) => "Check config",
             Self::Operation(Operation::FzfFind) => "Find profile",
             Self::Operation(Operation::ToggleNoPp) => "Toggle no proxy-provider",
@@ -151,14 +147,13 @@ impl Document for Action {
 
 #[derive_aliases::derive(..Action, Debug)]
 pub(in crate::tui) enum Operation {
-    Add,
+    Import,
     Delete,
     Edit,
     Preview,
     Update,
     UpdateAll,
     Search,
-    Test,
     Check,
     FzfFind,
     ToggleNoPp,
@@ -170,9 +165,31 @@ pub(in crate::tui) enum Operation {
 pub(super) struct Profile {
     items: Vec<String>,
     atime: Vec<String>,
-    filter: Option<String>,
+    filter: Filter,
     updating: HashSet<String>,
-    jump_target: Cell<Option<String>>,
+    updating_since: Option<std::time::Instant>,
+    jump_target: Option<String>,
+    traffic_cache: HashMap<String, TrafficInfo>,
+}
+
+impl Profile {
+    fn visible_indices(&self) -> Vec<usize> {
+        filter::visible_indices(&self.items, |name| self.filter.matches(name))
+    }
+
+    fn selected_name(&self, state: &ListState) -> Option<&str> {
+        let visible = self.visible_indices();
+        filter::selected_visible_index(state.selected(), &visible)
+            .and_then(|idx| self.items.get(idx))
+            .map(String::as_str)
+    }
+}
+
+fn subscription_url(dtype: &crate::config::database::ProfileType) -> anyhow::Result<&str> {
+    match dtype {
+        crate::config::database::ProfileType::Url(url) if !url.is_empty() => Ok(url),
+        _ => anyhow::bail!("Selected profile has no subscription URL"),
+    }
 }
 
 impl Page for Profile {
@@ -180,7 +197,15 @@ impl Page for Profile {
     type State = ListState;
     const TITLE: &str = "Profile";
 
-    fn on_event(&mut self, event: &Event, cx: &mut Cx<Self>) {
+    fn poll_scope(&self) -> PollScope {
+        PollScope::None
+    }
+
+    fn is_animating(&self) -> bool {
+        !self.updating.is_empty()
+    }
+
+    fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
             Event::Init | Event::Shown | Event::File(FileEvent::ProfilesChanged) => {
                 self.reload_list(cx)
@@ -189,120 +214,191 @@ impl Page for Profile {
         }
     }
 
-    fn on_action(&mut self, action: Self::Action, cx: &mut Cx<Self>, state: &mut Self::State) {
+    fn on_action(
+        &mut self,
+        action: Self::Action,
+        cx: &mut ActionCx<'_, Self>,
+        state: &mut Self::State,
+    ) {
+        let ui = cx.ui().clone();
         match action {
-            Action::Switch => {}
-            Action::MoveUp => state.select_previous(),
-            Action::MoveDown => state.select_next(),
-
-            Action::Select => {
-                let name = get_name!(self, state);
-                async move {
-                    let pf = tri!(db::get(&name).unwrap().load_local_profile());
-                    tri!(check_config(&pf.path));
-                    tri!(ops::profile::select(db::get(&name).unwrap()).await);
-                    do_nothing()
+            Action::CopySubscription
+            | Action::CopyPath
+            | Action::Select
+            | Action::Operation(Operation::Edit | Operation::Check) => {
+                use crate::scripts::ActionRequest;
+                let selected = self.selected_name(state).map(str::to_owned);
+                let commands = cx.commands();
+                let result = (|| -> anyhow::Result<()> {
+                    let name = selected.ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
+                    let profile = db::get(&name)
+                        .ok_or_else(|| anyhow::anyhow!("Profile no longer exists"))?;
+                    let core = profile.core;
+                    let path = profile.local_path();
+                    match action {
+                        Action::CopySubscription => commands.submit(
+                            core,
+                            ActionRequest::Copy(subscription_url(&profile.dtype)?.to_owned()),
+                        ),
+                        Action::CopyPath => {
+                            commands.submit(core, ActionRequest::Copy(super::path_text(&path)))
+                        }
+                        Action::Select => commands.apply_profile(profile, true),
+                        Action::Operation(Operation::Edit) => {
+                            commands.submit(core, ActionRequest::EditFile(path))
+                        }
+                        Action::Operation(Operation::Check) => commands.check_profile(profile),
+                        _ => unreachable!(),
+                    }
+                })();
+                if let Err(error) = result {
+                    Confirm::err(&ui, format!("{error:#}"));
                 }
-                .spawn_at(cx);
             }
-            Action::GoTop => state.select_first(),
-            Action::GoEnd => state.select_last(),
-            Action::Operation(action) => match action {
-                Operation::Traffic => {
-                    let name = get_name!(self, state);
-                    actions::show_traffic(name).spawn_at(cx);
-                }
-                Operation::FzfFind => {
-                    let items = self.items.clone();
-                    actions::fzf_find(items).spawn_at(cx)
-                }
-                Operation::Add => action.act(String::new()).spawn_at(cx),
+            Action::Switch => {}
+            Action::MoveUp => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Up);
+            }
+            Action::MoveDown => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Down);
+            }
+            Action::GoTop => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::First);
+            }
+            Action::GoBottom => {
+                let len = self.visible_indices().len();
+                filter::move_list_cursor(state, len, CursorMove::Last);
+            }
+            Action::Operation(op) => match op {
+                Operation::Search => actions::search(ui).spawn_at(cx),
+                Operation::Import => actions::import(ui).spawn_at(cx),
+                Operation::FzfFind => actions::fzf_find(self.items.clone(), ui).spawn_at(cx),
                 Operation::UpdateAll => {
+                    if !self.items.is_empty() {
+                        self.updating_since
+                            .get_or_insert_with(std::time::Instant::now);
+                    }
                     for name in &self.items {
                         self.updating.insert(name.clone());
                     }
-                    actions::update_all(self.items.clone()).spawn_at(cx)
+                    actions::update_all(self.items.clone(), ui).spawn_at(cx);
                 }
-                _ => {
-                    let name = get_name!(self, state);
-                    if matches!(action, Operation::Update) {
-                        self.updating.insert(name.clone());
+                Operation::Traffic => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    let cached = self.traffic_cache.clone();
+                    actions::show_traffic(name, cached, ui).spawn_at(cx);
+                }
+                Operation::Delete => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    actions::delete(name, ui).spawn_at(cx);
+                }
+                Operation::Preview => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    actions::preview(name, ui).spawn_at(cx);
+                }
+                Operation::Update => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    self.updating_since
+                        .get_or_insert_with(std::time::Instant::now);
+                    self.updating.insert(name.clone());
+                    if let Some(pf) = db::get(&name)
+                        && let crate::config::database::ProfileType::Url(url) = pf.dtype
+                    {
+                        actions::prefetch_traffic(url, pf.update_with_proxy).spawn_at(cx);
                     }
-                    action.act(name).spawn_at(cx)
+                    actions::update(name, ui).spawn_at(cx);
+                }
+                Operation::ToggleNoPp => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    actions::toggle_no_pp(name, ui).spawn_at(cx);
+                }
+                Operation::ToggleUpdateWithProxy => {
+                    let Some(name) = self.selected_name(state).map(str::to_owned) else {
+                        return;
+                    };
+                    actions::toggle_update_with_proxy(name, ui).spawn_at(cx);
+                }
+                Operation::Edit | Operation::Check => {
+                    unreachable!("handled in command branch above")
                 }
             },
         }
     }
 
-    fn render(&self, f: &mut Frame, area: Rect, state: &mut Self::State, is_focused: bool) {
+    fn render(
+        &mut self,
+        f: &mut Frame,
+        area: Rect,
+        state: &mut Self::State,
+        is_focused: bool,
+        cx: &RenderCx<'_>,
+    ) {
+        let visible = self.visible_indices();
+
         if let Some(name) = self.jump_target.take()
-            && let Some(index) = self.items.iter().position(|item| item == &name)
+            && let Some(src_index) = self.items.iter().position(|item| item == &name)
+            && let Some(vis_index) = filter::visible_position(&visible, src_index)
         {
-            state.select(Some(index));
+            state.select(Some(vis_index));
         }
 
-        // Clamp cursor to valid range
-        if let Some(idx) = state.selected() {
-            if self.items.is_empty() {
-                state.select(None);
-            } else if idx >= self.items.len() {
-                state.select(Some(self.items.len().saturating_sub(1)));
-            }
-        } else if !self.items.is_empty() {
-            state.select(Some(0));
-        }
+        filter::clamp_list_state(state, visible.len());
 
         let theme = Theme::get();
         let section = theme.section("file");
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 
-        let block = Block::bordered()
-            .border_style(if is_focused {
-                section.border
-            } else {
-                unfocused_border
-            })
-            .title(Self::TITLE);
-
-        let block = if let Some(filter) = self.filter.as_ref() {
-            block.title_bottom(Line::raw(format!(" {filter} ")).right_aligned().reversed())
-        } else {
-            block
-        };
-
-        let current = &crate::config::CONFIG
-            .data
-            .lock()
-            .unwrap()
-            .get_current()
-            .map(|pf| pf.name)
-            .unwrap_or_default();
-        let spinner_chars = ['/', '-', '\\', '|'];
-        let spinner_idx = (crate::tui::app::SPINNER_FRAME.load(Ordering::Relaxed) as usize / 8) % 4;
-
-        let iter = self
-            .items
-            .iter()
-            .zip(self.atime.iter())
-            .filter(|(value, _)| self.filter.as_deref().is_none_or(|pat| value.contains(pat)))
-            .map(|(value, extra)| {
-                let mut spans = Vec::with_capacity(5);
-
-                if self.updating.contains(value.as_str()) {
-                    spans.push(Span::raw(format!("{} ", spinner_chars[spinner_idx])));
-                } else if value == current.as_str() {
-                    spans.push(Span::raw("* ").style(section.border));
+        let block = Footer::new().filter(&self.filter).apply(
+            Block::bordered()
+                .border_style(if is_focused {
+                    section.border
                 } else {
-                    spans.push(Span::raw("  "));
-                }
+                    unfocused_border
+                })
+                .title(Self::TITLE),
+            cx.notice_active,
+        );
 
-                spans.push(Span::raw(value.as_str()));
-                spans.push(Span::raw(" "));
-                spans.push(Span::raw(extra.as_str()).style(section.muted));
+        let current =
+            crate::config::CONFIG.current_profile_name(crate::config::CONFIG.current_core());
+        let spin = spinner_char(
+            self.updating_since
+                .map_or(0, |since| (since.elapsed().as_millis() / 100) as u8),
+        );
 
-                ListItem::new(Line::from(spans))
-            });
+        let iter = visible.iter().map(|&idx| {
+            let value = &self.items[idx];
+            let extra = &self.atime[idx];
+            let mut spans = Vec::with_capacity(5);
+
+            if self.updating.contains(value.as_str()) {
+                spans.push(Span::raw(format!("{spin} ")));
+            } else if current.as_deref() == Some(value.as_str()) {
+                spans.push(Span::raw("* ").style(section.border));
+            } else {
+                spans.push(Span::raw("  "));
+            }
+
+            spans.push(Span::raw(value.as_str()));
+            spans.push(Span::raw(" "));
+            spans.push(Span::raw(extra.as_str()).style(section.muted));
+
+            ListItem::new(Line::from(spans))
+        });
         let widget = List::from_iter(iter)
             .block(block)
             .highlight_style(if is_focused {
@@ -317,185 +413,120 @@ impl Page for Profile {
 mod actions {
     use super::*;
 
-    impl Operation {
-        pub(super) async fn act(self, name: String) -> CB {
-            match self {
-                Self::Search => search().await,
-                Self::Add => import().await,
-                Self::Edit => _edit(name).await,
-                Self::Delete => delete(name).await,
-                Self::Preview => preview(name).await,
-                Self::Update => update(name).await,
-                Self::Test => test(name).await,
-                Self::Check => check(name).await,
-                Self::ToggleNoPp => toggle_no_pp(name).await,
-                Self::ToggleUpdateWithProxy => toggle_update_with_proxy(name).await,
-                Self::Traffic => {
-                    unreachable!("traffic handled in handle_action directly")
-                }
-                Self::FzfFind => unreachable!("FzfFind handled directly"),
-                Self::UpdateAll => unreachable!("UpdateAll handled directly in handle_action"),
-            }
-        }
-    }
-
     type CB = Box<dyn for<'a> FnOnce(&'a mut C) + Send + 'static>;
     type C = Profile;
 
-    async fn search() -> CB {
-        let filter = tri!(
-            Input::new()
-                .with_title("Filter".to_owned())
-                .build_and_send()
-                .await,
+    pub(super) async fn search(ui: UiTx) -> CB {
+        let query = tri!(
+            Input::new().with_title("Filter".to_owned()).send(&ui).await,
             or_cancel
         );
 
-        wrapper(|content: &mut C| {
-            content.filter = (!filter.is_empty()).then_some(filter);
+        wrapper(move |content: &mut C| {
+            content.filter.set(query);
         })
     }
 
-    pub(super) async fn fzf_find(items: Vec<String>) -> CB {
+    pub(super) async fn fzf_find(items: Vec<String>, ui: UiTx) -> CB {
         let selected = FzfFinder::new(items.clone())
             .with_title("Find Profile")
-            .build_and_send()
+            .send(&ui)
             .await
             .unwrap_or_default();
 
         wrapper(move |content: &mut C| {
             let target = selected.and_then(|pos| items.get(pos).cloned());
             if target.is_some() {
-                content.filter = None;
+                content.filter.clear();
             }
-            content.jump_target.set(target);
+            content.jump_target = target;
         })
     }
 
-    async fn import() -> CB {
+    pub(super) async fn import(ui: UiTx) -> CB {
         let name = tri!(
-            Input::new()
-                .with_title("Name".to_owned())
-                .build_and_send()
-                .await,
+            Input::new().with_title("Name".to_owned()).send(&ui).await,
             or_cancel
         );
         let source = tri!(
             Input::new()
                 .with_title("URL or File Path".to_owned())
-                .build_and_send()
+                .send(&ui)
                 .await,
             or_cancel
         );
 
-        let is_url = source.starts_with("http://") || source.starts_with("https://");
-        let is_singbox = crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
-
-        if is_singbox {
-            let content: serde_json::Value = if is_url {
-                let mut response =
-                    tri!(crate::functions::restful::download::profile(&source, false));
-                tri!(serde_json::from_reader(&mut response))
-            } else {
-                let file = tri!(std::fs::File::open(&source));
-                tri!(serde_json::from_reader(file))
-            };
-            let path = crate::functions::file::PROFILE_JSONS_PATH.join(format!("{name}.json"));
-            {
-                if let Some(parent) = path.parent() {
-                    tri!(std::fs::create_dir_all(parent));
-                }
-                tri!(std::fs::create_dir_all(
-                    &*crate::functions::file::PROFILE_JSONS_PATH
-                ));
-                let file = tri!(std::fs::File::create(&path));
-                tri!(serde_json::to_writer(file, &content));
+        let core = crate::config::CONFIG.current_core();
+        let import_result = tokio::task::spawn_blocking(move || {
+            crate::functions::file::profile::import_profile(core, &source, Some(&name), false)
+        })
+        .await;
+        match import_result {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                Confirm::err(&ui, e);
+                return do_nothing();
             }
-            {
-                let mut pm = crate::config::CONFIG.data.lock().unwrap();
-                let dtype = if is_url {
-                    crate::config::database::ProfileType::Url(source.clone())
-                } else {
-                    crate::config::database::ProfileType::Singbox
-                };
-                pm.insert(&name, dtype);
-                tri!(pm.to_file());
-            }
-        } else if is_url {
-            let path = crate::functions::file::PROFILE_YAMLS_PATH.join(format!("{name}.yaml"));
-            {
-                let mut response =
-                    tri!(crate::functions::restful::download::profile(&source, false));
-                let content: serde_yml::Mapping = tri!(serde_yml::from_reader(&mut response));
-                if let Some(parent) = path.parent() {
-                    tri!(std::fs::create_dir_all(parent));
-                }
-                let file = tri!(std::fs::File::create(&path));
-                tri!(serde_yml::to_writer(file, &content));
-            }
-            tri!(db::create(name, source));
-        } else {
-            tri!(crate::functions::file::profile::import_profile_from_file(
-                &source, &name
-            ));
-        }
-
-        emit(FileEvent::ProfilesChanged);
-        do_nothing()
-    }
-
-    async fn _edit(name: String) -> CB {
-        let pf = tri!(db::get(name).unwrap().load_local_profile());
-        tri!(edit(pf.path.to_str().unwrap()));
-
-        do_nothing()
-    }
-
-    async fn toggle_no_pp(name: String) -> CB {
-        {
-            let pf = tri!(db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found")));
-            if pf.dtype == crate::config::database::ProfileType::Singbox
-                || crate::config::CONFIG
-                    .data
-                    .lock()
-                    .unwrap()
-                    .contains_in_singbox(&pf.name)
-            {
-                Confirm::err(anyhow::anyhow!(
-                    "no_pp is not applicable for sing-box profiles (proxy-provider not supported)"
-                ));
+            Err(e) => {
+                Confirm::err(&ui, e);
                 return do_nothing();
             }
         }
-        tri!(db::toggle_no_pp(&name));
-        emit(FileEvent::ProfilesChanged);
+
+        ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn toggle_update_with_proxy(name: String) -> CB {
-        tri!(db::toggle_update_with_proxy(&name));
-        emit(FileEvent::ProfilesChanged);
+    pub(super) async fn toggle_no_pp(name: String, ui: UiTx) -> CB {
+        {
+            let pf = tri!(
+                &ui,
+                db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found"))
+            );
+            if pf.core == crate::config::CoreType::Singbox {
+                Confirm::err(
+                    &ui,
+                    anyhow::anyhow!(
+                        "no_pp is not applicable for sing-box profiles (proxy-provider not supported)"
+                    ),
+                );
+                return do_nothing();
+            }
+        }
+        tri!(&ui, db::toggle_no_pp(&name));
+        ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn delete(name: String) -> CB {
+    pub(super) async fn toggle_update_with_proxy(name: String, ui: UiTx) -> CB {
+        tri!(&ui, db::toggle_update_with_proxy(&name));
+        ui.emit(FileEvent::ProfilesChanged);
+        do_nothing()
+    }
+
+    pub(super) async fn delete(name: String, ui: UiTx) -> CB {
         let rx = Confirm::title("Delete profile?".to_string())
             .with_prompt(format!("Delete {name}?\nEnter to confirm, Esc to cancel"))
-            .build_and_send();
+            .send(&ui);
         if rx.await.is_err() {
             return do_nothing();
         }
 
-        let pf = db::get(name).unwrap();
-        tri!(db::remove(pf));
+        let Some(pf) = db::get(&name) else {
+            return do_nothing();
+        };
+        tri!(&ui, db::remove(pf));
 
-        emit(FileEvent::ProfilesChanged);
+        ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
-    async fn preview(name: String) -> CB {
+    pub(super) async fn preview(name: String, ui: UiTx) -> CB {
         let mut lines = Vec::with_capacity(512);
-        let pf = tri!(db::get(name).unwrap().load_local_profile());
+        let pf = tri!(
+            &ui,
+            db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found: {name}"))
+        );
         lines.push(
             pf.dtype
                 .get_domain()
@@ -503,34 +534,52 @@ mod actions {
         );
         lines.push(Default::default());
 
-        let content = tri!(std::fs::read_to_string(pf.path));
+        let content = tri!(&ui, std::fs::read_to_string(pf.local_path()));
         if content.is_empty() {
-            lines.push("yaml file is empty. Please update it.".to_owned());
+            lines.push("Profile file is empty. Please update it.".to_owned());
         } else {
             lines.extend(content.lines().map(|s| s.to_owned()));
         }
 
         Confirm::title("Preview".to_owned())
             .with_prompt(lines.join("\n"))
-            .build_and_send();
+            .send(&ui);
 
         do_nothing()
     }
 
-    async fn update(name: String) -> CB {
-        let with_proxy = db::get(&name)
-            .map(|pf| pf.update_with_proxy)
-            .unwrap_or(false);
-        // Fetch traffic info before updating
-        if let Some(pf) = db::get(&name)
-            && let crate::config::database::ProfileType::Url(ref url) = pf.dtype
-        {
-            fetch_traffic_for_url(url, with_proxy);
-        }
-        let result = ops::profile::update(db::get(&name).unwrap(), with_proxy).await;
+    pub(super) async fn prefetch_traffic(url: String, with_proxy: bool) -> CB {
+        let fetch_url = url.clone();
+        let fetched = tokio::task::spawn_blocking(move || {
+            http::fetch_subscription_userinfo(&fetch_url, with_proxy)
+                .ok()
+                .flatten()
+                .map(|header| parse_traffic_info(&header))
+        })
+        .await
+        .ok()
+        .flatten();
+        wrapper(move |content: &mut C| {
+            if let Some(info) = fetched {
+                content.traffic_cache.insert(url, info);
+            }
+        })
+    }
+
+    pub(super) async fn update(name: String, ui: UiTx) -> CB {
+        let result = match db::get(&name) {
+            Some(pf) => {
+                let with_proxy = pf.update_with_proxy;
+                ops::profile::update(pf, with_proxy, ui.clone()).await
+            }
+            None => Err(anyhow::anyhow!("Profile no longer exists: {name}")),
+        };
 
         wrapper(move |content: &mut C| {
             content.updating.remove(&name);
+            if content.updating.is_empty() {
+                content.updating_since = None;
+            }
             match result {
                 Ok(upd) => {
                     let mut msg = format!("Updated: {}", upd.name);
@@ -542,25 +591,29 @@ mod actions {
                     }
                     Confirm::title("Updated".to_owned())
                         .with_prompt(msg)
-                        .build_and_send();
+                        .send(&ui);
                 }
-                Err(e) => Confirm::err(e),
+                Err(e) => Confirm::err(&ui, e),
             }
         })
     }
 
-    pub(super) async fn update_all(names: Vec<String>) -> CB {
+    pub(super) async fn update_all(names: Vec<String>, ui: UiTx) -> CB {
         let mut results = Vec::with_capacity(names.len());
         for name in &names {
-            let with_proxy = db::get(name)
-                .map(|pf| pf.update_with_proxy)
-                .unwrap_or(false);
-            let result = ops::profile::update(db::get(name).unwrap(), with_proxy).await;
+            let result = match db::get(name) {
+                Some(pf) => {
+                    let with_proxy = pf.update_with_proxy;
+                    ops::profile::update(pf, with_proxy, ui.clone()).await
+                }
+                None => Err(anyhow::anyhow!("Profile no longer exists: {name}")),
+            };
             results.push((name.clone(), result));
         }
 
         wrapper(move |content: &mut C| {
             let mut msgs = Vec::with_capacity(results.len());
+            let mut has_errors = false;
             for (name, result) in results {
                 content.updating.remove(&name);
                 match result {
@@ -576,10 +629,15 @@ mod actions {
                         }
                         msgs.push(msg);
                     }
-                    Err(e) => msgs.push(format!("{name}: {e}")),
+                    Err(e) => {
+                        has_errors = true;
+                        msgs.push(format!("{name}: {e}"));
+                    }
                 }
             }
-            let has_errors = msgs.iter().any(|m| m.contains(':') && !m.contains(": ok"));
+            if content.updating.is_empty() {
+                content.updating_since = None;
+            }
             let title = if has_errors {
                 "Updated (some failed)"
             } else {
@@ -587,11 +645,15 @@ mod actions {
             };
             Confirm::title(title.to_owned())
                 .with_prompt(msgs.join("\n"))
-                .build_and_send();
+                .send(&ui);
         })
     }
 
-    pub(super) async fn show_traffic(name: String) -> CB {
+    pub(super) async fn show_traffic(
+        name: String,
+        cached_map: HashMap<String, TrafficInfo>,
+        ui: UiTx,
+    ) -> CB {
         use crate::config::database::ProfileType;
         use crate::functions::file::net_resource::{ExtractNetResources, ResourceSection};
 
@@ -604,24 +666,8 @@ mod actions {
         if let Some(ref p) = pf
             && let ProfileType::Url(ref url) = p.dtype
         {
-            let cached = {
-                let cache = TRAFFIC_CACHE.lock().unwrap();
-                cache.get(url).cloned()
-            };
-            if let Some(info) = cached {
-                let domain = crate::functions::file::profile::extract_domain(url).unwrap_or(url);
-                let used = info.upload + info.download;
-                let total_str = if info.total == 0 {
-                    "unlimited".to_owned()
-                } else {
-                    format!(
-                        "{} ({:.0}%)",
-                        human_bytes(info.total),
-                        traffic_percentage(used, info.total)
-                    )
-                };
-                lines.push(format!("[{name}] {domain}"));
-                lines.push(format!("  [Used: {} / {}]", human_bytes(used), total_str));
+            if let Some(info) = cached_map.get(url) {
+                lines.extend(format_traffic_entry(&name, url, info));
             } else {
                 urls_to_fetch.push((name.clone(), url.clone()));
             }
@@ -639,30 +685,29 @@ mod actions {
             }
         }
 
-        let profile_yaml_path =
-            crate::functions::file::PROFILE_YAMLS_PATH.join(format!("{name}.yaml"));
-        if let Ok(content) = std::fs::read_to_string(&profile_yaml_path)
-            && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
-        {
-            for resource in mapping.extract(&[ResourceSection::ProxyProvider]) {
-                if !pp_urls.iter().any(|(_, u)| u == &resource.url) {
-                    pp_urls.push((resource.name.clone(), resource.url.clone()));
+        if let Some(ref p) = pf {
+            let path = p.local_path();
+            if p.core == crate::config::CoreType::Mihomo {
+                if let Ok(content) = std::fs::read_to_string(&path)
+                    && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
+                {
+                    for resource in mapping.extract(&[ResourceSection::ProxyProvider]) {
+                        if !pp_urls.iter().any(|(_, u)| u == &resource.url) {
+                            pp_urls.push((resource.name.clone(), resource.url.clone()));
+                        }
+                    }
                 }
-            }
-        }
-
-        let profile_json_path =
-            crate::functions::file::PROFILE_JSONS_PATH.join(format!("{name}.json"));
-        if let Ok(content) = std::fs::read_to_string(&profile_json_path)
-            && let Ok(mapping) = serde_json::from_str::<serde_json::Value>(&content)
-            && let Some(pp_map) = mapping.get("proxy-providers")
-            && let Some(obj) = pp_map.as_object()
-        {
-            for (pp_name, pp_val) in obj {
-                if let Some(pp_url) = pp_val.get("url").and_then(|v| v.as_str()) {
-                    let url = pp_url.to_string();
-                    if !pp_urls.iter().any(|(_, u)| u == &url) {
-                        pp_urls.push((pp_name.clone(), url));
+            } else if let Ok(content) = std::fs::read_to_string(&path)
+                && let Ok(mapping) = serde_json::from_str::<serde_json::Value>(&content)
+                && let Some(pp_map) = mapping.get("proxy-providers")
+                && let Some(obj) = pp_map.as_object()
+            {
+                for (pp_name, pp_val) in obj {
+                    if let Some(pp_url) = pp_val.get("url").and_then(|v| v.as_str()) {
+                        let url = pp_url.to_string();
+                        if !pp_urls.iter().any(|(_, u)| u == &url) {
+                            pp_urls.push((pp_name.clone(), url));
+                        }
                     }
                 }
             }
@@ -674,44 +719,30 @@ mod actions {
             }
         }
 
-        let mut fetch_handles = Vec::with_capacity(urls_to_fetch.len());
-        for (entry_name, entry_url) in &urls_to_fetch {
-            let entry_url_c = entry_url.clone();
-            let entry_name_c = entry_name.clone();
-            let wp = with_proxy;
-            fetch_handles.push(tokio::task::spawn_blocking(move || {
-                match download::fetch_subscription_userinfo(&entry_url_c, wp) {
-                    Ok(Some(userinfo)) => Some((entry_name_c, entry_url_c, userinfo)),
+        let fetched = tokio::task::spawn_blocking(move || {
+            http::parallel_map(
+                urls_to_fetch,
+                http::DEFAULT_CONCURRENCY,
+                |(entry_name, entry_url)| match http::fetch_subscription_userinfo(
+                    &entry_url, with_proxy,
+                ) {
+                    Ok(Some(userinfo)) => Some((entry_name, entry_url, userinfo)),
                     _ => None,
-                }
-            }));
-        }
+                },
+            )
+        })
+        .await
+        .unwrap_or_default();
 
-        for handle in fetch_handles {
-            if let Ok(Some((entry_name, entry_url, userinfo))) = handle.await {
-                let info = parse_traffic_info(&userinfo);
-                {
-                    let mut cache = TRAFFIC_CACHE.lock().unwrap();
-                    cache.insert(entry_url.clone(), info.clone());
-                }
-                let domain = crate::functions::file::profile::extract_domain(&entry_url)
-                    .unwrap_or(&entry_url);
-                let used = info.upload + info.download;
-                let total_str = if info.total == 0 {
-                    "unlimited".to_owned()
-                } else {
-                    format!(
-                        "{} ({:.0}%)",
-                        human_bytes(info.total),
-                        traffic_percentage(used, info.total)
-                    )
-                };
-                if !lines.is_empty() {
-                    lines.push(String::new());
-                }
-                lines.push(format!("[{entry_name}] {domain}"));
-                lines.push(format!("  [Used: {} / {}]", human_bytes(used), total_str));
+        let mut new_entries = Vec::new();
+        for item in fetched.into_iter().flatten() {
+            let (entry_name, entry_url, userinfo) = item;
+            let info = parse_traffic_info(&userinfo);
+            new_entries.push((entry_url.clone(), info.clone()));
+            if !lines.is_empty() {
+                lines.push(String::new());
             }
+            lines.extend(format_traffic_entry(&entry_name, &entry_url, &info));
         }
 
         if lines.is_empty() {
@@ -720,39 +751,17 @@ mod actions {
 
         Confirm::dismiss_any("Traffic".to_owned())
             .with_prompt(lines.join("\n"))
-            .build_and_send();
+            .send(&ui);
 
-        do_nothing()
-    }
-
-    async fn test(name: String) -> CB {
-        let pf = tri!(db::get(name).unwrap().load_local_profile());
-        let result = test_config(Some(&pf.path), false);
-        Confirm::title("Test Result".to_owned())
-            .with_prompt(result)
-            .build_and_send();
-
-        do_nothing()
-    }
-
-    async fn check(name: String) -> CB {
-        let pf = tri!(db::get(name).unwrap().load_local_profile());
-        match check_config(&pf.path) {
-            Ok(()) => {
-                Confirm::title("Check Passed".to_owned())
-                    .with_prompt("Configuration is valid.".to_owned())
-                    .build_and_send();
-            }
-            Err(e) => Confirm::err(e),
-        }
-
-        do_nothing()
+        wrapper(move |content: &mut C| {
+            content.traffic_cache.extend(new_entries);
+        })
     }
 }
 
 pub(super) fn get_profiles_with_readable_atime() -> (Vec<String>, Vec<String>) {
     use crate::config::database::ProfileType;
-    use crate::functions::file::profile::extract_domain;
+    use crate::functions::http::extract_domain;
 
     let mut composed: Vec<(String, String)> = crate::functions::file::profile::db::get_all()
         .into_iter()
@@ -760,22 +769,14 @@ pub(super) fn get_profiles_with_readable_atime() -> (Vec<String>, Vec<String>) {
             let name = pf.name.clone();
             let no_pp = pf.no_pp;
             let update_with_proxy = pf.update_with_proxy;
-            let is_singbox = pf.dtype == ProfileType::Singbox
-                || crate::config::CONFIG
-                    .data
-                    .lock()
-                    .unwrap()
-                    .contains_in_singbox(&pf.name);
+            let is_singbox = pf.core == crate::config::CoreType::Singbox;
             let domain = match &pf.dtype {
                 ProfileType::File => "local import".to_owned(),
                 ProfileType::Url(url) => extract_domain(url).unwrap_or("unknown").to_owned(),
-                ProfileType::Singbox => "singbox profile".to_owned(),
                 ProfileType::Template { .. } => "template".to_owned(),
             };
             let atime = pf
-                .load_local_profile()
-                .ok()
-                .and_then(|lp| lp.atime())
+                .mtime_elapsed()
                 .map(display_duration)
                 .unwrap_or_else(|| "Unknown".to_owned());
             let no_pp_str = if is_singbox {
@@ -800,7 +801,7 @@ pub(super) fn sync_helper(content: &mut Profile, name: Vec<String>, atime: Vec<S
 }
 
 impl Profile {
-    fn reload_list(&mut self, cx: &mut Cx<Self>) {
+    fn reload_list(&mut self, cx: &mut EventCx<'_, Self>) {
         async {
             let (name, atime) = get_profiles_with_readable_atime();
             wrapper(move |content: &mut Self| sync_helper(content, name, atime))
@@ -830,230 +831,120 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_traffic_info_all_fields() {
-        let header = "upload=1000; download=2000; total=5000; expire=1234567890";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 1000);
-        assert_eq!(info.download, 2000);
-        assert_eq!(info.total, 5000);
-        assert_eq!(info.expire, 1234567890);
+    fn copy_selection_matches_filtered_display_and_clamps_cursor() {
+        let mut profile = Profile {
+            items: ["first", "Selected", "last"].map(String::from).to_vec(),
+            atime: vec![String::new(); 3],
+            ..Default::default()
+        };
+        profile.filter.set("selected");
+        let state = ListState::default().with_selected(Some(99));
+        assert_eq!(profile.selected_name(&state), Some("Selected"));
+        profile.filter.set("no matches");
+        assert!(profile.selected_name(&state).is_none());
+        profile.filter.clear();
+        assert!(profile.selected_name(&ListState::default()).is_none());
+        assert_eq!(profile.selected_name(&state), Some("last"));
     }
 
     #[test]
-    fn parse_traffic_info_partial_fields() {
-        let header = "upload=500; download=800";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 500);
-        assert_eq!(info.download, 800);
-        assert_eq!(info.total, 0);
-        assert_eq!(info.expire, 0);
+    fn filtered_navigation_stays_within_visible_profiles() {
+        let mut profile = Profile {
+            items: ["alpha", "beta-1", "gamma", "BETA-2"]
+                .map(String::from)
+                .to_vec(),
+            atime: vec![String::new(); 4],
+            ..Default::default()
+        };
+        profile.filter.set("beta");
+        let mut state = ListState::default().with_selected(Some(0));
+        assert_eq!(profile.selected_name(&state), Some("beta-1"));
+
+        let len = profile.visible_indices().len();
+        filter::move_list_cursor(&mut state, len, CursorMove::Down);
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(profile.selected_name(&state), Some("BETA-2"));
+        filter::move_list_cursor(&mut state, len, CursorMove::Down);
+        assert_eq!(state.selected(), Some(1));
     }
 
     #[test]
-    fn parse_traffic_info_empty() {
-        let info = parse_traffic_info("");
-        assert_eq!(info.upload, 0);
-        assert_eq!(info.download, 0);
-        assert_eq!(info.total, 0);
-        assert_eq!(info.expire, 0);
+    fn subscription_copy_preserves_url_and_rejects_profiles_without_one() {
+        use crate::config::database::ProfileType;
+        let url = "https://example.test/订阅?token=a%2Fb&next=$literal#fragment";
+        assert_eq!(
+            subscription_url(&ProfileType::Url(url.into())).unwrap(),
+            url
+        );
+        for dtype in [
+            ProfileType::File,
+            ProfileType::Template {
+                template: "test.yaml".into(),
+            },
+            ProfileType::Url(String::new()),
+        ] {
+            assert!(
+                subscription_url(&dtype)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("no subscription URL")
+            );
+        }
     }
 
     #[test]
-    fn parse_traffic_info_with_spaces() {
-        let header = " upload = 1024 ; download = 2048 ; total = 4096 ";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 1024);
-        assert_eq!(info.download, 2048);
-        assert_eq!(info.total, 4096);
+    fn parse_traffic_info_handles_valid_partial_and_malformed_headers() {
+        let full = parse_traffic_info("upload=1000; download=2000; total=5000; expire=1234567890");
+        assert_eq!(
+            (full.upload, full.download, full.total, full.expire),
+            (1000, 2000, 5000, 1234567890)
+        );
+
+        let spaced = parse_traffic_info(" upload = 1024 ; foo = bar ; invalid ; download = 2048 ");
+        assert_eq!(
+            (spaced.upload, spaced.download, spaced.total, spaced.expire),
+            (1024, 2048, 0, 0)
+        );
+
+        let bad = parse_traffic_info("upload=abc; download=200");
+        assert_eq!((bad.upload, bad.download), (0, 200));
+
+        let empty = parse_traffic_info("");
+        assert_eq!(
+            (empty.upload, empty.download, empty.total, empty.expire),
+            (0, 0, 0, 0)
+        );
     }
 
     #[test]
-    fn parse_traffic_info_unknown_key_ignored() {
-        let header = "upload=100; foo=bar; download=200";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 100);
-        assert_eq!(info.download, 200);
-    }
-
-    #[test]
-    fn parse_traffic_info_invalid_number_defaults_zero() {
-        let header = "upload=abc; download=200";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 0);
-        assert_eq!(info.download, 200);
-    }
-
-    #[test]
-    fn parse_traffic_info_missing_equals() {
-        let header = "upload=100; invalid; download=200";
-        let info = parse_traffic_info(header);
-        assert_eq!(info.upload, 100);
-        assert_eq!(info.download, 200);
-    }
-
-    #[test]
-    fn traffic_percentage_normal() {
-        // 50 used of 200 total = 25%
-        assert!((traffic_percentage(50, 200) - 25.0).abs() < 0.01);
-        // 100 used of 100 total = 100%
-        assert!((traffic_percentage(100, 100) - 100.0).abs() < 0.01);
-        // 0 used of 100 total = 0%
-        assert!((traffic_percentage(0, 100) - 0.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn traffic_percentage_zero_total() {
-        assert_eq!(traffic_percentage(100, 0), 0.0);
-        assert_eq!(traffic_percentage(0, 0), 0.0);
-    }
-
-    #[test]
-    fn traffic_percentage_capped_at_100() {
-        assert_eq!(traffic_percentage(200, 100), 100.0);
-        assert_eq!(traffic_percentage(1000, 10), 100.0);
-    }
-
-    #[test]
-    fn human_bytes_units() {
+    fn traffic_formatting_units_and_percentages() {
         assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(500), "500 B");
         assert_eq!(human_bytes(1023), "1023 B");
-        assert_eq!(human_bytes(1024), "1.0 KB");
         assert_eq!(human_bytes(1536), "1.5 KB");
         assert_eq!(human_bytes(1_048_576), "1.0 MB");
         assert_eq!(human_bytes(1_073_741_824), "1.0 GB");
         assert_eq!(human_bytes(1_099_511_627_776), "1.0 TB");
-    }
 
-    /// Simulate the full traffic data flow without real URLs:
-    /// parse header, format output, verify the exact display string.
-    #[test]
-    fn simulated_traffic_display_url_profile() {
-        let header = "upload=123456789; download=987654321; total=5368709120";
-        let info = parse_traffic_info(header);
-        let used = info.upload + info.download;
-        // 123456789 + 987654321 = 1111111110 bytes ≈ 1.0 GB
-        // total = 5368709120 bytes = 5.0 GB
-        // percentage = 1111111110 / 5368709120 * 100 ≈ 20.7%
-        let total_str = format!(
-            "{} ({:.0}%)",
-            human_bytes(info.total),
-            traffic_percentage(used, info.total)
+        assert!((traffic_percentage(50, 200) - 25.0).abs() < 0.01);
+        assert_eq!(traffic_percentage(100, 0), 0.0);
+        assert_eq!(traffic_percentage(200, 100), 100.0);
+
+        let limited = parse_traffic_info("upload=123456789; download=987654321; total=5368709120");
+        assert_eq!(
+            format_traffic_entry("sub", "https://sub.example.com/path", &limited),
+            [
+                "[sub] sub.example.com".to_owned(),
+                "  [Used: 1.0 GB / 5.0 GB (21%)]".to_owned(),
+            ]
         );
-        let line = format!("  [Used: {} / {}]", human_bytes(used), total_str);
-        assert!(line.contains("1.0 GB"), "expected ~1.0 GB used");
-        assert!(line.contains("5.0 GB"), "expected 5.0 GB total");
-    }
 
-    /// Simulate unlimited traffic: total = 0, expect "unlimited".
-    #[test]
-    fn simulated_traffic_display_unlimited() {
-        let header = "upload=500000; download=1500000; total=0";
-        let info = parse_traffic_info(header);
-        let used = info.upload + info.download;
-        let total_str = if info.total == 0 {
-            "unlimited".to_owned()
-        } else {
-            format!(
-                "{} ({:.0}%)",
-                human_bytes(info.total),
-                traffic_percentage(used, info.total)
-            )
-        };
-        let line = format!("  [Used: {} / {}]", human_bytes(used), total_str);
-        assert!(line.contains("unlimited"), "expected unlimited total");
-    }
-
-    /// Simulate proxy-provider traffic from subscription-userinfo header.
-    #[test]
-    fn simulated_proxy_provider_traffic() {
-        let pp_headers = [
-            ("pvd0", "upload=0; download=31457280; total=104857600"),
-            ("bak", "upload=5242880; download=0; total=0"),
-        ];
-
-        let mut lines = Vec::new();
-        for (name, header) in &pp_headers {
-            let info = parse_traffic_info(header);
-            let used = info.upload + info.download;
-            let total_str = if info.total == 0 {
-                "unlimited".to_owned()
-            } else {
-                format!(
-                    "{} ({:.0}%)",
-                    human_bytes(info.total),
-                    traffic_percentage(used, info.total)
-                )
-            };
-            lines.push(format!("[{name}] example.com"));
-            lines.push(format!("  [Used: {} / {}]", human_bytes(used), total_str));
-        }
-
-        let result = lines.join("\n");
-        assert!(result.contains("[pvd0]"));
-        assert!(result.contains("[bak]"));
-        assert!(result.contains("unlimited")); // total = 0 => unlimited
-        assert!(result.contains("100.0 MB")); // pvd0 total = 100 MB
-    }
-
-    /// Simulate all cached: profile traffic from cache, proxy-provider from header.
-    #[test]
-    fn simulated_full_traffic_popup() {
-        // Simulate profile traffic (from cache)
-        let pf_header = "upload=500000000; download=2500000000; total=10737418240";
-        let pf_info = parse_traffic_info(pf_header);
-        let pf_used = pf_info.upload + pf_info.download;
-        // pf_used = 3,000,000,000 ≈ 2.8 GB, total = 10 GB
-
-        // Simulate proxy-provider traffic
-        let pp_headers = [
-            (
-                "hajimi",
-                "upload=100000000; download=200000000; total=5368709120",
-            ),
-            ("mojie", "upload=50000000; download=0; total=0"),
-        ];
-
-        let mut lines = Vec::new();
-
-        // Profile entry
-        {
-            let total_str = format!(
-                "{} ({:.0}%)",
-                human_bytes(pf_info.total),
-                traffic_percentage(pf_used, pf_info.total)
-            );
-            lines.push("[mojie-profile] sub.example.com".to_string());
-            lines.push(format!(
-                "  [Used: {} / {}]",
-                human_bytes(pf_used),
-                total_str
-            ));
-        }
-
-        for (name, header) in &pp_headers {
-            let info = parse_traffic_info(header);
-            let used = info.upload + info.download;
-            let total_str = if info.total == 0 {
-                "unlimited".to_owned()
-            } else {
-                format!(
-                    "{} ({:.0}%)",
-                    human_bytes(info.total),
-                    traffic_percentage(used, info.total)
-                )
-            };
-            lines.push(String::new());
-            lines.push(format!("[{name}] pp.example.com"));
-            lines.push(format!("  [Used: {} / {}]", human_bytes(used), total_str));
-        }
-
-        let result = lines.join("\n");
-        assert!(result.contains("[mojie-profile]"));
-        assert!(result.contains("10.0 GB")); // total 10 GB
-        assert!(result.contains("[hajimi]"));
-        assert!(result.contains("5.0 GB")); // total 5 GB
-        assert!(result.contains("[mojie]"));
-        assert!(result.contains("unlimited")); // mojie PP unlimited
+        let unlimited = parse_traffic_info("upload=5242880; download=0; total=0");
+        assert_eq!(
+            format_traffic_entry("bak", "https://pp.example.com/sub", &unlimited),
+            [
+                "[bak] pp.example.com".to_owned(),
+                "  [Used: 5.0 MB / unlimited]".to_owned(),
+            ]
+        );
     }
 }

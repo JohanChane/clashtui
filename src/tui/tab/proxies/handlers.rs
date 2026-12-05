@@ -6,7 +6,7 @@ use super::content::Proxies;
 use super::tree::{NodeType, ProxyTree};
 
 impl Proxies {
-    pub fn fzf_find(&mut self, items: Vec<(String, usize)>, cx: &mut Cx<Self>) {
+    pub fn fzf_find(&mut self, items: Vec<(String, usize)>, cx: &mut ActionCx<'_, Self>) {
         self.fzf_find_with_prompt(items, "Find Proxy", cx);
     }
 
@@ -14,17 +14,18 @@ impl Proxies {
         &mut self,
         items: Vec<(String, usize)>,
         prompt: impl Into<String> + Send + 'static,
-        cx: &mut Cx<Self>,
+        cx: &mut ActionCx<'_, Self>,
     ) {
         let names: Vec<String> = items.iter().map(|(name, _)| name.clone()).collect();
         let targets: Vec<_> = items
             .iter()
-            .map(|(_, index)| self.selection_key(&ListState::default().with_selected(Some(*index))))
+            .map(|(_, index)| self.selection_key_at(*index))
             .collect();
+        let ui = cx.ui().clone();
         async move {
             let selected = FzfFinder::new(names)
                 .with_title(prompt.into())
-                .build_and_send()
+                .send(&ui)
                 .await
                 .unwrap_or_default();
             // Map fzf positional index back to tree index
@@ -32,9 +33,9 @@ impl Proxies {
             let target = selected.and_then(|pos| targets.get(pos).cloned().flatten());
             wrapper(move |content: &mut Self| {
                 if target.is_some() {
-                    content.filter = None;
+                    content.filter.clear();
                 }
-                content.jump_target.set(target);
+                content.jump_target = target;
             })
         }
         .spawn_at(cx);
@@ -42,11 +43,11 @@ impl Proxies {
 }
 
 impl Proxies {
-    pub fn select_inline(&mut self, group: String, node: String, cx: &mut Cx<Self>) {
-        if self.unavailable() {
+    pub fn select_inline(&mut self, group: String, node: String, cx: &mut ActionCx<'_, Self>) {
+        if self.unavailable(cx.monitor()) {
             return;
         }
-        let t_secs = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5).max(1) + 3;
+        let t_secs = crate::config::CONFIG.http_timeout().max(1) + 3;
         self.error = Some(format!("Switching to {node}..."));
         self.testing_since = Some(Instant::now());
         async move {
@@ -80,12 +81,12 @@ impl Proxies {
         .spawn_at(cx);
     }
 
-    pub fn test_delay(&mut self, name: String, ntype: NodeType, cx: &mut Cx<Self>) {
-        if self.unavailable() {
+    pub fn test_delay(&mut self, name: String, ntype: NodeType, cx: &mut ActionCx<'_, Self>) {
+        if self.unavailable(cx.monitor()) {
             return;
         }
-        let timeout = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5) * 1000;
-        let t_secs = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5).max(1) + 3;
+        let timeout = crate::config::CONFIG.http_timeout() * 1000;
+        let t_secs = crate::config::CONFIG.http_timeout().max(1) + 3;
 
         match ntype {
             NodeType::Folder => {
@@ -194,8 +195,8 @@ impl Proxies {
         }
     }
 
-    pub fn test_all_delay(&mut self, cx: &mut Cx<Self>) {
-        if self.unavailable() {
+    pub fn test_all_delay(&mut self, cx: &mut ActionCx<'_, Self>) {
+        if self.unavailable(cx.monitor()) {
             return;
         }
         let folders: Vec<String> = self
@@ -217,11 +218,11 @@ impl Proxies {
             return;
         }
         let proxies_map = self.proxies.clone();
-        let timeout = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5) * 1000;
+        let timeout = crate::config::CONFIG.http_timeout() * 1000;
         self.error = Some(format!("Testing all ({total} groups/nodes)..."));
         self.testing_since = Some(Instant::now());
         async move {
-            let t_secs = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5).max(1) + 3;
+            let t_secs = crate::config::CONFIG.http_timeout().max(1) + 3;
             let mut group_delays = Vec::new();
             let mut node_delays = Vec::new();
             for name in &folders {
@@ -289,8 +290,8 @@ impl Proxies {
         .spawn_at(cx);
     }
 
-    fn unavailable(&mut self) -> bool {
-        match monitor::status().ready() {
+    fn unavailable(&mut self, monitor: &MonitorView) -> bool {
+        match monitor.status().ready() {
             Ok(()) => false,
             Err(reason) => {
                 self.proxies = proxies::ProxyCatalog::default();
@@ -301,8 +302,8 @@ impl Proxies {
         }
     }
 
-    pub fn reload(&mut self, cx: &mut Cx<Self>) {
-        if self.unavailable() {
+    pub fn reload(&mut self, cx: &mut EventCx<'_, Self>) {
+        if self.unavailable(cx.monitor()) {
             return;
         }
         async {

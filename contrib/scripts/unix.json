@@ -1,0 +1,138 @@
+{
+  "root": "scripts",
+  "actions": [
+    {
+      "id": "start_core",
+      "label": "Start Core",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/coresrvctrl/${backend}/service.sh",
+          "start",
+          "${scope}",
+          "${service_name}"
+        ],
+        "mode": "auto"
+      }
+    },
+    {
+      "id": "stop_core",
+      "label": "Stop Core",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/coresrvctrl/${backend}/service.sh",
+          "stop",
+          "${scope}",
+          "${service_name}"
+        ],
+        "mode": "auto"
+      }
+    },
+    {
+      "id": "restart_core",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/coresrvctrl/${backend}/service.sh",
+          "restart",
+          "${scope}",
+          "${service_name}"
+        ],
+        "mode": "auto"
+      }
+    },
+    {
+      "id": "reload_core",
+      "cores": [
+        "singbox"
+      ],
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/coresrvctrl/${backend}/service.sh",
+          "reload",
+          "${scope}",
+          "${service_name}"
+        ],
+        "mode": "auto"
+      }
+    },
+    {
+      "id": "status_core",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/coresrvctrl/${backend}/service.sh",
+          "status",
+          "${scope}",
+          "${service_name}"
+        ],
+        "timeout_secs": 5
+      }
+    },
+    {
+      "id": "enable_autostart_core",
+      "label": "Enable Autostart",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/coresrvctrl/${backend}/service.sh",
+          "enable-autostart",
+          "${scope}",
+          "${service_name}"
+        ],
+        "mode": "auto"
+      }
+    },
+    {
+      "id": "disable_autostart_core",
+      "label": "Disable Autostart",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/coresrvctrl/${backend}/service.sh",
+          "disable-autostart",
+          "${scope}",
+          "${service_name}"
+        ],
+        "mode": "auto"
+      }
+    },
+    {
+      "id": "copy",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/clipboard/copy.sh",
+          "auto"
+        ],
+        "output": "raw_stdout",
+        "keep_children_on_success": true,
+        "timeout_secs": 5
+      }
+    },
+    {
+      "id": "edit_file",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/files/open.sh",
+          "${path}"
+        ],
+        "keep_children_on_success": true
+      }
+    },
+    {
+      "id": "open_dir",
+      "cmd": {
+        "program": "/bin/sh",
+        "args": [
+          "${root}/files/open.sh",
+          "${path}"
+        ],
+        "keep_children_on_success": true
+      }
+    }
+  ]
+}

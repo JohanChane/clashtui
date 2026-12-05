@@ -48,33 +48,43 @@ impl TabTarget {
 
 #[derive_aliases::derive(..Action, Debug)]
 pub enum GlobalAction {
-    OpenCoreDataDir,
-    OpenCoreInstallDir,
+    OpenClashtuiCoreDir,
+    OpenCoreConfigDir,
     RestartCoreService,
     CloseAllConnections,
 }
 
 impl GlobalAction {
-    pub(super) fn execute(self) -> anyhow::Result<()> {
-        use crate::{
-            config::{CONFIG, CoreType},
-            functions::command,
-        };
+    pub(super) fn execute(
+        self,
+        commands: &mut crate::tui::commands::Commands,
+        ui: &crate::tui::bus::UiTx,
+    ) -> anyhow::Result<()> {
+        use crate::{config::CONFIG, scripts::ActionRequest};
+        let core = CONFIG.current_core();
         match self {
-            Self::OpenCoreDataDir => {
-                let dir = crate::config::core_data_dir(CONFIG.core_type());
-                command::open_dir(&dir)
+            Self::OpenClashtuiCoreDir => {
+                let dir = crate::config::core_data_dir(core);
+                commands.submit(core, ActionRequest::OpenDir(dir))
             }
-            Self::OpenCoreInstallDir => {
-                let dir = match CONFIG.core_type() {
-                    CoreType::Mihomo => &CONFIG.cfg_file.mihomo.core.config_dir,
-                    CoreType::Singbox => &CONFIG.cfg_file.singbox.core.config_dir,
-                };
-                let dir = std::path::Path::new(dir);
-                command::open_dir(dir.parent().unwrap_or(dir))
+            Self::OpenCoreConfigDir => {
+                let dir = std::path::PathBuf::from(&CONFIG.cfg_file.section(core).core.config_dir);
+                commands.submit(core, ActionRequest::OpenDir(dir))
             }
-            Self::RestartCoreService => crate::tui::ops::service::restart().map(drop),
-            Self::CloseAllConnections => crate::tui::ops::connections::close_all(),
+            Self::RestartCoreService => commands.submit(
+                core,
+                ActionRequest::Run(crate::scripts::id::RESTART_CORE.into()),
+            ),
+            Self::CloseAllConnections => {
+                let ui = ui.clone();
+                tokio::task::spawn_blocking(move || match crate::tui::ops::connections::close_all(
+                    &ui,
+                ) {
+                    Ok(()) => ui.notice("Closed all connections"),
+                    Err(error) => crate::tui::popup::Confirm::err(&ui, error),
+                });
+                Ok(())
+            }
         }
     }
 }
@@ -103,11 +113,11 @@ fn defaults() -> DefaultBindings<AppAction> {
             [
                 (
                     KeyCode::Char('c'),
-                    AppAction::Global(GlobalAction::OpenCoreDataDir),
+                    AppAction::Global(GlobalAction::OpenClashtuiCoreDir),
                 ),
                 (
                     KeyCode::Char('m'),
-                    AppAction::Global(GlobalAction::OpenCoreInstallDir),
+                    AppAction::Global(GlobalAction::OpenCoreConfigDir),
                 ),
                 (
                     KeyCode::Char('f'),
@@ -144,9 +154,9 @@ impl Document for AppAction {
             Self::Quit => "Quit",
             Self::Help => "Help",
             Self::Global(action) => match action {
-                GlobalAction::OpenCoreDataDir => "Open core data dir",
-                GlobalAction::OpenCoreInstallDir => "Open core install dir",
-                GlobalAction::RestartCoreService => "Start/restart core service",
+                GlobalAction::OpenClashtuiCoreDir => "Open ClashTui core dir",
+                GlobalAction::OpenCoreConfigDir => "Open core config dir",
+                GlobalAction::RestartCoreService => "Restart core service",
                 GlobalAction::CloseAllConnections => "Close all connections",
             },
         }

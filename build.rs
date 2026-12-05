@@ -1,4 +1,6 @@
 use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn get_version() -> String {
@@ -35,13 +37,53 @@ fn get_version() -> String {
     format!("{cargo_pkg_version}-{git_short_hash}{dirty}")
 }
 
-fn main() {
-    println!("cargo:rerun-if-changed=../.git/HEAD");
-    println!("cargo:rerun-if-changed=build.rs");
+fn resolve_git_dir() -> Option<PathBuf> {
+    let dot_git = Path::new(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git.to_path_buf());
+    }
+    if dot_git.is_file()
+        && let Ok(content) = fs::read_to_string(dot_git)
+        && let Some(gitdir) = content.trim().strip_prefix("gitdir:")
+    {
+        let path = PathBuf::from(gitdir.trim());
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    None
+}
 
-    let _ = Command::new("git")
-        .args(["config", "core.hooksPath", ".githooks"])
-        .output();
+fn emit_git_rerun_hints() {
+    let Some(git_dir) = resolve_git_dir() else {
+        return;
+    };
+    let head_path = git_dir.join("HEAD");
+    if !head_path.is_file() {
+        return;
+    }
+    println!("cargo:rerun-if-changed={}", head_path.display());
+
+    if let Ok(head) = fs::read_to_string(&head_path)
+        && let Some(rel) = head.trim().strip_prefix("ref:")
+    {
+        let rel = rel.trim();
+        if !rel.is_empty() {
+            let ref_path = git_dir.join(rel);
+            if ref_path.exists() {
+                println!("cargo:rerun-if-changed={}", ref_path.display());
+            }
+            let packed_refs = git_dir.join("packed-refs");
+            if packed_refs.exists() {
+                println!("cargo:rerun-if-changed={}", packed_refs.display());
+            }
+        }
+    }
+}
+
+fn main() {
+    emit_git_rerun_hints();
+    println!("cargo:rerun-if-changed=build.rs");
 
     if env::var("CLASHTUI_VERSION").is_err() {
         println!("cargo:rustc-env=CLASHTUI_VERSION={}", get_version());

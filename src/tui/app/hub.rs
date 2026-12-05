@@ -1,7 +1,11 @@
+use std::sync::Arc;
 use std::time::Instant;
 
-use crate::tui::event::Event;
-use crate::tui::monitor::CoreMonitor;
+use crate::config::CoreType;
+use crate::scripts::ScriptConfig;
+use crate::tui::bus::UiTx;
+use crate::tui::event::{CoreEvent, Event};
+use crate::tui::monitor::MonitorView;
 use crate::tui::tab::TuiTab;
 use crate::tui::tab::prelude::*;
 
@@ -9,23 +13,26 @@ pub(in crate::tui::app) struct Hub {
     /// Order matches TabTarget::ALL.
     tabs: Vec<Tab>,
     shown: usize,
-    monitor: CoreMonitor,
 }
 
 impl Hub {
-    pub fn new() -> Self {
+    pub fn new(
+        core: CoreType,
+        scripts: Arc<Result<ScriptConfig, String>>,
+        ui: UiTx,
+        monitor: MonitorView,
+    ) -> Self {
         Self {
             tabs: vec![
-                StatusTab::default().into(),
-                FileTab::default().into(),
-                ProxiesTab::default().into(),
-                ConnectionsTab::default().into(),
-                LogsTab::default().into(),
-                SettingsTab::default().into(),
-                CoreSrvCtlTab::default().into(),
+                StatusTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                FileTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                ProxiesTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                ConnectionsTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                LogsTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                SettingsTab::with_ctx(ui.clone(), monitor.clone()).into(),
+                CoreSrvCtlTab::new(core, scripts, ui, monitor).into(),
             ],
             shown: 0,
-            monitor: CoreMonitor::start(),
         }
     }
 
@@ -47,11 +54,18 @@ impl Hub {
         self.tabs[self.shown].deliver(&Event::Shown);
     }
 
-    /// Broadcast to CoreMonitor first, then the visible tab. Hidden tabs reload on Shown.
+    /// Deliver a broadcast to the visible tab and core status updates to hidden tabs so background
+    /// streams (such as Logs) can disconnect immediately when the core goes offline.
     pub fn dispatch(&mut self, event: &Event) {
         debug_assert!(matches!(event, Event::Core(_) | Event::File(_)));
-        self.monitor.on_event(event);
         self.tabs[self.shown].deliver(event);
+        if matches!(event, Event::Core(CoreEvent::StatusChanged(_))) {
+            for (idx, tab) in self.tabs.iter_mut().enumerate() {
+                if idx != self.shown {
+                    tab.deliver_background(event);
+                }
+            }
+        }
     }
 
     /// Each frame, all tabs apply callbacks and visible pages check Tick.
@@ -62,8 +76,29 @@ impl Hub {
         }
     }
 
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.tabs[self.shown].next_tick()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.tabs[self.shown].is_animating()
+    }
+
+    pub fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        for tab in &mut self.tabs {
+            if tab.poll_tasks(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+        }
+        std::task::Poll::Pending
+    }
+
     pub fn shown(&mut self) -> &mut Tab {
         &mut self.tabs[self.shown]
+    }
+
+    pub fn shown_ref(&self) -> &Tab {
+        &self.tabs[self.shown]
     }
 
     pub fn shown_index(&self) -> usize {

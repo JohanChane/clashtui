@@ -8,6 +8,7 @@ Test containers for clashtui. Supports multiple Linux targets via `--target` / `
 |----------|-----------------|-------------|---------------------|
 | `alpine` | Alpine 3.22     | OpenRC      | `openrc`            |
 | `debian` | Debian 13 (Trixie) | systemd   | `systemd`           |
+| `gentoo` | Gentoo (stage3) | OpenRC      | `openrc`            |
 
 ## Usage
 
@@ -17,10 +18,12 @@ All commands accept `-t <target>` (default: `alpine`).
 # Build images
 ./dockers/manage.py -t alpine build
 ./dockers/manage.py -t debian build
+./dockers/manage.py -t gentoo build
 
 # Start container (detached, mounts project at /home/johan/workspace/clashtui)
 ./dockers/manage.py -t alpine start
 ./dockers/manage.py -t debian start
+./dockers/manage.py -t gentoo start
 
 # Open a shell in the container
 ./dockers/manage.py -t debian shell

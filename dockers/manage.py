@@ -27,6 +27,14 @@ TARGETS = {
         "shell": "bash",
         "user": "johan",
     },
+    "gentoo": {
+        "image": "clashtui-gentoo-dev",
+        "container": "clashtui-gentoo-test",
+        "subdir": "gentoo",
+        "service_controller": "openrc",
+        "shell": "bash",
+        "user": "johan",
+    },
 }
 
 DEFAULT_TARGET = "alpine"
@@ -123,8 +131,8 @@ def start_container(args):
         *extra_args,
         t["image"],
     ]
-    # systemd images use /sbin/init from Dockerfile CMD; alpine uses sleep infinity
-    if args.target == "alpine":
+    # systemd images use /sbin/init from Dockerfile CMD; openrc images use sleep infinity
+    if t["service_controller"] == "openrc":
         cmd += ["sleep", "infinity"]
 
     print(f"Starting container: {t['container']}")

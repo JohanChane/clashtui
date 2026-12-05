@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -14,10 +15,6 @@ fn encode_path(s: &str) -> String {
             _ => format!("%{:02X}", b),
         })
         .collect::<String>()
-}
-
-fn encode_query(s: &str) -> String {
-    encode_path(s)
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]
@@ -82,7 +79,7 @@ impl LookupError {
 impl ProxyCatalog {
     /// Group `all` and `now` contain names only, without provider identities.
     /// Resolve only an unambiguous object; never choose a provider by map order.
-    pub fn resolve(&self, name: &str) -> Result<ResolvedProxy<'_>, LookupError> {
+    pub fn resolve(&self, name: &str) -> core::result::Result<ResolvedProxy<'_>, LookupError> {
         let primary = self.primary.get(name);
         let mut resolved = primary.map(|proxy| ResolvedProxy {
             proxy,
@@ -159,15 +156,11 @@ impl ProxyCatalog {
 #[derive(Debug, Deserialize, Default, Clone)]
 #[serde(rename_all = "kebab-case")]
 pub struct Proxy {
-    #[allow(dead_code)]
     pub name: String,
     #[serde(default)]
     pub id: Option<String>,
     #[serde(rename = "type")]
     pub proxy_type: String,
-    #[serde(default)]
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub alive: bool,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -176,12 +169,8 @@ pub struct Proxy {
     pub all: Option<Vec<String>>,
     #[serde(default)]
     pub history: Vec<DelayRecord>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub extra: IndexMap<String, DelayInfo>,
     #[serde(default, alias = "testUrl")]
     pub test_url: Option<String>,
-    #[allow(dead_code)]
     #[serde(default)]
     pub provider_name: Option<String>,
     #[serde(default)]
@@ -196,7 +185,7 @@ pub struct DelayRecord {
 }
 
 impl<'de> Deserialize<'de> for DelayRecord {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
@@ -212,39 +201,11 @@ impl<'de> Deserialize<'de> for DelayRecord {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct DelayInfo {
-    #[allow(dead_code)]
-    pub alive: bool,
-    #[allow(dead_code)]
-    pub history: Vec<DelayRecord>,
-}
-
-impl<'de> Deserialize<'de> for DelayInfo {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let v = serde_json::Value::deserialize(deserializer)?;
-        let alive = v.get("alive").and_then(|a| a.as_bool()).unwrap_or(false);
-        let history = v
-            .get("history")
-            .and_then(|h| serde_json::from_value(h.clone()).ok())
-            .unwrap_or_default();
-        Ok(DelayInfo { alive, history })
-    }
-}
-
 fn get_json(path: &str) -> Result<serde_json::Value> {
     let response = request(Method::Get, path, None)?;
-    if !(200..300).contains(&response.status_code) {
-        return Err(minreq::Error::IoError(std::io::Error::other(format!(
-            "HTTP {} from {}",
-            response.status_code,
-            path.split('?').next().unwrap_or(path)
-        ))));
-    }
-    response.json()
+    response
+        .json()
+        .with_context(|| format!("Failed to parse JSON from {path}"))
 }
 
 pub fn fetch_proxies() -> Result<ProxyCatalog> {
@@ -255,7 +216,7 @@ fn fetch_proxies_with(
     mut fetch: impl FnMut(&str) -> Result<serde_json::Value>,
 ) -> Result<ProxyCatalog> {
     let mut catalog: ProxyCatalog =
-        serde_json::from_value(fetch("/proxies")?).map_err(minreq::Error::SerdeJsonError)?;
+        serde_json::from_value(fetch("/proxies")?).context("Failed to parse /proxies catalog")?;
     // sing-box and older Clash API implementations may not expose providers.
     if let Ok(response) = fetch("/providers/proxies")
         && let Some(providers) = response.get("providers").and_then(|v| v.as_object())
@@ -275,8 +236,8 @@ pub fn select_proxy(group: &str, node: &str) -> Result<()> {
         Method::Put,
         &format!("/proxies/{}", encode_path(group)),
         Some(payload),
-    )
-    .map(|_| ())
+    )?;
+    Ok(())
 }
 
 fn proxy_delay_endpoint(target: &ProxyTarget, url: Option<&str>, timeout: u64) -> String {
@@ -291,7 +252,7 @@ fn proxy_delay_endpoint(target: &ProxyTarget, url: Option<&str>, timeout: u64) -
         ),
         None => format!("/proxies/{name_enc}/delay"),
     };
-    format!("{path}?url={}&timeout={timeout}", encode_query(test_url))
+    format!("{path}?url={}&timeout={timeout}", encode_path(test_url))
 }
 
 pub fn test_proxy_delay(
@@ -317,7 +278,7 @@ pub fn test_group_delay(
         .unwrap_or(DEFAULT_TEST_URL);
     let endpoint = format!(
         "/group/{name_enc}/delay?url={}&timeout={timeout}",
-        encode_query(test_url)
+        encode_path(test_url)
     );
     get_json(&endpoint).map(|v| {
         v.as_object()

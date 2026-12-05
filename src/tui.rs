@@ -1,11 +1,14 @@
 #[macro_use]
 mod key;
 mod app;
+mod bus;
+pub(crate) mod commands;
 mod event;
+mod input;
 mod monitor;
 mod ops;
 mod page;
-mod popmsg;
+mod popup;
 mod signals;
 mod tab;
 mod term;
@@ -13,24 +16,16 @@ mod theme;
 mod utils;
 mod widget;
 
-pub use app::App;
 use key::Key;
-pub use key::init as keymap_init;
-pub use term::terminal_lease;
-pub(crate) use theme::Theme;
 
-trait TuiWidget {
-    fn render(&mut self, f: &mut ratatui::Frame, area: ratatui::layout::Rect);
-    fn sync(&mut self);
-}
-
-pub fn init() -> anyhow::Result<()> {
+/// Initialize keymaps, theme, and terminal session, then run the TUI event loop.
+/// `TerminalSession` guarantees terminal restoration on normal exit, `Err`, or panic.
+pub fn run() -> anyhow::Result<()> {
     key::load()?;
     theme::Theme::load();
-    term::setup()
-}
-
-pub fn restore() -> anyhow::Result<()> {
-    term::teardown();
-    Ok(())
+    let mut session = term::TerminalSession::enter()?;
+    let serve_res = app::App::serve();
+    let restore_res = session.restore();
+    serve_res?;
+    restore_res
 }

@@ -4,143 +4,279 @@ mod hub;
 use hub::Hub;
 
 use super::*;
-#[cfg(test)]
-pub(in crate::tui) use actions::TabTarget;
 pub(in crate::tui) use actions::{AppAction, km};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+#[cfg(test)]
+pub(in crate::tui) use actions::{GlobalAction, TabTarget};
+use bus::{UiBus, UiMsg, UiTx};
+use popup::{Confirm, PopUp};
+use std::sync::Arc;
 use tab::TuiTab;
 use widget::help::HelpPanel;
-use widget::popmsg::PopUp;
 
-// 50fps
-const TICK_RATE: std::time::Duration = std::time::Duration::from_millis(20);
-pub(super) static SPINNER_FRAME: AtomicU8 = AtomicU8::new(0);
-pub(crate) static QUIT: AtomicBool = AtomicBool::new(false);
+const ANIMATION_RATE: std::time::Duration = std::time::Duration::from_millis(100);
+const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(4);
+
+enum MsgOutcome {
+    None,
+    #[cfg(unix)]
+    FullRedraw,
+    Lease(term::LeaseRequest),
+}
 
 pub struct App {
+    tx: UiTx,
     hub: Hub,
+    monitor: monitor::CoreMonitor,
+    commands: commands::Commands,
+    notice: Option<(String, std::time::Instant)>,
+    last_spinner_step: std::time::Instant,
     popup: PopUp,
     help: HelpPanel,
     input: key::Matcher<'static>,
+    keymaps: &'static key::Keymaps,
+    switched_core: Option<crate::config::CoreType>,
+    quit: bool,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(
+        core: crate::config::CoreType,
+        scripts: Arc<Result<crate::scripts::ScriptConfig, String>>,
+        monitor: monitor::CoreMonitor,
+        commands: commands::Commands,
+        tx: UiTx,
+        keymaps: &'static key::Keymaps,
+    ) -> Self {
+        let view = monitor.view();
         Self {
-            hub: Hub::new(),
+            hub: Hub::new(core, scripts, tx.clone(), view),
+            monitor,
+            commands,
+            tx,
+            notice: None,
+            last_spinner_step: std::time::Instant::now(),
             popup: PopUp::default(),
             help: HelpPanel::default(),
-            input: key::Matcher::new(key::keymaps()),
+            input: key::Matcher::new(keymaps),
+            keymaps,
+            switched_core: None,
+            quit: false,
         }
     }
+
     #[tokio::main]
     pub async fn serve() -> anyhow::Result<()> {
-        let mut coordinator = term::TerminalCoordinator::install();
-        let signals = signals::Signals::start()?;
-        // Open before constructing Hub: CoreMonitor may emit as soon as it starts.
-        let mut inbox = event::Inbox::open();
-        let mut app = Self::new();
+        let (tx, mut rx) = UiBus::channel();
+        let (mut coordinator, term_client) = term::Coordinator::new(tx.clone());
+        let cancel = term::CancelToken::new()?;
+
+        let scripts = Arc::new(
+            crate::scripts::config::load(crate::config::root())
+                .map_err(|error| format!("{error:#}")),
+        );
+        if let Err(error) = scripts.as_ref() {
+            log::warn!("{error}");
+        }
+        let core = crate::config::CONFIG.current_core();
+        let sections = [
+            crate::config::CONFIG.cfg_file.mihomo.clone(),
+            crate::config::CONFIG.cfg_file.singbox.clone(),
+        ];
+        let monitor = monitor::CoreMonitor::start(core, tx.clone());
+        let commands = commands::Commands::new(
+            Arc::clone(&scripts),
+            sections,
+            tx.clone(),
+            term_client.clone(),
+            cancel.clone(),
+        );
+        let mut app = Self::new(core, scripts, monitor, commands, tx.clone(), key::keymaps());
         app.hub.start();
-        let mut input = term::InputReader::start();
-        let mut invt = tokio::time::interval(TICK_RATE);
+
+        let mut signals = signals::Signals::start(cancel.clone(), tx.clone(), term_client)?;
+        let mut events = input::InputReader::start();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))?;
-        let mut pause_ack: Option<tokio::sync::oneshot::Receiver<()>> = None;
-        let mut pending_control = None;
-        let mut quitting = false;
 
-        loop {
-            if QUIT.load(Ordering::Relaxed) && !quitting {
-                quitting = true;
-                signals.close();
-                input.begin_shutdown();
-                coordinator.begin_shutdown();
-            }
-            if quitting && coordinator.is_idle() && !input.has_worker() && pending_control.is_none()
-            {
-                break;
-            }
-            if !quitting && coordinator.owns_terminal() && pause_ack.is_none() {
-                terminal.draw(|f| app.render(f))?;
-                app.sync();
-            }
-
-            tokio::select! {
-                event = async {
-                    if quitting {
-                        std::future::poll_fn(|cx| input.poll_finished(cx)).await;
-                        None
-                    } else {
-                        input.next_event().await
-                    }
-                }, if (quitting && input.has_worker()) || (!quitting && coordinator.owns_terminal() && pause_ack.is_none()) => {
-                    let Some(event) = event else {
-                        QUIT.store(true, Ordering::Relaxed);
-                        continue;
-                    };
-                    use crossterm::event::Event;
-                    match event? {
-                        Event::Key(key_event) if key_event.kind.is_press() => {
-                            #[cfg(debug_assertions)]
-                            the_egg(key_event.code);
-                            let key = key_event.into();
-                            app.handle_key_event(&key);
-                        }
-                        Event::Resize(..) => terminal.autoresize()?,
-                        _ => {}
-                    }
+        let result = async {
+            let mut dirty = true;
+            while !app.quit && !crate::command::shutdown_requested() {
+                if dirty {
+                    app.sync();
+                    terminal.draw(|f| app.render(f))?;
+                    dirty = false;
                 }
-                // if we switch between screens
-                control = coordinator.recv() => match control {
-                    Some(control) if control.is_suspend() && !quitting => {
-                        // first we hold tui for output
-                        pause_ack = Some(input.request_pause());
-                        pending_control = Some(control);
+
+                let next_wake = app.next_wakeup(std::time::Instant::now());
+                let sleep_until = async move {
+                    match next_wake {
+                        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                        None => std::future::pending().await,
                     }
-                    Some(control) => {
-                        let clear = coordinator.handle(control)?;
-                        if !quitting && coordinator.owns_terminal() {
-                            input.resume();
-                            if clear {
-                                // then we tell ratatui to re-render everything
+                };
+
+                tokio::select! {
+                    ev = events.next_event() => match ev {
+                        Some(ev) => {
+                            use crossterm::event::Event;
+                            match ev? {
+                                Event::Key(key_event) if key_event.kind.is_press() => {
+                                    #[cfg(debug_assertions)]
+                                    the_egg(key_event.code);
+                                    let key = key_event.into();
+                                    app.handle_key_event(&key);
+                                    dirty = true;
+                                }
+                                Event::Resize(..) => {
+                                    terminal.autoresize()?;
+                                    dirty = true;
+                                }
+                                _ => (),
+                            }
+                        }
+                        None => anyhow::bail!("Terminal input reader stopped"),
+                    },
+                    Some(msg) = rx.recv() => {
+                        #[cfg(unix)]
+                        let mut full_redraw = false;
+                        let mut lease_req = None;
+                        let mut next_msg = Some(msg);
+                        while let Some(current) = next_msg {
+                            match app.handle_ui_msg(current) {
+                                MsgOutcome::None => {}
+                                #[cfg(unix)]
+                                MsgOutcome::FullRedraw => full_redraw = true,
+                                MsgOutcome::Lease(request) => {
+                                    lease_req = Some(request);
+                                    break;
+                                }
+                            }
+                            next_msg = rx.try_recv();
+                        }
+                        if let Some(request) = lease_req {
+                            coordinator.handoff(request, &mut events, &cancel).await?;
+                            terminal.autoresize()?;
+                            terminal.clear()?;
+                        } else {
+                            #[cfg(unix)]
+                            if full_redraw {
+                                terminal.autoresize()?;
                                 terminal.clear()?;
                             }
                         }
-                    }
-                    None => break,
-                },
-                result = async { pause_ack.as_mut().unwrap().await }, if pause_ack.is_some() => {
-                    pause_ack = None;
-                    if result.is_err() && !quitting {
-                        anyhow::bail!("Terminal input stopped before confirming suspension");
-                    }
-                    if let Some(control) = pending_control.take() {
-                        let clear = coordinator.handle(control)?;
-                        if !quitting && coordinator.owns_terminal() {
-                            input.resume();
-                            if clear {
-                                terminal.clear()?;
-                            }
-                        }
-                    }
+                        dirty = true;
+                    },
+                    _ = sleep_until => {
+                        dirty = true;
+                    },
+                    _ = std::future::poll_fn(|cx| app.hub.poll_tasks(cx)) => {
+                        dirty = true;
+                    },
                 }
-                // Keep events queued while the terminal is lent out.
-                Some(event) = inbox.recv(), if !quitting && coordinator.owns_terminal() && pause_ack.is_none() => app.on_event(event),
-                // this tick here ensures that fps is stable
-                // Keep polling QUIT even while a worker owns the terminal.
-                _ = invt.tick() => {}
             }
+
+            Ok::<(), anyhow::Error>(())
         }
+        .await;
 
+        events.begin_shutdown();
+        coordinator.close();
+        app.commands.shutdown(&mut rx).await;
+        rx.close();
+        if events.has_worker() {
+            std::future::poll_fn(|cx| events.poll_finished(cx)).await;
+        }
         signals.shutdown().await;
         log::trace!("App Exit");
-        Ok(())
+        result
+    }
+
+    /// Handle one `UiMsg` inside a drained batch. Returns `MsgOutcome::Lease` when the
+    /// main loop must pause input and hand the terminal off to an external interactive process.
+    fn handle_ui_msg(&mut self, msg: UiMsg) -> MsgOutcome {
+        match msg {
+            UiMsg::Broadcast(event) => self.on_event(event),
+            UiMsg::Popup(wrapped) => {
+                self.popup.push(wrapped);
+                self.input.cancel();
+            }
+            UiMsg::Notice(message) => self.show_notice(message),
+            UiMsg::CommandDone(event) => self.on_command_done(event),
+            UiMsg::CoreProbed(outcome) => self.on_core_probed(outcome),
+            UiMsg::TerminalLease(request) => return MsgOutcome::Lease(request),
+            UiMsg::Signal(sig) => match sig {
+                #[cfg(unix)]
+                signals::SignalEvent::Continue => return MsgOutcome::FullRedraw,
+                signals::SignalEvent::Shutdown => self.quit = true,
+            },
+            UiMsg::LogsArrived => {}
+        }
+        MsgOutcome::None
+    }
+
+    fn on_core_probed(&mut self, outcome: monitor::ProbeOutcome) {
+        if let Some(status) = self.monitor.apply_probe(outcome) {
+            self.on_event(event::Event::Core(event::CoreEvent::StatusChanged(status)));
+        }
+    }
+
+    fn on_command_done(&mut self, event: commands::CommandEvent) {
+        let Some(event) = self.commands.finish(event) else {
+            return;
+        };
+        if self.switched_core.is_some() {
+            return;
+        }
+        use commands::CommandEvent;
+        match event {
+            CommandEvent::CoreSwitched { src, dst, result } => {
+                self.core_switch_done(src, dst, &result);
+            }
+            CommandEvent::ProfileApplied {
+                core,
+                saved,
+                result,
+            } => self.profile_applied(core, saved, result),
+            CommandEvent::Script { target, result } => {
+                if let Err(error) = self.finish_script_action(&target, result) {
+                    Confirm::err(&self.tx, crate::command::format_error(&error));
+                }
+            }
+            CommandEvent::Checked { name, result } => match result {
+                Ok(()) => {
+                    Confirm::title("Check Passed".into())
+                        .with_prompt(name)
+                        .send(&self.tx);
+                }
+                Err(error) => Confirm::err(&self.tx, crate::command::format_error(&error)),
+            },
+            CommandEvent::Failed { error } => Confirm::err(&self.tx, error),
+            CommandEvent::Status { core, result } => {
+                if let Some(status) = self.monitor.record_status(core, self.poll_scope(), &result) {
+                    self.on_event(event::Event::Core(event::CoreEvent::StatusChanged(status)));
+                }
+            }
+        }
+        self.commands.start_pending();
     }
 
     /// Popups capture text input; all page/global shortcuts share one compiled map.
     /// Help can start a global-only chord, which retains its candidates until completion.
     fn handle_key_event(&mut self, kv: &Key) {
         log::debug!("K: {kv:?}");
+        // This final notice owns every key, including Tab, Esc and Ctrl-C.
+        if self.switched_core.is_some() {
+            self.quit = true;
+            return;
+        }
+        if kv.code == crossterm::event::KeyCode::Char('c')
+            && kv
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL)
+        {
+            self.commands.cancel();
+            return;
+        }
         if self.popup.check() {
             self.input.cancel();
             self.popup.handle_key_event(kv);
@@ -161,10 +297,11 @@ impl App {
         if let key::Match::Execute(action) = self.input.feed(kv, scope, map_scope) {
             match action {
                 key::Action::App(action) => self.handle_action(action),
-                action => self.hub.shown().handle_action(action),
+                action => self.hub.shown().handle_action(action, &mut self.commands),
             }
         }
     }
+
     fn render(&mut self, f: &mut ratatui::Frame) {
         use ratatui::prelude::{Constraint, Layout};
 
@@ -173,12 +310,24 @@ impl App {
             .split(f.area());
 
         let scope = self.hub.shown().input_scope();
-        let maps = key::keymaps();
+        let maps = self.keymaps;
         let hints = self.input.hints(scope);
         let shown = self.hub.shown_index() as u8;
         render_tabbar(tab_titles(self.hub.titles()), shown, f, chunks[0]);
 
-        self.hub.shown().render(f, chunks[1]);
+        let active_notice = self
+            .notice
+            .as_ref()
+            .filter(|(_, until)| *until > std::time::Instant::now())
+            .map(|(message, _)| message.as_str());
+
+        self.hub
+            .shown()
+            .render(f, chunks[1], active_notice.is_some());
+
+        if let Some(message) = active_notice {
+            widget::footer::render_notice(f, chunks[1], message);
+        }
 
         if let Some(hints) = hints {
             widget::which::render(f, &hints);
@@ -188,7 +337,10 @@ impl App {
         }
 
         if self.popup.check() {
-            self.popup.render(f, Default::default());
+            self.popup.render(f);
+        }
+        if let Some(core) = self.switched_core {
+            render_core_switched(core, f);
         }
     }
 
@@ -201,10 +353,16 @@ impl App {
     }
 
     fn on_event(&mut self, event: event::Event) {
-        if let event::Event::Core(event::CoreEvent::Switched(_)) = event {
-            // Key bindings and pages depend on the core type; switching cores requires restarting clashtui.
-            QUIT.store(true, Ordering::Relaxed);
+        if self.switched_core.is_some() {
+            return;
         }
+        if let event::Event::File(event::FileEvent::ActiveProfileUpdated(profile)) = event {
+            if let Err(error) = self.commands.apply_profile_background(profile) {
+                Confirm::err(&self.tx, format!("Apply failed: {error:#}"));
+            }
+            return;
+        }
+        self.monitor.on_event(&event);
         self.hub.dispatch(&event);
     }
 
@@ -221,26 +379,189 @@ impl App {
                 self.switch_tab(((self.hub.shown_index() + offset) % count) as u8);
             }
             AppAction::Quit => {
-                QUIT.store(true, Ordering::Relaxed);
+                self.quit = true;
             }
             AppAction::Help => self.help.toggle(),
             AppAction::Global(action) => {
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) = action.execute() {
-                        popmsg::prelude::Confirm::err(format!("{error:#}"));
-                    }
-                });
+                if let Err(error) = action.execute(&mut self.commands, &self.tx) {
+                    Confirm::err(&self.tx, format!("{error:#}"));
+                }
             }
         }
     }
+
+    fn poll_scope(&self) -> monitor::PollScope {
+        self.hub.shown_ref().poll_scope()
+    }
+
+    fn show_notice(&mut self, message: impl Into<String>) {
+        self.notice = Some((message.into(), std::time::Instant::now() + NOTICE_DURATION));
+    }
+
+    fn invalidate_monitor(&mut self, core: crate::config::CoreType) {
+        if let Some(status) = self.monitor.invalidate(core) {
+            self.on_event(event::Event::Core(event::CoreEvent::StatusChanged(status)));
+        }
+    }
+
+    fn finish_script_action(
+        &mut self,
+        target: &commands::ScriptTarget,
+        result: anyhow::Result<crate::scripts::ActionResult>,
+    ) -> anyhow::Result<()> {
+        if target.changes_service {
+            self.invalidate_monitor(target.core);
+        }
+        if let Some(message) = commands::present(&self.tx, target, result)? {
+            self.show_notice(message);
+        }
+        Ok(())
+    }
+
+    fn profile_applied(
+        &mut self,
+        core: crate::config::CoreType,
+        saved: bool,
+        result: anyhow::Result<crate::functions::service::CoreReloadOutcome>,
+    ) {
+        if saved {
+            self.tx.emit(event::FileEvent::ProfilesChanged);
+        }
+        match result {
+            Ok(crate::functions::service::CoreReloadOutcome::Saved) => {
+                self.show_notice(format!("Profile saved ({core} service is not running)"));
+            }
+            Ok(crate::functions::service::CoreReloadOutcome::ReloadedApi) => {
+                self.tx.emit(event::CoreEvent::ConfigChanged);
+            }
+            Ok(crate::functions::service::CoreReloadOutcome::ReloadedScript(action_result)) => {
+                self.invalidate_monitor(core);
+                let target = commands::ScriptTarget {
+                    core,
+                    id: crate::scripts::id::RELOAD_CORE.into(),
+                    path: None,
+                    copy: false,
+                    changes_service: true,
+                };
+                match commands::present_action(&self.tx, &target, action_result) {
+                    Ok(_) => self.tx.emit(event::CoreEvent::ConfigChanged),
+                    Err(error) => Confirm::err(
+                        &self.tx,
+                        format!(
+                            "Config saved, but {} reload_core failed: {}",
+                            core.id(),
+                            crate::command::format_error(&error)
+                        ),
+                    ),
+                }
+            }
+            Err(error) => Confirm::err(&self.tx, crate::command::format_error(&error)),
+        }
+    }
+
+    fn next_wakeup(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+        if self.switched_core.is_some() {
+            return None;
+        }
+        let anim = self.hub.is_animating().then(|| {
+            (self.last_spinner_step + ANIMATION_RATE)
+                .max(now + std::time::Duration::from_millis(16))
+        });
+        let notice = self.notice.as_ref().map(|(_, until)| *until);
+        let tick = self.hub.next_tick();
+        let poll = (!self.commands.is_busy())
+            .then(|| {
+                self.monitor
+                    .next_poll_due(self.poll_scope(), self.commands.has_scripts())
+            })
+            .flatten();
+        [anim, notice, tick, poll].into_iter().flatten().min()
+    }
+
     fn sync(&mut self) {
-        SPINNER_FRAME.fetch_add(1, Ordering::Relaxed);
-        self.popup.sync();
+        if self.switched_core.is_some() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.notice.as_ref().is_some_and(|(_, until)| *until <= now) {
+            self.notice = None;
+        }
+        let poll_scope = self.poll_scope();
+        self.monitor.sync_cache(now, poll_scope);
+        if !self.commands.is_busy()
+            && let Some(core) =
+                self.monitor
+                    .next_due_poll(now, poll_scope, self.commands.has_scripts())
+            && let Err(error) = self
+                .commands
+                .submit(core, crate::scripts::ActionRequest::Status)
+        {
+            log::warn!("{error:#}");
+        }
+        self.hub.sync();
+        if self.hub.is_animating() && now.duration_since(self.last_spinner_step) >= ANIMATION_RATE {
+            self.last_spinner_step = now;
+        }
         if self.popup.check() {
             self.input.cancel();
         }
-        self.hub.sync();
     }
+
+    fn core_switch_done(
+        &mut self,
+        src: crate::config::CoreType,
+        dst: crate::config::CoreType,
+        result: &anyhow::Result<()>,
+    ) {
+        self.invalidate_monitor(src);
+        match result {
+            Ok(()) => {
+                self.switched_core = Some(dst);
+                self.input.cancel();
+                self.commands.begin_shutdown();
+            }
+            Err(error) => Confirm::err(
+                &self.tx,
+                format!(
+                    "Failed to switch core to {dst}: {}",
+                    crate::command::format_error(error)
+                ),
+            ),
+        }
+    }
+}
+
+fn render_core_switched(core: crate::config::CoreType, f: &mut ratatui::Frame) {
+    use ratatui::{
+        layout::{Constraint, Layout},
+        widgets::{Block, Clear, Paragraph, Wrap},
+    };
+    let [_, row, _] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(7),
+        Constraint::Fill(1),
+    ])
+    .areas(f.area());
+    let [_, area, _] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(54),
+        Constraint::Fill(1),
+    ])
+    .areas(row);
+    f.render_widget(Clear, area);
+    f.render_widget(
+        Paragraph::new(format!(
+            "Switched to {core}.\n\nPress any key to exit clashtui.\nOpen clashtui again to use {core}."
+        ))
+        .centered()
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::bordered()
+                .title("Core Switched")
+                .border_style(theme::Theme::get().popup.border),
+        ),
+        area,
+    );
 }
 
 fn tab_titles(titles: impl IntoIterator<Item = &'static str>) -> Vec<String> {

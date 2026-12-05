@@ -21,8 +21,8 @@ app:
   - {on: "<S-Tab>", action: TabPrev}
   - {on: "q", action: Quit}
   - {on: "?", action: Help}
-  - {on: ["<C-g>", "c"], action: OpenCoreDataDir}
-  - {on: ["<C-g>", "m"], action: OpenCoreInstallDir}
+  - {on: ["<C-g>", "c"], action: OpenClashtuiCoreDir}
+  - {on: ["<C-g>", "m"], action: OpenCoreConfigDir}
   - {on: ["<C-g>", "f"], action: RestartCoreService}
   - {on: ["<C-g>", "t"], action: CloseAllConnections}
 
@@ -73,7 +73,7 @@ connections:
     action: SortByUlSpeed
     desc: Sort by Ul Speed
   - on: ["s", "r"]
-    action: SortReset
+    action: ResetSort
     desc: Reset Sort
   - on: "/"
     action: Search
@@ -87,6 +87,8 @@ connections:
 
 file:
   profile:
+    - {on: [y, s], action: CopySubscription, desc: Copy subscription URL}
+    - {on: [y, p], action: CopyPath, desc: Copy profile path}
     - on: "<Left>"
       action: Switch
       desc: Switch panel
@@ -115,7 +117,7 @@ file:
       action: Select
       desc: Select
     - on: "i"
-      action: Add
+      action: Import
       desc: Import (URL or file)
     - on: "D"
       action: Delete
@@ -132,9 +134,6 @@ file:
     - on: "/"
       action: Search
       desc: Search/Filter
-    - on: "t"
-      action: Test
-      desc: Test
     - on: "c"
       action: Check
       desc: Check config
@@ -145,7 +144,7 @@ file:
       action: GoTop
       desc: Go to top
     - on: "G"
-      action: GoEnd
+      action: GoBottom
       desc: Go to bottom
     - on: "P"
       action: ToggleNoPp
@@ -158,6 +157,7 @@ file:
       desc: Show traffic
 
   template:
+    - {on: [y, p], action: CopyPath, desc: Copy template path}
     - on: "<Left>"
       action: Switch
       desc: Switch panel
@@ -204,7 +204,7 @@ file:
       action: GoTop
       desc: Go to top
     - on: "G"
-      action: GoEnd
+      action: GoBottom
       desc: Go to bottom
     - on: "/"
       action: Search
@@ -302,9 +302,6 @@ settings:
   - on: "<Enter>"
     action: Execute
     desc: Execute
-  - on: "<Esc>"
-    action: Esc
-    desc: Back
   - on: "<Up>"
     action: MoveUp
     desc: Move Up

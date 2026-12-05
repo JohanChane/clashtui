@@ -1,486 +1,824 @@
-use super::utils::raw_mode;
-use anyhow::{Result, anyhow, bail};
-use std::sync::{
-    Arc, Condvar, Mutex, Weak,
-    atomic::{AtomicBool, Ordering},
-    mpsc as sync_mpsc,
+use super::bus::UiTx;
+use super::input::InputReader;
+use crate::command::{CommandError, CommandResult};
+use anyhow::{Context, Result};
+use std::{
+    io::Write,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
-use tokio::sync::mpsc;
+use tokio::sync::{oneshot, watch};
 
-mod input;
-pub(in crate::tui) use input::InputReader;
+mod raw_mode {
+    #[cfg(unix)]
+    use crossterm::event::{
+        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    };
+    use crossterm::{
+        execute,
+        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+    };
 
-static COORDINATOR: Mutex<Option<Weak<Bridge>>> = Mutex::new(None);
-
-type Acknowledgement = sync_mpsc::SyncSender<Result<(), String>>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct OperationId(u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    Suspend,
-    Resume,
-}
-
-pub(in crate::tui) struct TerminalControl {
-    id: OperationId,
-    action: Action,
-    acknowledgement: Acknowledgement,
-}
-
-impl TerminalControl {
-    pub(in crate::tui) fn is_suspend(&self) -> bool {
-        self.action == Action::Suspend
-    }
-}
-
-#[derive(Default)]
-struct Slot {
-    next_id: u64,
-    owner: Option<OperationId>,
-    waiting_ack: Option<Acknowledgement>,
-}
-
-struct Bridge {
-    sender: mpsc::Sender<TerminalControl>,
-    slot: Mutex<Slot>,
-    available: Condvar,
-    closing: AtomicBool,
-}
-
-impl Bridge {
-    fn close(&self) {
-        self.closing.store(true, Ordering::Release);
-        let mut slot = self.slot.lock().unwrap();
-        if let Some(ack) = slot.waiting_ack.take() {
-            let _ = ack.try_send(Err("Terminal handoff cancelled".into()));
-        }
-        self.available.notify_all();
+    pub fn setup() -> Result<(), std::io::Error> {
+        enable_raw_mode()?;
+        execute!(std::io::stdout(), EnterAlternateScreen)?;
+        // Crossterm's Windows backend rejects both keyboard enhancement commands.
+        #[cfg(unix)]
+        execute!(
+            std::io::stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
+        Ok(())
     }
 
-    fn release_owner(&self, id: OperationId) {
-        let mut slot = self.slot.lock().unwrap();
-        if slot.owner == Some(id) {
-            slot.owner = None;
-            slot.waiting_ack = None;
-            self.available.notify_all();
-        }
-    }
-}
-
-/// Owned by App. Workers request terminal access; only App changes terminal modes.
-pub(in crate::tui) struct TerminalCoordinator {
-    bridge: Arc<Bridge>,
-    receiver: mpsc::Receiver<TerminalControl>,
-    active: Option<OperationId>,
-}
-
-impl TerminalCoordinator {
-    fn new() -> Self {
-        // A worker holds the single slot until Resume is acknowledged, so at most
-        // one handoff is queued. Waiting workers use a cancellable condition variable.
-        let (sender, receiver) = mpsc::channel(2);
-        Self {
-            bridge: Arc::new(Bridge {
-                sender,
-                slot: Mutex::new(Slot::default()),
-                available: Condvar::new(),
-                closing: AtomicBool::new(false),
-            }),
-            receiver,
-            active: None,
-        }
-    }
-
-    pub(in crate::tui) fn install() -> Self {
-        let coordinator = Self::new();
-        *COORDINATOR.lock().unwrap() = Some(Arc::downgrade(&coordinator.bridge));
-        coordinator
-    }
-
-    pub(in crate::tui) async fn recv(&mut self) -> Option<TerminalControl> {
-        self.receiver.recv().await
-    }
-
-    pub(in crate::tui) fn owns_terminal(&self) -> bool {
-        self.active.is_none()
-    }
-
-    pub(in crate::tui) fn is_idle(&self) -> bool {
-        self.active.is_none() && self.bridge.slot.lock().unwrap().owner.is_none()
-    }
-
-    pub(in crate::tui) fn begin_shutdown(&mut self) {
-        self.bridge.close();
-    }
-
-    /// App must stop reading terminal input before handling Suspend. A true return
-    /// means Resume restored raw mode and the next frame needs a complete redraw.
-    pub(in crate::tui) fn handle(&mut self, control: TerminalControl) -> Result<bool> {
-        self.handle_with(
-            control,
-            || raw_mode::restore().map_err(Into::into),
-            || raw_mode::setup().map_err(Into::into),
+    pub fn restore() -> Result<(), std::io::Error> {
+        disable_raw_mode()?;
+        #[cfg(unix)]
+        execute!(std::io::stdout(), PopKeyboardEnhancementFlags)?;
+        execute!(
+            std::io::stdout(),
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
         )
     }
 
-    fn handle_with(
-        &mut self,
-        control: TerminalControl,
-        mut suspend: impl FnMut() -> Result<()>,
-        mut resume: impl FnMut() -> Result<()>,
-    ) -> Result<bool> {
-        let TerminalControl {
-            id,
-            action,
-            acknowledgement,
-        } = control;
-        match action {
-            Action::Suspend => {
-                let owner_matches = self.bridge.slot.lock().unwrap().owner == Some(id);
-                if self.bridge.closing.load(Ordering::Acquire)
-                    || !owner_matches
-                    || self.active.is_some()
-                {
-                    if self.active != Some(id) {
-                        self.bridge.release_owner(id);
-                    }
-                    let _ =
-                        acknowledgement.try_send(Err("Terminal handoff cancelled or stale".into()));
-                    return Ok(false);
-                }
-                if let Err(error) = suspend() {
-                    self.bridge.release_owner(id);
-                    let _ = acknowledgement.try_send(Err(error.to_string()));
-                    return Err(error);
-                }
-                self.active = Some(id);
-                self.bridge.slot.lock().unwrap().waiting_ack = None;
-                if acknowledgement.try_send(Ok(())).is_err() {
-                    // The requester cannot use the terminal if it never receives approval.
-                    resume()?;
-                    self.active = None;
-                    self.bridge.release_owner(id);
-                    return Ok(true);
-                }
-                Ok(false)
-            }
-            Action::Resume => {
-                if self.active != Some(id) {
-                    let _ = acknowledgement.try_send(Err("Stale terminal resume".into()));
-                    return Ok(false);
-                }
-                let result = resume();
-                self.active = None;
-                // App may have no other wake source during shutdown. Release the
-                // slot before acknowledging, rather than waiting for the worker
-                // to wake up and make is_idle true without waking App again.
-                self.bridge.release_owner(id);
-                let _ = acknowledgement
-                    .try_send(result.as_ref().map(|_| ()).map_err(ToString::to_string));
-                result.map(|_| true)
-            }
-        }
+    pub fn set_panic_hook() {
+        let original_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            let _ = restore();
+            original_hook(panic);
+        }));
     }
 }
 
-impl Drop for TerminalCoordinator {
+/// RAII guard for the TUI raw-mode + alternate-screen session.
+/// Guarantees terminal restoration on normal exit, `Err` return, or panic.
+pub(in crate::tui) struct TerminalSession {
+    restored: bool,
+}
+
+impl TerminalSession {
+    pub fn enter() -> Result<Self> {
+        raw_mode::setup()?;
+        raw_mode::set_panic_hook();
+        Ok(Self { restored: false })
+    }
+
+    pub fn restore(&mut self) -> Result<()> {
+        if !self.restored {
+            self.restored = true;
+            raw_mode::restore()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TerminalSession {
     fn drop(&mut self) {
-        self.bridge.close();
-        let mut installed = COORDINATOR.lock().unwrap();
-        if installed
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .is_some_and(|bridge| Arc::ptr_eq(&bridge, &self.bridge))
-        {
-            *installed = None;
+        if !self.restored {
+            self.restored = true;
+            let _ = raw_mode::restore();
         }
     }
 }
 
-/// A blocking worker's exclusive terminal lease. CLI calls receive an empty lease.
-pub struct TerminalLease {
-    bridge: Option<Arc<Bridge>>,
-    id: OperationId,
+#[cfg(unix)]
+struct CancelWake {
+    read_fd: std::os::fd::OwnedFd,
+    write_fd: std::os::fd::OwnedFd,
 }
 
-impl TerminalLease {
+#[cfg(unix)]
+impl CancelWake {
+    fn new() -> std::io::Result<Self> {
+        use std::os::fd::FromRawFd;
+
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let read_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) };
+        let write_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[1]) };
+        for fd in [fds[0], fds[1]] {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            if fd_flags < 0
+                || unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) } < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(Self { read_fd, write_fd })
+    }
+
+    fn signal(&self) {
+        use std::os::fd::AsRawFd;
+        let byte = 1u8;
+        let _ = unsafe { libc::write(self.write_fd.as_raw_fd(), (&byte as *const u8).cast(), 1) };
+    }
+
+    fn drain(&self) {
+        use std::os::fd::AsRawFd;
+        let mut buf = [0u8; 64];
+        loop {
+            let n =
+                unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+        }
+    }
+
+    fn raw_fd(&self) -> libc::c_int {
+        use std::os::fd::AsRawFd;
+        self.read_fd.as_raw_fd()
+    }
+}
+
+#[cfg(windows)]
+struct CancelWake {
+    handle: isize,
+}
+
+#[cfg(windows)]
+impl CancelWake {
+    fn new() -> std::io::Result<Self> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            handle: handle as isize,
+        })
+    }
+
+    fn signal(&self) {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::Threading::SetEvent;
+        unsafe {
+            let _ = SetEvent(self.handle as HANDLE);
+        }
+    }
+
+    fn drain(&self) {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::Threading::ResetEvent;
+        unsafe {
+            let _ = ResetEvent(self.handle as HANDLE);
+        }
+    }
+
+    fn raw_handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.handle as windows_sys::Win32::Foundation::HANDLE
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CancelWake {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        unsafe {
+            let _ = CloseHandle(self.handle as HANDLE);
+        }
+    }
+}
+
+struct CancelInner {
+    flag: Arc<AtomicBool>,
+    watch: watch::Sender<bool>,
+    waiter: Mutex<Option<Arc<Condvar>>>,
+    wake: CancelWake,
+}
+
+/// Event-driven cancellation token shared by `Commands`, `Signals`, and terminal handoffs.
+/// Avoids polling loops across async `tokio::select!`, blocking condvars, and OS terminal waits.
+#[derive(Clone)]
+pub(in crate::tui) struct CancelToken(Arc<CancelInner>);
+
+impl CancelToken {
+    pub fn new() -> Result<Self> {
+        let wake = CancelWake::new().context("Failed to create cancel wake handle")?;
+        let (watch, _) = watch::channel(false);
+        Ok(Self(Arc::new(CancelInner {
+            flag: Arc::new(AtomicBool::new(false)),
+            watch,
+            waiter: Mutex::new(None),
+            wake,
+        })))
+    }
+
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0.flag)
+    }
+
     pub fn is_cancelled(&self) -> bool {
-        self.bridge
-            .as_ref()
-            .is_some_and(|bridge| bridge.closing.load(Ordering::Acquire))
+        self.0.flag.load(Ordering::Acquire)
     }
 
-    pub fn release(mut self) -> Result<()> {
-        self.release_inner()
+    pub fn cancel(&self) {
+        self.0.flag.store(true, Ordering::Release);
+        self.notify();
     }
 
-    fn release_inner(&mut self) -> Result<()> {
-        let Some(bridge) = self.bridge.take() else {
-            return Ok(());
-        };
-        let (acknowledgement, reply) = sync_mpsc::sync_channel(1);
-        let sent = bridge.sender.blocking_send(TerminalControl {
-            id: self.id,
-            action: Action::Resume,
-            acknowledgement,
-        });
-        let result = match sent {
-            Ok(()) => reply
-                .recv()
-                .map_err(|_| anyhow!("Terminal coordinator closed"))
-                .and_then(|result| result.map_err(anyhow::Error::msg)),
-            Err(_) => Err(anyhow!("Terminal coordinator closed")),
-        };
-        bridge.release_owner(self.id);
+    /// Propagate an external update to `flag()` (e.g., from a signal handler) to all waiters.
+    pub fn notify(&self) {
+        let cancelled = self.is_cancelled();
+        self.0.watch.send_replace(cancelled);
+        if cancelled {
+            self.0.wake.signal();
+        }
+        if let Some(cvar) = self.0.waiter.lock().unwrap().as_ref() {
+            cvar.notify_all();
+        }
+    }
+
+    pub fn reset(&self) {
+        let shutdown = crate::command::shutdown_requested();
+        self.0.flag.store(shutdown, Ordering::Release);
+        if shutdown {
+            self.0.wake.signal();
+        } else {
+            self.0.wake.drain();
+        }
+        self.0.watch.send_replace(shutdown);
+    }
+
+    pub async fn cancelled(&self) {
+        let mut rx = self.0.watch.subscribe();
+        let _ = rx.wait_for(|&cancelled| cancelled).await;
+    }
+
+    fn set_waiter(&self, cvar: Option<Arc<Condvar>>) {
+        *self.0.waiter.lock().unwrap() = cvar;
+    }
+
+    #[cfg(unix)]
+    fn wake_fd(&self) -> libc::c_int {
+        self.0.wake.raw_fd()
+    }
+
+    #[cfg(windows)]
+    fn wake_handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.0.wake.raw_handle()
+    }
+}
+
+struct WaiterGuard<'a>(&'a CancelToken);
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set_waiter(None);
+    }
+}
+
+/// Preserve normal terminal modes across external programs, including programs
+/// interrupted after they changed echo or console input processing.
+#[derive(Clone)]
+struct TerminalState {
+    #[cfg(unix)]
+    state: libc::termios,
+    #[cfg(windows)]
+    modes: Vec<(isize, u32)>,
+}
+
+impl TerminalState {
+    fn capture() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let mut state = unsafe { std::mem::zeroed::<libc::termios>() };
+            if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut state) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self { state })
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Console::{
+                GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            };
+            let mut modes = Vec::new();
+            for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE] {
+                let handle = unsafe { GetStdHandle(kind) };
+                let mut mode = 0;
+                if unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                modes.push((handle as isize, mode));
+            }
+            Ok(Self { modes })
+        }
+    }
+
+    fn restore(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.state) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        #[cfg(windows)]
+        for (handle, mode) in &self.modes {
+            if unsafe {
+                windows_sys::Win32::System::Console::SetConsoleMode(
+                    *handle as windows_sys::Win32::Foundation::HANDLE,
+                    *mode,
+                )
+            } == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+
+struct LeaseReply {
+    slot: Mutex<Option<CommandResult<TerminalState>>>,
+    cvar: Arc<Condvar>,
+}
+
+impl LeaseReply {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slot: Mutex::new(None),
+            cvar: Arc::new(Condvar::new()),
+        })
+    }
+
+    fn send(&self, value: CommandResult<TerminalState>) -> bool {
+        let mut slot = self.slot.lock().unwrap();
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(value);
+        self.cvar.notify_all();
+        true
+    }
+}
+
+pub(in crate::tui) struct LeaseRequest {
+    reply: Arc<LeaseReply>,
+    released: oneshot::Receiver<()>,
+}
+
+impl LeaseRequest {
+    pub fn cancel(self) {
+        self.reply.send(Err(CommandError::cancelled()));
+    }
+}
+
+/// Clonable handle passed to `Commands` and `Signals` to request exclusive terminal leases.
+#[derive(Clone)]
+pub(in crate::tui) struct TerminalClient {
+    tx: UiTx,
+    lock: Arc<Mutex<()>>,
+    #[cfg(unix)]
+    external: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
+}
+
+impl TerminalClient {
+    #[cfg(unix)]
+    pub fn is_external(&self) -> bool {
+        self.external.load(Ordering::Acquire)
+    }
+
+    #[cfg(all(unix, test))]
+    pub fn set_external_for_test(&self, active: bool) {
+        self.external.store(active, Ordering::Release);
+    }
+
+    pub fn with_terminal<T>(
+        &self,
+        cancel: &CancelToken,
+        pause_on_ok: impl FnOnce(&T) -> bool,
+        job: impl FnOnce() -> CommandResult<T>,
+    ) -> CommandResult<T> {
+        let lease = self.acquire(cancel)?;
+        if cancel.is_cancelled() {
+            return Err(CommandError::cancelled());
+        }
+        let result = job();
+        if let Err(error) = lease.normal_modes.restore() {
+            return Err(match result {
+                Err(original) => original.with_cleanup(error),
+                Ok(_) => CommandError::io(error),
+            });
+        }
+        if let Err(error) = &result {
+            eprintln!("{error}");
+        }
+        if should_pause(
+            &result,
+            pause_on_ok,
+            cancel.is_cancelled(),
+            crate::command::shutdown_requested(),
+        ) {
+            println!("Press Enter to return to clashtui...");
+            let _ = std::io::stdout().flush();
+            if let Err(error) = wait_for_enter(cancel) {
+                return Err(match result {
+                    Err(original) => original.with_cleanup(error),
+                    Ok(_) => CommandError::io(error),
+                });
+            }
+        }
+        drop(lease);
         result
     }
+
+    #[cfg(unix)]
+    pub(super) fn suspend(&self, cancel: &CancelToken) -> Result<()> {
+        let _lease = self.acquire(cancel)?;
+        if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    fn acquire(&self, cancel: &CancelToken) -> CommandResult<TerminalLease> {
+        if cancel.is_cancelled() || self.closed.load(Ordering::Acquire) {
+            return Err(CommandError::cancelled());
+        }
+        let _guard = match self.lock.try_lock() {
+            Ok(lock) => lock,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(CommandError::io(anyhow::anyhow!(
+                    "Another terminal operation is running"
+                )));
+            }
+        };
+        let reply = LeaseReply::new();
+        let (release, released) = oneshot::channel();
+        cancel.set_waiter(Some(Arc::clone(&reply.cvar)));
+        let _waiter_guard = WaiterGuard(cancel);
+
+        if self
+            .tx
+            .terminal_lease(LeaseRequest {
+                reply: Arc::clone(&reply),
+                released,
+            })
+            .is_err()
+        {
+            return Err(CommandError::cancelled());
+        }
+
+        let mut slot = reply.slot.lock().unwrap();
+        let normal_modes = loop {
+            if let Some(result) = slot.take() {
+                break result?;
+            }
+            if cancel.is_cancelled() || self.closed.load(Ordering::Acquire) {
+                // Mark slot cancelled so a late handoff sees the request was abandoned.
+                *slot = Some(Err(CommandError::cancelled()));
+                return Err(CommandError::cancelled());
+            }
+            slot = reply.cvar.wait(slot).unwrap();
+        };
+        drop(slot);
+        drop(_waiter_guard);
+
+        if cancel.is_cancelled() {
+            return Err(CommandError::cancelled());
+        }
+        Ok(TerminalLease {
+            _lock: Arc::clone(&self.lock),
+            release: Some(release),
+            normal_modes,
+        })
+    }
+}
+
+struct TerminalLease {
+    _lock: Arc<Mutex<()>>,
+    release: Option<oneshot::Sender<()>>,
+    normal_modes: TerminalState,
 }
 
 impl Drop for TerminalLease {
     fn drop(&mut self) {
-        if let Err(error) = self.release_inner() {
-            log::warn!("Terminal release: {error:#}");
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
         }
     }
 }
 
-fn acquire(bridge: Arc<Bridge>) -> Result<TerminalLease> {
-    let (acknowledgement, reply) = sync_mpsc::sync_channel(1);
-    let id = {
-        let mut slot = bridge.slot.lock().unwrap();
-        while slot.owner.is_some() && !bridge.closing.load(Ordering::Acquire) {
-            slot = bridge.available.wait(slot).unwrap();
+/// Main-loop side of terminal handoff, paired 1:1 with a [`TerminalClient`].
+pub(in crate::tui) struct Coordinator {
+    #[cfg(unix)]
+    external: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Coordinator {
+    pub fn new(tx: UiTx) -> (Self, TerminalClient) {
+        #[cfg(unix)]
+        let external = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicBool::new(false));
+        let client = TerminalClient {
+            tx,
+            lock: Arc::new(Mutex::new(())),
+            #[cfg(unix)]
+            external: Arc::clone(&external),
+            closed: Arc::clone(&closed),
+        };
+        (
+            Self {
+                #[cfg(unix)]
+                external,
+                closed,
+            },
+            client,
+        )
+    }
+
+    pub fn close(&mut self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    pub async fn handoff(
+        &mut self,
+        request: LeaseRequest,
+        input: &mut InputReader,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        if self.closed.load(Ordering::Acquire) || cancel.is_cancelled() {
+            request.cancel();
+            return Ok(());
         }
-        if bridge.closing.load(Ordering::Acquire) {
-            bail!("Terminal handoff cancelled");
+        let paused = tokio::select! {
+            result = input.pause() => result,
+            _ = cancel.cancelled() => Err(CommandError::cancelled().into()),
+        };
+        if let Err(error) = paused {
+            input.resume();
+            request.reply.send(Err(CommandError::io(error)));
+            return Ok(());
         }
-        slot.next_id = slot
-            .next_id
-            .checked_add(1)
-            .ok_or_else(|| anyhow!("Terminal operation IDs exhausted"))?;
-        let id = OperationId(slot.next_id);
-        slot.owner = Some(id);
-        slot.waiting_ack = Some(acknowledgement.clone());
-        id
-    };
-    if bridge
-        .sender
-        .blocking_send(TerminalControl {
-            id,
-            action: Action::Suspend,
-            acknowledgement,
-        })
-        .is_err()
+        let state = match raw_mode::restore().and_then(|()| TerminalState::capture()) {
+            Ok(state) => state,
+            Err(error) => {
+                let _ = raw_mode::setup();
+                input.resume();
+                request.reply.send(Err(CommandError::io(error)));
+                return Ok(());
+            }
+        };
+        let mut restore = RestoreTerminal {
+            state: Some(state.clone()),
+            #[cfg(unix)]
+            external: Arc::clone(&self.external),
+        };
+        #[cfg(unix)]
+        self.external.store(true, Ordering::SeqCst);
+        if !cancel.is_cancelled() && request.reply.send(Ok(state)) {
+            // Draw and input polling stay stopped until the worker releases ownership.
+            let _ = request.released.await;
+        }
+        #[cfg(unix)]
+        self.external.store(false, Ordering::SeqCst);
+        let modes = restore.state.take().unwrap().restore();
+        let setup = raw_mode::setup();
+        input.resume();
+        modes.context("Failed to restore terminal modes")?;
+        setup.context("Failed to restore TUI terminal")?;
+        Ok(())
+    }
+}
+
+impl Drop for Coordinator {
+    fn drop(&mut self) {
+        self.close();
+        #[cfg(unix)]
+        self.external.store(false, Ordering::SeqCst);
+    }
+}
+
+struct RestoreTerminal {
+    state: Option<TerminalState>,
+    #[cfg(unix)]
+    external: Arc<AtomicBool>,
+}
+
+impl Drop for RestoreTerminal {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            #[cfg(unix)]
+            self.external.store(false, Ordering::SeqCst);
+            let _ = state.restore();
+            let _ = raw_mode::setup();
+        }
+    }
+}
+
+fn should_pause<T>(
+    result: &CommandResult<T>,
+    pause_on_ok: impl FnOnce(&T) -> bool,
+    cancelled: bool,
+    shutdown: bool,
+) -> bool {
+    if cancelled || shutdown {
+        return false;
+    }
+    match result {
+        Ok(value) => pause_on_ok(value),
+        Err(_) => true,
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_enter(cancel: &CancelToken) -> Result<()> {
+    use std::io::{self, IsTerminal};
+    if !io::stdin().is_terminal() {
+        return Ok(());
+    }
+    // Ctrl-C can flush tty input after poll reports readiness. The following
+    // read must stay nonblocking so cancellation cannot get stuck in that gap.
+    struct RestoreFlags(libc::c_int);
+    impl Drop for RestoreFlags {
+        fn drop(&mut self) {
+            unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, self.0) };
+        }
+    }
+    let flags = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFL) };
+    if flags < 0
+        || unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
     {
-        bridge.release_owner(id);
-        bail!("Terminal coordinator closed");
+        return Err(io::Error::last_os_error().into());
     }
-    let approved = reply
-        .recv()
-        .map_err(|_| anyhow!("Terminal coordinator closed"))
-        .and_then(|value| value.map_err(anyhow::Error::msg));
-    if let Err(error) = approved {
-        bridge.release_owner(id);
-        return Err(error);
+    let _restore = RestoreFlags(flags);
+    let wake_fd = cancel.wake_fd();
+    while !cancel.is_cancelled() {
+        let mut fds = [
+            libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error.into());
+        }
+        if fds[1].revents & libc::POLLIN != 0 {
+            break;
+        }
+        if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            let mut buffer = [0u8; 256];
+            let count =
+                unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if count == 0 {
+                return Ok(());
+            }
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) {
+                    continue;
+                }
+                return Err(error.into());
+            }
+            if buffer[..count as usize]
+                .iter()
+                .any(|byte| matches!(byte, b'\n' | b'\r'))
+            {
+                return Ok(());
+            }
+        }
     }
-    let lease = TerminalLease {
-        bridge: Some(bridge),
-        id,
-    };
-    if lease.is_cancelled() {
-        drop(lease);
-        bail!("Terminal handoff cancelled");
-    }
-    Ok(lease)
-}
-
-/// Call only from a blocking worker, never from an App callback or async task.
-pub fn terminal_lease() -> Result<TerminalLease> {
-    let bridge = COORDINATOR.lock().unwrap().as_ref().and_then(Weak::upgrade);
-    match bridge {
-        Some(bridge) => acquire(bridge),
-        None => Ok(TerminalLease {
-            bridge: None,
-            id: OperationId(0),
-        }),
-    }
-}
-
-/// Run the entire synchronous operation, including lease acquisition and release,
-/// outside Tokio's asynchronous task context.
-pub(in crate::tui) async fn run_blocking<T: Send + 'static>(
-    operation: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    tokio::task::spawn_blocking(operation).await?
-}
-
-pub fn setup() -> Result<()> {
-    raw_mode::setup()?;
-    raw_mode::set_panic_hook();
     Ok(())
 }
 
-pub fn teardown() {
-    let _ = raw_mode::restore();
+#[cfg(windows)]
+fn wait_for_enter(cancel: &CancelToken) -> Result<()> {
+    use std::io::{self, IsTerminal};
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::{
+            Console::{GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, STD_INPUT_HANDLE},
+            Threading::{INFINITE, WaitForMultipleObjects},
+        },
+    };
+    if !io::stdin().is_terminal() {
+        return Ok(());
+    }
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let handles = [input, cancel.wake_handle()];
+    while !cancel.is_cancelled() {
+        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } {
+            WAIT_OBJECT_0 => {
+                let mut record = INPUT_RECORD::default();
+                let mut read = 0;
+                if unsafe { ReadConsoleInputW(input, &mut record, 1, &mut read) } == 0 {
+                    return Err(io::Error::last_os_error().into());
+                }
+                if read == 1
+                    && u32::from(record.EventType) == KEY_EVENT
+                    && unsafe { record.Event.KeyEvent.bKeyDown } != 0
+                    && unsafe { record.Event.KeyEvent.wVirtualKeyCode } == 13
+                {
+                    return Ok(());
+                }
+            }
+            x if x == WAIT_OBJECT_0 + 1 => break,
+            _ => return Err(io::Error::last_os_error().into()),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use crate::tui::bus::{UiBus, UiMsg};
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn async_caller_runs_handoff_and_error_cleanup_on_blocking_worker() {
-        let mut coordinator = TerminalCoordinator::new();
-        let bridge = coordinator.bridge.clone();
-        // Exercise the same async-to-blocking boundary as service and signal tasks.
-        let worker = tokio::spawn(async move {
-            run_blocking(move || -> Result<()> {
-                let _lease = acquire(bridge)?;
-                bail!("command failed after acquiring terminal")
-            })
-            .await
+    #[tokio::test]
+    async fn waiting_handoff_cancels_immediately_without_main_loop_ack() {
+        let (tx, mut rx) = UiBus::channel();
+        let (_coordinator, client) = Coordinator::new(tx);
+        let cancel = CancelToken::new().unwrap();
+        let worker_cancel = cancel.clone();
+        let worker = std::thread::spawn(move || {
+            client.with_terminal(
+                &worker_cancel,
+                |_| true,
+                || -> CommandResult<()> { panic!("cancelled job started") },
+            )
         });
-        let request = tokio::time::timeout(Duration::from_secs(2), coordinator.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        coordinator
-            .handle_with(request, || Ok(()), || Ok(()))
-            .unwrap();
-        assert!(!coordinator.owns_terminal());
-        let returned = tokio::time::timeout(Duration::from_secs(2), coordinator.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(!returned.is_suspend());
-        coordinator
-            .handle_with(returned, || Ok(()), || Ok(()))
-            .unwrap();
-        let error = worker.await.unwrap().unwrap_err();
-        assert_eq!(error.to_string(), "command failed after acquiring terminal");
-        assert!(coordinator.is_idle());
+        let Some(UiMsg::TerminalLease(request)) = rx.recv().await else {
+            panic!("expected TerminalLease");
+        };
+        cancel.cancel();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind,
+            crate::command::CommandErrorKind::Cancelled
+        );
+        // A late coordinator cannot authorize a worker that already cancelled.
+        assert!(!request.reply.send(Err(CommandError::cancelled())));
     }
 
     #[tokio::test]
-    async fn shutdown_allows_active_worker_to_return_terminal() {
-        let mut coordinator = TerminalCoordinator::new();
-        let bridge = coordinator.bridge.clone();
-        let (finish, wait) = sync_mpsc::sync_channel(1);
-        let (acquired, ready) = tokio::sync::oneshot::channel();
-        let worker = tokio::spawn(run_blocking(move || {
-            let lease = acquire(bridge)?;
-            acquired.send(()).unwrap();
-            wait.recv().unwrap();
-            assert!(lease.is_cancelled());
-            lease.release()
-        }));
-        let request = coordinator.recv().await.unwrap();
-        coordinator
-            .handle_with(request, || Ok(()), || Ok(()))
-            .unwrap();
-        // Wait until acquire has returned; closing earlier tests cancellation
-        // during acquisition instead of shutdown with an active lease.
-        ready.await.unwrap();
-        coordinator.begin_shutdown();
-        assert!(!coordinator.is_idle());
-        finish.send(()).unwrap();
-        let returned = tokio::time::timeout(Duration::from_secs(2), coordinator.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        coordinator
-            .handle_with(returned, || Ok(()), || Ok(()))
-            .unwrap();
-        worker.await.unwrap().unwrap();
-        assert!(coordinator.is_idle());
+    async fn coordinator_close_unblocks_queued_handoff_as_cancelled() {
+        let (tx, mut rx) = UiBus::channel();
+        let (mut coordinator, client) = Coordinator::new(tx);
+        let cancel = CancelToken::new().unwrap();
+        let worker_cancel = cancel.clone();
+        let worker = std::thread::spawn(move || {
+            client.with_terminal(
+                &worker_cancel,
+                |_| true,
+                || -> CommandResult<()> { panic!("closed coordinator started job") },
+            )
+        });
+        let Some(UiMsg::TerminalLease(request)) = rx.recv().await else {
+            panic!("expected TerminalLease");
+        };
+        coordinator.close();
+        request.cancel();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind,
+            crate::command::CommandErrorKind::Cancelled
+        );
     }
 
     #[test]
-    fn resume_becomes_idle_before_requester_receives_acknowledgement() {
-        let mut coordinator = TerminalCoordinator::new();
-        let id = OperationId(1);
-        coordinator.active = Some(id);
-        coordinator.bridge.slot.lock().unwrap().owner = Some(id);
-        let (acknowledgement, reply) = sync_mpsc::sync_channel(1);
-        let returned = TerminalControl {
-            id,
-            action: Action::Resume,
-            acknowledgement,
-        };
-        assert!(
-            coordinator
-                .handle_with(returned, || unreachable!(), || Ok(()))
-                .unwrap()
-        );
-        // No worker receives the reply or sends another App wake in this test.
-        assert!(coordinator.is_idle());
-        assert!(reply.try_recv().unwrap().is_ok());
-    }
+    fn pause_policy_skips_enter_only_for_escalated_success_or_abort() {
+        let ok_zero: CommandResult<std::process::ExitStatus> =
+            Ok(crate::test_support::exit_status(0));
+        let ok_fail: CommandResult<std::process::ExitStatus> =
+            Ok(crate::test_support::exit_status(1));
+        let err_io: CommandResult<std::process::ExitStatus> =
+            Err(CommandError::io(anyhow::anyhow!("boom")));
 
-    #[tokio::test]
-    async fn cancelled_handoff_never_grants_terminal_and_releases_waiters() {
-        let mut coordinator = TerminalCoordinator::new();
-        let bridge = coordinator.bridge.clone();
-        let worker = std::thread::spawn(move || acquire(bridge).is_err());
-        let request = coordinator.recv().await.unwrap();
-        coordinator.begin_shutdown();
-        assert!(
-            !coordinator
-                .handle_with(
-                    request,
-                    || panic!("must not suspend"),
-                    || panic!("must not resume")
-                )
-                .unwrap()
-        );
-        assert!(worker.join().unwrap());
-        assert!(coordinator.is_idle());
-    }
+        // mode: "interactive" (escalated = false) pauses on both success and failure.
+        assert!(should_pause(&ok_zero, |_| true, false, false));
+        assert!(should_pause(&ok_fail, |_| true, false, false));
+        assert!(should_pause(&err_io, |_| true, false, false));
 
-    #[tokio::test]
-    async fn lease_returns_terminal_on_early_error_and_stale_resume_is_ignored() {
-        let mut coordinator = TerminalCoordinator::new();
-        let bridge = coordinator.bridge.clone();
-        let worker = std::thread::spawn(move || {
-            let _lease = acquire(bridge).unwrap();
-            // Leaving scope is the same path used when spawning a command fails.
-        });
-        let request = coordinator.recv().await.unwrap();
-        let id = request.id;
-        assert!(
-            !coordinator
-                .handle_with(request, || Ok(()), || Ok(()))
-                .unwrap()
-        );
-        assert!(!coordinator.owns_terminal());
-        let returned = tokio::time::timeout(Duration::from_secs(1), coordinator.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            coordinator
-                .handle_with(returned, || Ok(()), || Ok(()))
-                .unwrap()
-        );
-        worker.join().unwrap();
-        assert!(coordinator.is_idle());
-        let (acknowledgement, _reply) = sync_mpsc::sync_channel(1);
-        let stale = TerminalControl {
-            id,
-            action: Action::Resume,
-            acknowledgement,
-        };
-        assert!(
-            !coordinator
-                .handle_with(
-                    stale,
-                    || panic!("unexpected suspend"),
-                    || panic!("unexpected resume")
-                )
-                .unwrap()
-        );
+        // mode: "auto" escalated skips pause on exit 0, keeps pause on nonzero/error.
+        assert!(!should_pause(&ok_zero, |s| !s.success(), false, false));
+        assert!(should_pause(&ok_fail, |s| !s.success(), false, false));
+        assert!(should_pause(&err_io, |s| !s.success(), false, false));
+
+        // Cancellation and shutdown always skip waiting for Enter.
+        assert!(!should_pause(&ok_fail, |_| true, true, false));
+        assert!(!should_pause(&err_io, |_| true, false, true));
     }
 }
