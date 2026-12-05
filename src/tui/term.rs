@@ -16,40 +16,264 @@ mod raw_mode {
     use crossterm::event::{
         KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     };
-    use crossterm::{
-        execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+    use crossterm::terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
     };
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[cfg(unix)]
+    static KITTY_KEYBOARD_ENABLED: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(any(unix, test))]
+    pub(super) fn should_enable_kitty_keyboard_with(
+        get_env: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> bool {
+        // 1. Do not emit extended CSI sequences on dumb terminals.
+        if get_env("TERM").is_some_and(|t| t == "dumb") {
+            return false;
+        }
+        // 2. herdr already manages the host Kitty keyboard protocol (31u) and IME text
+        //    translation; pushing 1u from an inner pane flips the outer terminal between 31u and 1u.
+        if get_env("HERDR_PANE_ID").is_some()
+            || get_env("HERDR_SESSION").is_some()
+            || get_env("HERDR_SOCKET_PATH").is_some()
+        {
+            return false;
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    fn should_enable_kitty_keyboard() -> bool {
+        should_enable_kitty_keyboard_with(|key| std::env::var_os(key))
+    }
 
     pub fn setup() -> Result<(), std::io::Error> {
         enable_raw_mode()?;
-        execute!(std::io::stdout(), EnterAlternateScreen)?;
-        // Crossterm's Windows backend rejects both keyboard enhancement commands.
-        #[cfg(unix)]
-        execute!(
-            std::io::stdout(),
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        )?;
-        Ok(())
+        let res = (|| -> std::io::Result<()> {
+            let mut out = std::io::stdout().lock();
+            crossterm::queue!(out, EnterAlternateScreen, crossterm::cursor::Hide)?;
+            // Crossterm's Windows backend rejects both keyboard enhancement commands.
+            #[cfg(unix)]
+            if should_enable_kitty_keyboard() {
+                crossterm::queue!(
+                    out,
+                    PushKeyboardEnhancementFlags(
+                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    )
+                )?;
+                KITTY_KEYBOARD_ENABLED.store(true, Ordering::Release);
+            } else {
+                KITTY_KEYBOARD_ENABLED.store(false, Ordering::Release);
+            }
+            out.flush()
+        })();
+        if res.is_err() {
+            #[cfg(unix)]
+            KITTY_KEYBOARD_ENABLED.store(false, Ordering::Release);
+            let _ = disable_raw_mode();
+        }
+        res
     }
 
     pub fn restore() -> Result<(), std::io::Error> {
-        disable_raw_mode()?;
-        #[cfg(unix)]
-        execute!(std::io::stdout(), PopKeyboardEnhancementFlags)?;
-        execute!(
-            std::io::stdout(),
-            LeaveAlternateScreen,
-            crossterm::cursor::Show
-        )
+        let flush_res = (|| -> std::io::Result<()> {
+            let mut out = std::io::stdout().lock();
+            #[cfg(unix)]
+            if KITTY_KEYBOARD_ENABLED.swap(false, Ordering::AcqRel) {
+                crossterm::queue!(out, PopKeyboardEnhancementFlags)?;
+            }
+            crossterm::queue!(out, LeaveAlternateScreen, crossterm::cursor::Show)?;
+            out.flush()
+        })();
+        let raw_res = disable_raw_mode();
+        flush_res.and(raw_res)
     }
 
     pub fn set_panic_hook() {
-        let original_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |panic| {
-            let _ = restore();
-            original_hook(panic);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let original_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |panic| {
+                let _ = restore();
+                original_hook(panic);
+            }));
+        });
+    }
+}
+
+const INITIAL_FRAME_CAPACITY: usize = 16 * 1024;
+
+pub(in crate::tui) trait FrameSink {
+    fn write_chunk(&mut self, data: &[u8]) -> std::io::Result<()>;
+}
+
+pub(in crate::tui) struct StdoutSink;
+
+impl FrameSink for StdoutSink {
+    fn write_chunk(&mut self, data: &[u8]) -> std::io::Result<()> {
+        let mut out = std::io::stdout().lock();
+        out.write_all(data)?;
+        out.flush()
+    }
+}
+
+struct FrameBuffer<S> {
+    buf: Vec<u8>,
+    syncing: bool,
+    sink: S,
+}
+
+struct FrameWriter<S> {
+    state: Arc<Mutex<FrameBuffer<S>>>,
+}
+
+impl<S: FrameSink> Write for FrameWriter<S> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.syncing || guard.buf.is_empty() {
+            return Ok(());
+        }
+        let state = &mut *guard;
+        let res = state.sink.write_chunk(&state.buf);
+        state.buf.clear();
+        res
+    }
+}
+
+struct SyncFrameGuard<'a, S> {
+    state: &'a Mutex<FrameBuffer<S>>,
+    active: bool,
+}
+
+impl<S> Drop for SyncFrameGuard<'_, S> {
+    fn drop(&mut self) {
+        if self.active {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.syncing = false;
+            guard.buf.clear();
+        }
+    }
+}
+
+/// Synchronized full-frame terminal wrapper using DEC Mode 2026 (`?2026h` / `?2026l`).
+/// Buffers each frame in memory and suppresses intermediate `CrosstermBackend` flushes
+/// so every frame is emitted in a single `write_all` + `flush`.
+pub(in crate::tui) struct SyncTerminal<S: FrameSink = StdoutSink> {
+    terminal: ratatui::Terminal<ratatui::backend::CrosstermBackend<FrameWriter<S>>>,
+    state: Arc<Mutex<FrameBuffer<S>>>,
+}
+
+impl SyncTerminal<StdoutSink> {
+    pub(in crate::tui) fn new() -> std::io::Result<Self> {
+        Self::from_parts(StdoutSink, ratatui::Viewport::Fullscreen)
+    }
+}
+
+impl<S: FrameSink> SyncTerminal<S> {
+    fn from_parts(sink: S, viewport: ratatui::Viewport) -> std::io::Result<Self> {
+        let state = Arc::new(Mutex::new(FrameBuffer {
+            buf: Vec::with_capacity(INITIAL_FRAME_CAPACITY),
+            syncing: false,
+            sink,
         }));
+        let backend = ratatui::backend::CrosstermBackend::new(FrameWriter {
+            state: Arc::clone(&state),
+        });
+        let terminal =
+            ratatui::Terminal::with_options(backend, ratatui::TerminalOptions { viewport })?;
+        Ok(Self { terminal, state })
+    }
+
+    #[cfg(test)]
+    fn with_fixed_viewport(sink: S, width: u16, height: u16) -> std::io::Result<Self> {
+        Self::from_parts(
+            sink,
+            ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, width, height)),
+        )
+    }
+
+    pub(in crate::tui) fn draw(
+        &mut self,
+        render: impl FnOnce(&mut ratatui::Frame),
+    ) -> std::io::Result<()> {
+        self.try_draw(|frame| {
+            render(frame);
+            Ok::<(), std::io::Error>(())
+        })
+    }
+
+    pub(in crate::tui) fn try_draw<E>(
+        &mut self,
+        render: impl FnOnce(&mut ratatui::Frame) -> std::result::Result<(), E>,
+    ) -> std::io::Result<()>
+    where
+        E: Into<std::io::Error>,
+    {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.buf.clear();
+            guard.syncing = true;
+            if let Err(err) =
+                crossterm::queue!(&mut guard.buf, crossterm::terminal::BeginSynchronizedUpdate)
+            {
+                guard.syncing = false;
+                guard.buf.clear();
+                return Err(err);
+            }
+        }
+
+        let mut sync_guard = SyncFrameGuard {
+            state: &self.state,
+            active: true,
+        };
+
+        self.terminal.try_draw(render)?;
+
+        sync_guard.active = false;
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let append_res =
+            crossterm::queue!(&mut guard.buf, crossterm::terminal::EndSynchronizedUpdate);
+        guard.syncing = false;
+        if let Err(err) = append_res {
+            guard.buf.clear();
+            return Err(err);
+        }
+        let state = &mut *guard;
+        let write_res = state.sink.write_chunk(&state.buf);
+        state.buf.clear();
+        write_res
+    }
+
+    pub(in crate::tui) fn autoresize(&mut self) -> std::io::Result<()> {
+        self.terminal.autoresize()
+    }
+
+    pub(in crate::tui) fn clear(&mut self) -> std::io::Result<()> {
+        self.terminal.clear()
     }
 }
 
@@ -820,5 +1044,149 @@ mod tests {
         // Cancellation and shutdown always skip waiting for Enter.
         assert!(!should_pause(&ok_fail, |_| true, true, false));
         assert!(!should_pause(&err_io, |_| true, false, true));
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingSink {
+        chunks: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl FrameSink for RecordingSink {
+        fn write_chunk(&mut self, data: &[u8]) -> std::io::Result<()> {
+            self.chunks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(data.to_vec());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sync_terminal_draw_emits_single_atomic_synchronized_chunk() {
+        let sink = RecordingSink::default();
+        let mut term = SyncTerminal::with_fixed_viewport(sink.clone(), 24, 4).unwrap();
+
+        term.draw(|frame| {
+            frame.render_widget(ratatui::widgets::Paragraph::new("HelloSync"), frame.area());
+        })
+        .unwrap();
+
+        {
+            let chunks = sink.chunks.lock().unwrap();
+            assert_eq!(
+                chunks.len(),
+                1,
+                "CrosstermBackend::draw + hide_cursor must emit exactly one atomic chunk"
+            );
+            let frame_bytes = &chunks[0];
+            assert!(frame_bytes.starts_with(b"\x1b[?2026h"));
+            assert!(frame_bytes.ends_with(b"\x1b[?2026l"));
+            assert!(
+                frame_bytes
+                    .windows(b"HelloSync".len())
+                    .any(|w| w == b"HelloSync")
+            );
+            // Cursor hide sequence from execute!(..., Hide) must be absorbed inside the frame.
+            assert!(
+                frame_bytes
+                    .windows(b"\x1b[?25l".len())
+                    .any(|w| w == b"\x1b[?25l")
+            );
+        }
+
+        {
+            let guard = term.state.lock().unwrap();
+            assert!(!guard.syncing);
+            assert!(guard.buf.is_empty());
+            assert!(guard.buf.capacity() >= INITIAL_FRAME_CAPACITY);
+        }
+    }
+
+    #[test]
+    fn sync_terminal_error_and_panic_reset_state_without_partial_sync_output() {
+        let sink = RecordingSink::default();
+        let mut term = SyncTerminal::with_fixed_viewport(sink.clone(), 20, 4).unwrap();
+
+        let err = term
+            .try_draw(|_| Err(std::io::Error::other("render boom")))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "render boom");
+        assert!(sink.chunks.lock().unwrap().is_empty());
+        {
+            let guard = term.state.lock().unwrap();
+            assert!(!guard.syncing);
+            assert!(guard.buf.is_empty());
+        }
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = term.draw(|_| panic!("render panic"));
+        }));
+        assert!(panicked.is_err());
+        assert!(sink.chunks.lock().unwrap().is_empty());
+        {
+            let guard = term.state.lock().unwrap();
+            assert!(!guard.syncing);
+            assert!(guard.buf.is_empty());
+        }
+
+        // Subsequent draw after error/panic still succeeds cleanly.
+        term.draw(|frame| {
+            frame.render_widget(ratatui::widgets::Paragraph::new("Recovered"), frame.area());
+        })
+        .unwrap();
+        {
+            let chunks = sink.chunks.lock().unwrap();
+            assert_eq!(chunks.len(), 1);
+            assert!(chunks[0].starts_with(b"\x1b[?2026h"));
+            assert!(chunks[0].ends_with(b"\x1b[?2026l"));
+        }
+    }
+
+    #[test]
+    fn sync_terminal_clear_outside_draw_flushes_directly_without_sync_markers() {
+        let sink = RecordingSink::default();
+        let mut term = SyncTerminal::with_fixed_viewport(sink.clone(), 20, 4).unwrap();
+
+        term.clear().unwrap();
+
+        {
+            let chunks = sink.chunks.lock().unwrap();
+            assert!(!chunks.is_empty());
+            for chunk in chunks.iter() {
+                assert!(!chunk.starts_with(b"\x1b[?2026h"));
+                assert!(!chunk.ends_with(b"\x1b[?2026l"));
+            }
+        }
+        assert!(term.state.lock().unwrap().buf.is_empty());
+    }
+
+    #[test]
+    fn kitty_keyboard_gating_disables_inside_herdr_and_dumb_terminals() {
+        use std::ffi::OsString;
+
+        let check = |vars: &[(&str, &str)]| {
+            raw_mode::should_enable_kitty_keyboard_with(|key| {
+                vars.iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| OsString::from(v))
+            })
+        };
+
+        assert!(check(&[]));
+        assert!(check(&[("TERM", "xterm-ghostty")]));
+        assert!(check(&[("TERM", "xterm-256color")]));
+        assert!(!check(&[("TERM", "dumb")]));
+        assert!(!check(&[
+            ("TERM", "xterm-ghostty"),
+            ("HERDR_PANE_ID", "pane-1")
+        ]));
+        assert!(!check(&[
+            ("TERM", "xterm-ghostty"),
+            ("HERDR_SESSION", "default")
+        ]));
+        assert!(!check(&[
+            ("TERM", "xterm-ghostty"),
+            ("HERDR_SOCKET_PATH", "/tmp/herdr.sock")
+        ]));
     }
 }

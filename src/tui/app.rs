@@ -93,10 +93,10 @@ impl App {
         let mut app = Self::new(core, scripts, monitor, commands, tx.clone(), key::keymaps());
         app.hub.start();
 
+        let mut session = term::TerminalSession::enter()?;
         let mut signals = signals::Signals::start(cancel.clone(), tx.clone(), term_client)?;
         let mut events = input::InputReader::start();
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))?;
+        let mut terminal = term::SyncTerminal::new()?;
 
         let result = async {
             let mut dirty = true;
@@ -187,8 +187,11 @@ impl App {
             std::future::poll_fn(|cx| events.poll_finished(cx)).await;
         }
         signals.shutdown().await;
+        drop(terminal);
+        let restore_res = session.restore();
         log::trace!("App Exit");
-        result
+        result?;
+        restore_res
     }
 
     /// Handle one `UiMsg` inside a drained batch. Returns `MsgOutcome::Lease` when the

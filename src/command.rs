@@ -492,7 +492,7 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub(crate) use platform::prepare_pipe;
 
 #[cfg(any(unix, test))]
