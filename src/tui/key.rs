@@ -126,10 +126,18 @@ pub(in crate::tui) fn keymaps() -> &'static Keymaps {
         .expect("keymaps must be loaded before starting the TUI")
 }
 
+#[cfg(test)]
+pub(in crate::tui) fn default_keymaps() -> &'static Keymaps {
+    static DEFAULT: std::sync::LazyLock<Keymaps> = std::sync::LazyLock::new(|| {
+        Keymaps::from_config(serde_yml::Mapping::new(), "mihomo").unwrap()
+    });
+    &DEFAULT
+}
+
 pub fn load() -> anyhow::Result<()> {
     use anyhow::Context;
     let path = crate::config::keymap_path();
-    let core = match crate::config::CONFIG.core_type() {
+    let core = match crate::config::CONFIG.current_core() {
         crate::config::CoreType::Mihomo => "mihomo",
         crate::config::CoreType::Singbox => "sing-box",
     };
@@ -154,15 +162,6 @@ fn read_keymap(path: &std::path::Path) -> anyhow::Result<serde_yml::Mapping> {
             path.display()
         )),
     }
-}
-
-pub fn init() -> anyhow::Result<()> {
-    std::fs::write(
-        crate::config::keymap_path(),
-        "# Optional overrides; unlisted bindings keep their defaults.\n\
-         # Example: logs: [{on: x, action: Clear, desc: Clear logs}]\n{}\n",
-    )?;
-    Ok(())
 }
 
 pub mod consts {

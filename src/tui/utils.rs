@@ -1,46 +1,19 @@
-pub mod raw_mode {
-    //! Provides functions for setting up and restoring the terminal.
-
-    #[cfg(unix)]
-    use crossterm::event::{
-        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-    };
-    use crossterm::{
-        execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-    };
-
-    /// Enables raw mode and sets up the terminal for the application.
-    pub fn setup() -> Result<(), std::io::Error> {
-        enable_raw_mode()?;
-        execute!(std::io::stdout(), EnterAlternateScreen)?;
-        // Crossterm's Windows backend rejects both keyboard enhancement commands.
-        #[cfg(unix)]
-        execute!(
-            std::io::stdout(),
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        )?;
-        Ok(())
+pub(in crate::tui) fn human_bytes(bytes: u64) -> String {
+    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    let mut size = bytes as f64;
+    let mut unit_idx = 0;
+    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit_idx += 1;
     }
-
-    /// Disables raw mode and restores the terminal to its original state.
-    pub fn restore() -> Result<(), std::io::Error> {
-        disable_raw_mode()?;
-        #[cfg(unix)]
-        execute!(std::io::stdout(), PopKeyboardEnhancementFlags)?;
-        execute!(
-            std::io::stdout(),
-            LeaveAlternateScreen,
-            crossterm::cursor::Show
-        )
+    if unit_idx == 0 {
+        format!("{size:.0} {}", UNITS[unit_idx])
+    } else {
+        format!("{size:.1} {}", UNITS[unit_idx])
     }
+}
 
-    /// make terminal restorable after panic
-    pub fn set_panic_hook() {
-        let original_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |panic| {
-            let _ = restore();
-            original_hook(panic);
-        }));
-    }
+pub(in crate::tui) fn spinner_char(frame: u8) -> char {
+    const FRAMES: [char; 4] = ['|', '/', '-', '\\'];
+    FRAMES[(frame as usize) % FRAMES.len()]
 }

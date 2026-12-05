@@ -1,31 +1,29 @@
-/// Group name → provider_name → URL.
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+use crate::config::CoreType;
+
+/// Group name -> provider_name -> URL.
 pub type ProxyProviderGroups =
     std::collections::HashMap<String, std::collections::BTreeMap<String, String>>;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
+    pub core: CoreType,
     pub name: String,
     pub dtype: ProfileType,
     pub no_pp: bool,
     pub update_with_proxy: bool,
 }
 
-impl Default for Profile {
-    fn default() -> Self {
-        Self {
-            name: "Unknown".into(),
-            dtype: ProfileType::File,
-            no_pp: false,
-            update_with_proxy: false,
-        }
-    }
-}
-
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProfileData {
     pub dtype: ProfileType,
     pub no_pp: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub update_with_proxy: bool,
 }
 
@@ -37,9 +35,19 @@ impl ProfileData {
             update_with_proxy: false,
         }
     }
+
+    fn into_profile(self, core: CoreType, name: String) -> Profile {
+        Profile {
+            core,
+            name,
+            dtype: self.dtype,
+            no_pp: self.no_pp,
+            update_with_proxy: self.update_with_proxy,
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ProfileType {
     #[default]
     File,
@@ -47,154 +55,12 @@ pub enum ProfileType {
     Template {
         template: String,
     },
-    Singbox,
-}
-
-impl serde::Serialize for ProfileType {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        match self {
-            ProfileType::File => serializer.serialize_unit_variant("ProfileType", 0, "File"),
-            ProfileType::Url(url) => {
-                serializer.serialize_newtype_variant("ProfileType", 1, "Url", url)
-            }
-            ProfileType::Template { template } => {
-                #[derive(serde::Serialize)]
-                struct TplHelper<'a> {
-                    template: &'a str,
-                }
-                serializer.serialize_newtype_variant(
-                    "ProfileType",
-                    2,
-                    "Template",
-                    &TplHelper { template },
-                )
-            }
-            ProfileType::Singbox => serializer.serialize_unit_variant("ProfileType", 3, "Singbox"),
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ProfileType {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(serde::Deserialize)]
-        enum Wire {
-            #[serde(rename = "File")]
-            File,
-            #[serde(rename = "Url")]
-            Url(String),
-            #[serde(rename = "Template")]
-            Template {
-                template: String,
-                #[serde(default)]
-                proxy_provider_groups: Option<ProxyProviderGroups>,
-            },
-            #[allow(dead_code)]
-            #[serde(rename = "Generated")]
-            Generated(String),
-            #[serde(rename = "Singbox")]
-            Singbox,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        Ok(match wire {
-            Wire::File => ProfileType::File,
-            Wire::Url(s) => ProfileType::Url(s),
-            Wire::Template {
-                template,
-                proxy_provider_groups,
-            } => {
-                if let Some(groups) = proxy_provider_groups
-                    && !groups.is_empty()
-                {
-                    log::warn!(
-                        "Migrating legacy Template profile '{template}': proxy_provider_groups found in database, will write to template file."
-                    );
-                    PENDING_TEMPLATE_MIGRATIONS
-                        .lock()
-                        .unwrap()
-                        .push((template.clone(), groups));
-                }
-                ProfileType::Template { template }
-            }
-            Wire::Generated(name) => {
-                log::warn!("Migrating deprecated ProfileType::Generated({name}) to Template.");
-                ProfileType::Template { template: name }
-            }
-            Wire::Singbox => ProfileType::Singbox,
-        })
-    }
-}
-
-/// Queue for legacy Template entries with embedded proxy_provider_groups.
-/// Drained after ProfileManager::from_file() to write groups into template files.
-pub static PENDING_TEMPLATE_MIGRATIONS: std::sync::LazyLock<
-    std::sync::Mutex<Vec<(String, ProxyProviderGroups)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
-
-impl serde::Serialize for ProfileData {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let fields = 2 + self.update_with_proxy as usize;
-        let mut map = serializer.serialize_map(Some(fields))?;
-        map.serialize_entry("dtype", &self.dtype)?;
-        map.serialize_entry("no_pp", &self.no_pp)?;
-        if self.update_with_proxy {
-            map.serialize_entry("update_with_proxy", &self.update_with_proxy)?;
-        }
-        map.end()
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ProfileData {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        let value =
-            serde_yml::Value::deserialize(deserializer).map_err(serde::de::Error::custom)?;
-
-        if let serde_yml::Value::Mapping(map) = value {
-            let dtype = map
-                .get(serde_yml::Value::String("dtype".into()))
-                .map(|v| serde_yml::from_value(v.clone()).map_err(serde::de::Error::custom))
-                .transpose()?
-                .unwrap_or(ProfileType::File);
-            let no_pp = map
-                .get(serde_yml::Value::String("no_pp".into()))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let update_with_proxy = map
-                .get(serde_yml::Value::String("update_with_proxy".into()))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            Ok(ProfileData {
-                dtype,
-                no_pp,
-                update_with_proxy,
-            })
-        } else {
-            let dtype = serde_yml::from_value(value).map_err(serde::de::Error::custom)?;
-            Ok(ProfileData {
-                dtype,
-                no_pp: false,
-                update_with_proxy: false,
-            })
-        }
-    }
 }
 
 type ProfileDataMap = std::collections::HashMap<String, ProfileData>;
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(serde::Serialize, serde::Deserialize, Debug, Default, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 #[serde(default)]
 pub struct CoreProfileData {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,285 +70,237 @@ pub struct CoreProfileData {
 }
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
-/// manage profiles with mihomo/singbox sections
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+/// Manage profiles with mihomo/singbox sections.
 pub struct ProfileManager {
     #[serde(default)]
-    pub core_type: crate::config::CoreType,
+    pub core_type: CoreType,
     #[serde(default)]
     pub mihomo: CoreProfileData,
     #[serde(default)]
     pub singbox: CoreProfileData,
 }
+
 impl ProfileManager {
-    pub fn contains_in_singbox(&self, name: &str) -> bool {
-        self.singbox.profiles.contains_key(name)
+    fn section(&self, core: CoreType) -> &CoreProfileData {
+        match core {
+            CoreType::Mihomo => &self.mihomo,
+            CoreType::Singbox => &self.singbox,
+        }
     }
 
-    pub fn insert<S: AsRef<str>>(&mut self, name: S, dtype: ProfileType) -> Option<Profile> {
-        let db = &mut match dtype {
-            ProfileType::Singbox => &mut self.singbox,
-            ProfileType::Template { .. } if self.core_type == crate::config::CoreType::Singbox => {
-                &mut self.singbox
-            }
-            ProfileType::Url(_) if self.core_type == crate::config::CoreType::Singbox => {
-                &mut self.singbox
-            }
-            _ => &mut self.mihomo,
-        };
-        db.profiles
-            .insert(name.as_ref().into(), ProfileData::new(dtype))
-            .map(|data| Profile {
-                name: name.as_ref().to_string(),
-                dtype: data.dtype,
-                no_pp: data.no_pp,
-                update_with_proxy: data.update_with_proxy,
-            })
+    fn section_mut(&mut self, core: CoreType) -> &mut CoreProfileData {
+        match core {
+            CoreType::Mihomo => &mut self.mihomo,
+            CoreType::Singbox => &mut self.singbox,
+        }
     }
-    pub fn get<S: AsRef<str>>(&self, name: S) -> Option<Profile> {
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        super::fs::write_yaml_atomic(path, self)
+    }
+
+    /// Persist a core switch for the next session without mutating in-memory state on failure.
+    pub fn switch_next_core(&mut self, dst: CoreType, path: &Path) -> Result<()> {
+        let prev = self.core_type;
+        self.core_type = dst;
+        if let Err(err) = self.save_to(path) {
+            self.core_type = prev;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn upsert<S: AsRef<str>>(
+        &mut self,
+        core: CoreType,
+        name: S,
+        dtype: ProfileType,
+    ) -> Profile {
+        let key = name.as_ref().to_owned();
+        let data = ProfileData::new(dtype);
+        self.section_mut(core)
+            .profiles
+            .insert(key.clone(), data.clone());
+        data.into_profile(core, key)
+    }
+
+    pub fn get<S: AsRef<str>>(&self, core: CoreType, name: S) -> Option<Profile> {
         let name = name.as_ref();
-        self.mihomo
+        self.section(core)
             .profiles
             .get(name)
             .cloned()
-            .or_else(|| self.singbox.profiles.get(name).cloned())
-            .map(|data| Profile {
-                name: name.to_string(),
-                dtype: data.dtype,
-                no_pp: data.no_pp,
-                update_with_proxy: data.update_with_proxy,
-            })
+            .map(|data| data.into_profile(core, name.to_owned()))
     }
-    /// return profile names for the active core only
-    pub fn all_for_core(&self) -> Vec<String> {
-        match self.core_type {
-            crate::config::CoreType::Mihomo => self.mihomo.profiles.keys().cloned().collect(),
-            crate::config::CoreType::Singbox => self.singbox.profiles.keys().cloned().collect(),
-        }
+
+    /// Return all profiles for the given core.
+    pub fn all_for_core(&self, core: CoreType) -> Vec<Profile> {
+        self.section(core)
+            .profiles
+            .iter()
+            .map(|(name, data)| data.clone().into_profile(core, name.clone()))
+            .collect()
     }
-    pub fn remove<S: AsRef<str>>(&mut self, name: S) -> Option<Profile> {
+
+    pub fn remove<S: AsRef<str>>(&mut self, core: CoreType, name: S) -> Option<Profile> {
         let name = name.as_ref();
-        let from_mihomo = self.mihomo.profiles.remove(name).map(|data| Profile {
-            name: name.to_string(),
-            dtype: data.dtype,
-            no_pp: data.no_pp,
-            update_with_proxy: data.update_with_proxy,
-        });
-        if from_mihomo.is_some() {
-            return from_mihomo;
+        let section = self.section_mut(core);
+        if section.cur_profile.as_deref() == Some(name) {
+            section.cur_profile = None;
         }
-        self.singbox.profiles.remove(name).map(|data| Profile {
-            name: name.to_string(),
-            dtype: data.dtype,
-            no_pp: data.no_pp,
-            update_with_proxy: data.update_with_proxy,
-        })
+        section
+            .profiles
+            .remove(name)
+            .map(|data| data.into_profile(core, name.to_owned()))
     }
-    pub fn get_current(&self) -> Option<Profile> {
-        match self.core_type {
-            crate::config::CoreType::Mihomo => {
-                let name = self.mihomo.cur_profile.as_ref()?;
-                self.get(name)
-            }
-            crate::config::CoreType::Singbox => {
-                let name = self.singbox.cur_profile.as_ref()?;
-                self.get(name)
-            }
-        }
+
+    pub fn get_current(&self, core: CoreType) -> Option<Profile> {
+        let name = self.section(core).cur_profile.as_ref()?;
+        self.get(core, name)
     }
-    pub fn set_current(&mut self, pf: Profile) {
-        let name = pf.name.clone();
-        assert!(
-            self.get(&name).is_some(),
-            "Selected profile not found in database"
+
+    pub fn cur_profile_name(&self, core: CoreType) -> Option<&str> {
+        let name = self.section(core).cur_profile.as_deref()?;
+        self.section(core)
+            .profiles
+            .contains_key(name)
+            .then_some(name)
+    }
+
+    pub fn set_current(&mut self, core: CoreType, name: &str) -> Result<()> {
+        ensure!(
+            self.section(core).profiles.contains_key(name),
+            "Selected profile '{name}' not found in {core} database"
         );
-        match self.core_type {
-            crate::config::CoreType::Mihomo => self.mihomo.cur_profile = Some(name),
-            crate::config::CoreType::Singbox => self.singbox.cur_profile = Some(name),
-        }
+        self.section_mut(core).cur_profile = Some(name.to_owned());
+        Ok(())
     }
-    pub fn set_no_pp<S: AsRef<str>>(&mut self, name: S, no_pp: bool) {
-        let name = name.as_ref();
-        if let Some(data) = self.mihomo.profiles.get_mut(name) {
-            data.no_pp = no_pp;
-        } else if let Some(data) = self.singbox.profiles.get_mut(name) {
-            data.no_pp = no_pp;
-        }
-    }
-    pub fn set_update_with_proxy<S: AsRef<str>>(&mut self, name: S, val: bool) {
-        let name = name.as_ref();
-        if let Some(data) = self.mihomo.profiles.get_mut(name) {
-            data.update_with_proxy = val;
-        } else if let Some(data) = self.singbox.profiles.get_mut(name) {
-            data.update_with_proxy = val;
-        }
+
+    pub fn update_flags(
+        &mut self,
+        core: CoreType,
+        name: &str,
+        f: impl FnOnce(&mut ProfileData),
+    ) -> Option<Profile> {
+        let data = self.section_mut(core).profiles.get_mut(name)?;
+        f(data);
+        Some(data.clone().into_profile(core, name.to_owned()))
     }
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
+
     #[test]
-    fn serde_template_deserialized_as_template() {
-        let yaml = r#"core_type: mihomo
-mihomo:
-  profiles:
-    pf1: File
-    pf2: !Url "https://raw.com"
-    pf3: !Template {template: tpl.yaml}
-singbox:
-  profiles: {}
-"#;
-        let db: ProfileManager = serde_yml::from_str(yaml).unwrap();
-        assert_eq!(
-            db.mihomo.profiles.get("pf1").unwrap().dtype,
-            ProfileType::File
-        );
-        assert!(!db.mihomo.profiles.get("pf1").unwrap().no_pp);
-        assert_eq!(
-            db.mihomo.profiles.get("pf2").unwrap().dtype,
-            ProfileType::Url("https://raw.com".to_string())
-        );
-        assert!(!db.mihomo.profiles.get("pf2").unwrap().no_pp);
-        assert_eq!(
-            db.mihomo.profiles.get("pf3").unwrap().dtype,
-            ProfileType::Template {
-                template: "tpl.yaml".into(),
-            }
-        );
-        assert!(!db.mihomo.profiles.get("pf3").unwrap().no_pp);
+    fn switch_next_core_persists_and_survives_later_saves() {
+        let root = crate::test_support::TempDir::new("clashtui-switch");
+        let path = root.join("clashtui.db");
+        for (src, dst) in [
+            (CoreType::Mihomo, CoreType::Singbox),
+            (CoreType::Singbox, CoreType::Mihomo),
+        ] {
+            let mut db = ProfileManager {
+                core_type: src,
+                ..Default::default()
+            };
+            db.upsert(CoreType::Mihomo, "mihomo.yaml", ProfileType::File);
+            db.set_current(CoreType::Mihomo, "mihomo.yaml").unwrap();
+            db.upsert(CoreType::Singbox, "singbox.json", ProfileType::File);
+            db.set_current(CoreType::Singbox, "singbox.json").unwrap();
+            db.save_to(&path).unwrap();
+
+            db.switch_next_core(dst, &path).unwrap();
+            assert_eq!(db.core_type, dst);
+
+            db.upsert(src, "later-save", ProfileType::File);
+            db.save_to(&path).unwrap();
+            let saved: ProfileManager =
+                serde_yml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(saved.core_type, dst);
+            assert_eq!(saved.mihomo, db.mihomo);
+            assert_eq!(saved.singbox, db.singbox);
+        }
     }
+
     #[test]
-    fn serde_generated_migrated_to_template() {
-        let yaml = r#"core_type: mihomo
-mihomo:
-  profiles:
-    pf1: !Generated "my-tpl.yaml"
-singbox:
-  profiles: {}
-"#;
-        let db: ProfileManager = serde_yml::from_str(yaml).unwrap();
-        assert_eq!(
-            db.mihomo.profiles.get("pf1").unwrap().dtype,
-            ProfileType::Template {
-                template: "my-tpl.yaml".into(),
-            }
-        );
-        assert!(!db.mihomo.profiles.get("pf1").unwrap().no_pp);
-    }
-    #[test]
-    fn serde_roundtrip_file_and_url() {
+    fn failed_switch_does_not_commit_selection_or_leave_temporary_files() {
+        let root = crate::test_support::TempDir::new("clashtui-switch-fail");
+        let path = root.join("clashtui.db");
         let mut db = ProfileManager::default();
-        db.insert("pf1", ProfileType::File);
-        db.insert("pf2", ProfileType::Url("https://raw.com".to_string()));
-        db.insert(
+        db.save_to(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let blocked = root.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(db.switch_next_core(CoreType::Singbox, &blocked).is_err());
+        assert_eq!(db.core_type, CoreType::Mihomo);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        db.save_to(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn profile_manager_roundtrip_flag_toggles_and_core_isolation() {
+        let mut db = ProfileManager::default();
+        db.upsert(CoreType::Mihomo, "shared", ProfileType::File);
+        db.upsert(
+            CoreType::Mihomo,
+            "pf2",
+            ProfileType::Url("https://example.com".into()),
+        );
+        db.upsert(
+            CoreType::Mihomo,
             "pf3",
             ProfileType::Template {
                 template: "my-tpl.yaml".into(),
             },
         );
-        let serialized = serde_yml::to_string(&db).unwrap();
-        let deser: ProfileManager = serde_yml::from_str(&serialized).unwrap();
-        assert_eq!(db, deser);
-    }
-    #[test]
-    fn backward_compat_old_format_no_pp_defaults_false() {
-        let yaml = r#"core_type: mihomo
-mihomo:
-  profiles:
-    pf1: File
-    pf2: !Url "https://example.com"
-singbox:
-  profiles: {}
-"#;
-        let db: ProfileManager = serde_yml::from_str(yaml).unwrap();
-        assert!(!db.mihomo.profiles.get("pf1").unwrap().no_pp);
-        assert!(!db.mihomo.profiles.get("pf2").unwrap().no_pp);
-    }
-    #[test]
-    fn new_format_preserves_no_pp() {
-        let yaml = r#"core_type: mihomo
-mihomo:
-  profiles:
-    pf1: {dtype: File, no_pp: true}
-    pf2: {dtype: !Url "https://example.com", no_pp: false}
-singbox:
-  profiles: {}
-"#;
-        let db: ProfileManager = serde_yml::from_str(yaml).unwrap();
-        assert!(db.mihomo.profiles.get("pf1").unwrap().no_pp);
-        assert!(!db.mihomo.profiles.get("pf2").unwrap().no_pp);
-    }
-    #[test]
-    fn new_format_missing_no_pp_defaults_false() {
-        let yaml = r#"core_type: mihomo
-mihomo:
-  profiles:
-    pf1: {dtype: File}
-singbox:
-  profiles: {}
-"#;
-        let db: ProfileManager = serde_yml::from_str(yaml).unwrap();
-        assert!(!db.mihomo.profiles.get("pf1").unwrap().no_pp);
-    }
-    #[test]
-    fn set_no_pp_toggles_and_persists() {
-        let mut db = ProfileManager::default();
-        db.insert("pf1", ProfileType::File);
+        db.update_flags(CoreType::Mihomo, "shared", |d| d.no_pp = true);
+        db.update_flags(CoreType::Mihomo, "pf2", |d| d.update_with_proxy = true);
+        assert_eq!(
+            db.get(CoreType::Mihomo, "shared").unwrap().core,
+            CoreType::Mihomo
+        );
+        assert!(db.get(CoreType::Mihomo, "shared").unwrap().no_pp);
+        assert!(db.get(CoreType::Mihomo, "pf2").unwrap().update_with_proxy);
 
-        db.set_no_pp("pf1", true);
-        assert!(db.get("pf1").unwrap().no_pp);
+        // Missing profile returns error instead of panicking.
+        assert!(db.set_current(CoreType::Mihomo, "missing").is_err());
 
-        db.set_no_pp("pf1", false);
-        assert!(!db.get("pf1").unwrap().no_pp);
-    }
-    #[test]
-    fn new_format_roundtrip_preserves_no_pp() {
-        let mut db = ProfileManager::default();
-        db.insert("pf1", ProfileType::File);
-        db.set_no_pp("pf1", true);
-        db.insert("pf2", ProfileType::Url("https://example.com".into()));
-        db.set_no_pp("pf2", false);
+        // Same profile name in sing-box is isolated from Mihomo.
+        assert!(db.get(CoreType::Singbox, "shared").is_none());
+        db.upsert(
+            CoreType::Singbox,
+            "shared",
+            ProfileType::Url("https://sb.example.com".into()),
+        );
+        let sb_shared = db.get(CoreType::Singbox, "shared").unwrap();
+        assert_eq!(sb_shared.core, CoreType::Singbox);
+        assert_eq!(
+            sb_shared.dtype,
+            ProfileType::Url("https://sb.example.com".into())
+        );
+        assert!(!sb_shared.no_pp);
+
+        assert_eq!(
+            db.get(CoreType::Mihomo, "shared").unwrap().dtype,
+            ProfileType::File
+        );
+        assert!(db.get(CoreType::Mihomo, "shared").unwrap().no_pp);
 
         let serialized = serde_yml::to_string(&db).unwrap();
         let deser: ProfileManager = serde_yml::from_str(&serialized).unwrap();
         assert_eq!(db, deser);
-    }
-    #[test]
-    fn backward_compat_missing_update_with_proxy_defaults_false() {
-        let yaml = r#"core_type: mihomo
-mihomo:
-  profiles:
-    pf1: {dtype: File, no_pp: true}
-singbox:
-  profiles: {}
-"#;
-        let db: ProfileManager = serde_yml::from_str(yaml).unwrap();
-        assert!(!db.mihomo.profiles.get("pf1").unwrap().update_with_proxy);
-    }
 
-    #[test]
-    fn set_update_with_proxy_toggles_and_persists() {
-        let mut db = ProfileManager::default();
-        db.insert("pf1", ProfileType::File);
-
-        db.set_update_with_proxy("pf1", true);
-        assert!(db.get("pf1").unwrap().update_with_proxy);
-
-        db.set_update_with_proxy("pf1", false);
-        assert!(!db.get("pf1").unwrap().update_with_proxy);
-    }
-
-    #[test]
-    fn update_with_proxy_roundtrip() {
-        let mut db = ProfileManager::default();
-        db.insert("pf1", ProfileType::File);
-        db.set_update_with_proxy("pf1", true);
-        db.insert("pf2", ProfileType::Url("https://example.com".into()));
-        db.set_update_with_proxy("pf2", false);
-
-        let serialized = serde_yml::to_string(&db).unwrap();
-        let deser: ProfileManager = serde_yml::from_str(&serialized).unwrap();
-        assert_eq!(db, deser);
+        let minimal: ProfileManager = serde_yml::from_str(
+            "core_type: mihomo\nmihomo:\n  profiles:\n    pf1: {dtype: File}\n",
+        )
+        .unwrap();
+        let pf1 = minimal.get(CoreType::Mihomo, "pf1").unwrap();
+        assert_eq!(pf1.core, CoreType::Mihomo);
+        assert!(!pf1.no_pp);
+        assert!(!pf1.update_with_proxy);
     }
 }

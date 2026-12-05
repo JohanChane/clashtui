@@ -1,9 +1,6 @@
 //! All events a page can receive. Match a variant in `on_event` to subscribe to it.
 
-use crate::config::{CONFIG, CoreType};
-
-mod bus;
-pub(in crate::tui) use bus::{Inbox, emit};
+use crate::config::{CoreType, database::Profile};
 
 /// All events a page can receive. Match a variant in on_event to subscribe to it.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,7 +15,7 @@ pub enum Event {
     /// Delivered at the Page::TICK interval while visible.
     Tick,
 
-    // Broadcasts: emit from anywhere; delivered to CoreMonitor and the visible tab.
+    // Broadcasts: emit through UiTx; delivered to CoreMonitor and the visible tab.
     Core(CoreEvent),
     File(FileEvent),
 }
@@ -28,12 +25,6 @@ pub enum Event {
 pub enum CoreEvent {
     /// Core availability changed. Only CoreMonitor emits this, and only when the status changes.
     StatusChanged(CoreStatus),
-    /// clashtui completed a service command (start, stop, restart, install, or uninstall), successfully or not.
-    /// This is not a status: CoreMonitor rechecks CoreStatus and CoreSrvCtl refreshes its service display.
-    /// Other pages do not handle it.
-    ServiceCommandDone,
-    /// The configured core type changed. App exits on receiving this event.
-    Switched(CoreType),
     /// Runtime configuration was reloaded (profile selection or current-profile update) or changed (Settings).
     ConfigChanged,
     /// All connections were closed outside the Connections page.
@@ -45,6 +36,8 @@ pub enum CoreEvent {
 pub enum FileEvent {
     /// Profile list or metadata changed: import, delete, update, select, toggle options, or generate from a template.
     ProfilesChanged,
+    /// The active profile's files finished updating and should be re-applied through `Commands`.
+    ActiveProfileUpdated(Profile),
 }
 
 /// Current state of the configured core, combining service and API status:
@@ -59,7 +52,10 @@ pub enum CoreStatus {
     /// The service is running or its state is unknown, but the API is unreachable. Display reason to the user.
     Unreachable { reason: String },
     /// The API returned data from a different core.
-    Mismatch { running: CoreType },
+    Mismatch {
+        running: CoreType,
+        expected: CoreType,
+    },
     /// The API is available and belongs to the configured core.
     Ready { version: String },
 }
@@ -72,15 +68,14 @@ impl CoreStatus {
             Self::Unknown => Err("Detecting core...".into()),
             Self::Stopped => Err("Core service is not running".into()),
             Self::Unreachable { reason } => Err(reason.clone()),
-            Self::Mismatch { running } => Err(format!(
-                "API returned {running} data, but {} is configured",
-                CONFIG.core_type()
+            Self::Mismatch { running, expected } => Err(format!(
+                "API returned {running} data, but {expected} is configured"
             )),
         }
     }
 }
 
-/// Events that can be broadcast. Lifecycle events do not implement this, so emit(Event::Shown) cannot compile.
+/// Events that can be broadcast. Lifecycle events do not implement this, so `tx.emit(Event::Shown)` cannot compile.
 pub trait Broadcast: Into<Event> + Send + 'static {}
 impl Broadcast for CoreEvent {}
 impl Broadcast for FileEvent {}

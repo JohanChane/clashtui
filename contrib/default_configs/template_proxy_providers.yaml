@@ -1,0 +1,16 @@
+# Define proxy-provider subscription URLs here, organized by group.
+# In templates use ${PPG.<group>} to reference all providers in a group,
+# or ${PPG.<group>.<provider>} for a specific one.
+#
+# Format:
+#   <group-name>:
+#     <provider-name>: "<subscription-url>"
+#
+# Clashtui's built-in templates only use the group level
+# (e.g. ${PPG.pvd}, not ${PPG.pvd.pvd0}). Provider names
+# (pvd0, pvd1, ...) are freely defined by the user.
+#
+# Example (following clashtui convention):
+#   pvd:
+#     pvd0: "https://example.com/sub1.yaml"
+#     pvd1: "https://example.com/sub2.yaml"
