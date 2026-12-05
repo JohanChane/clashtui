@@ -375,10 +375,11 @@ impl App {
         let shown = self.hub.shown_index() as u8;
         render_tabbar(tab_titles(self.hub.titles()), shown, f, chunks[0]);
 
+        let now = std::time::Instant::now();
         let active_notice = self
             .notice
             .as_ref()
-            .filter(|(_, until)| *until > std::time::Instant::now())
+            .filter(|(message, until)| *until > now && !message.trim().is_empty())
             .map(|(message, _)| message.as_str());
 
         self.hub

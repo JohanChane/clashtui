@@ -539,9 +539,9 @@ impl Page for Logs {
             (ctrl.level.clone(), ctrl.paused)
         };
         let block = Footer::new()
-            .right_text(level)
             .filter(&self.filter)
             .paused(paused)
+            .right_text(level)
             .apply(
                 Block::bordered()
                     .border_style(Theme::get().section("logs").border)
@@ -822,11 +822,68 @@ mod tests {
         terminal
             .draw(|frame| host.render(frame, frame.area(), true, false))
             .unwrap();
-        let footer: String = (0..60)
-            .map(|x| terminal.backend().buffer()[(x, 9)].symbol())
-            .collect();
-        assert!(footer.contains("debug"));
+        let footer = crate::test_support::buffer_row(&terminal, 9);
+        assert!(footer.ends_with("─  PAUSED  debug ┘"), "footer: {footer:?}");
         assert!(!footer.contains("silent"));
+        let col = |needle: &str| footer[..footer.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            !terminal.backend().buffer()[(col("debug"), 9)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+        assert!(
+            terminal.backend().buffer()[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+    }
+
+    #[test]
+    fn footer_separates_filter_and_paused_badges_from_plain_level() {
+        use ratatui::style::Modifier;
+
+        let mut logs = Logs::default();
+        logs.filter.set("tun");
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut state = ListState::default();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        assert!(
+            bottom.ends_with("─  / tun   PAUSED  info ┘"),
+            "bottom: {bottom:?}"
+        );
+        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            buf[(col(" / tun "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            buf[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(!buf[(col("info"), 9)].modifier.contains(Modifier::REVERSED));
+
+        logs.filter.clear();
+        set_capture(&logs, false, true);
+        terminal
+            .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        assert!(bottom.ends_with("─ info ┘"), "bottom: {bottom:?}");
+        let info_x = bottom[..bottom.find("info").unwrap()].chars().count() as u16;
+        assert!(!buf[(info_x, 9)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]

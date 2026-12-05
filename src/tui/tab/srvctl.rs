@@ -235,4 +235,30 @@ mod tests {
         host.handle_action(Action::Execute, &mut commands);
         assert!(commands.is_busy());
     }
+
+    #[test]
+    fn footer_pads_dual_core_status_between_border_and_corner() {
+        use ratatui::style::Modifier;
+
+        let mut content = SrvCtlContent::default();
+        let mut state = ListState::default();
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        terminal
+            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom = crate::test_support::buffer_row(&terminal, 7);
+        assert!(
+            bottom.ends_with("─ ► mihomo: ...   sing-box: ... ┘"),
+            "bottom: {bottom:?}"
+        );
+        for x in 0..60 {
+            assert!(!buf[(x, 7)].modifier.contains(Modifier::REVERSED));
+        }
+    }
 }

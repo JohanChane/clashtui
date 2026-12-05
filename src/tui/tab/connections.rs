@@ -463,9 +463,9 @@ impl Page for Connections {
         };
 
         let block = Footer::new()
-            .right_text(count_text)
             .filter(&self.filter)
             .paused(self.paused)
+            .right_text(count_text)
             .apply(base_block, cx.notice_active);
 
         let header_style = section.border;
@@ -815,5 +815,73 @@ mod tests {
         host.deliver(&Event::Shown);
         assert!(host.page().last_bytes.is_empty());
         assert!(host.page().display_rows.is_empty());
+    }
+
+    #[test]
+    fn footer_separates_reversed_badges_from_plain_count_and_handles_empty_error() {
+        use ratatui::style::Modifier;
+
+        let mut filter = Filter::default();
+        filter.set("same");
+        let mut content = Connections {
+            display_rows: vec![row("1"), row("2")],
+            filter,
+            paused: true,
+            sort_state: SortState {
+                column: Some(SortColumn::DlSpeed),
+                direction: SortDirection::Descending,
+            },
+            ..Connections::default()
+        };
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut state = TableState::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|f| content.render(f, f.area(), &mut state, true, &cx))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        assert!(
+            bottom.ends_with("─  / same   PAUSED  2/2 conns (DL ▼) ┘"),
+            "bottom: {bottom:?}"
+        );
+        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
+        assert!(
+            buf[(col(" / same "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            buf[(col(" PAUSED "), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            !buf[(col("2/2 conns"), 9)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+
+        let mut err_filter = Filter::default();
+        err_filter.set("api");
+        let mut err_content = Connections {
+            error: Some("Core is not running".into()),
+            filter: err_filter,
+            paused: true,
+            ..Connections::default()
+        };
+        terminal
+            .draw(|f| err_content.render(f, f.area(), &mut state, true, &cx))
+            .unwrap();
+        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        assert!(
+            bottom.ends_with("─  / api   PAUSED  ┘"),
+            "bottom: {bottom:?}"
+        );
+        assert!(!bottom.contains("conns"), "bottom: {bottom:?}");
     }
 }

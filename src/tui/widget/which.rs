@@ -111,7 +111,7 @@ mod tests {
         assert!(text.contains("Which? g"));
         assert!(text.contains("0  Custom action 0"));
         assert!(text.contains("1  Custom action 1"));
-        assert!(text.contains("Esc cancel"));
+        assert!(text.contains("─ Esc cancel ┘"));
     }
 
     #[test]
