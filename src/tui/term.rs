@@ -14,7 +14,8 @@ use tokio::sync::{oneshot, watch};
 mod raw_mode {
     #[cfg(unix)]
     use crossterm::event::{
-        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     };
     use crossterm::terminal::{
         EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -55,18 +56,22 @@ mod raw_mode {
         let res = (|| -> std::io::Result<()> {
             let mut out = std::io::stdout().lock();
             crossterm::queue!(out, EnterAlternateScreen, crossterm::cursor::Hide)?;
-            // Crossterm's Windows backend rejects both keyboard enhancement commands.
+            // Crossterm's Windows backend rejects keyboard enhancement commands and does not parse
+            // bracketed paste events from Win32 console input records.
             #[cfg(unix)]
-            if should_enable_kitty_keyboard() {
-                crossterm::queue!(
-                    out,
-                    PushKeyboardEnhancementFlags(
-                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                    )
-                )?;
-                KITTY_KEYBOARD_ENABLED.store(true, Ordering::Release);
-            } else {
-                KITTY_KEYBOARD_ENABLED.store(false, Ordering::Release);
+            {
+                if should_enable_kitty_keyboard() {
+                    crossterm::queue!(
+                        out,
+                        PushKeyboardEnhancementFlags(
+                            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        )
+                    )?;
+                    KITTY_KEYBOARD_ENABLED.store(true, Ordering::Release);
+                } else {
+                    KITTY_KEYBOARD_ENABLED.store(false, Ordering::Release);
+                }
+                crossterm::queue!(out, EnableBracketedPaste)?;
             }
             out.flush()
         })();
@@ -82,8 +87,11 @@ mod raw_mode {
         let flush_res = (|| -> std::io::Result<()> {
             let mut out = std::io::stdout().lock();
             #[cfg(unix)]
-            if KITTY_KEYBOARD_ENABLED.swap(false, Ordering::AcqRel) {
-                crossterm::queue!(out, PopKeyboardEnhancementFlags)?;
+            {
+                crossterm::queue!(out, DisableBracketedPaste)?;
+                if KITTY_KEYBOARD_ENABLED.swap(false, Ordering::AcqRel) {
+                    crossterm::queue!(out, PopKeyboardEnhancementFlags)?;
+                }
             }
             crossterm::queue!(out, LeaveAlternateScreen, crossterm::cursor::Show)?;
             out.flush()

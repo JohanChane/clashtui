@@ -620,3 +620,107 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() 
     let _ = std::net::TcpStream::connect(addr);
     server.join().unwrap();
 }
+
+#[test]
+fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_key() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    let mut h = TestHarness::idle(CoreType::Mihomo, Err("no scripts".into()));
+
+    // Outside a popup, normal key presses stop the batch and mark dirty,
+    // while ignored non-press events keep draining without marking dirty.
+    let mut resized = false;
+    let mut dirty = false;
+    assert!(!h.app.handle_terminal_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE)),
+        &mut resized,
+        &mut dirty,
+    ));
+    assert!(dirty);
+    assert!(h.app.help.is_active());
+
+    dirty = false;
+    assert!(h.app.handle_terminal_event(
+        Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Char('?'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        )),
+        &mut resized,
+        &mut dirty,
+    ));
+    assert!(!dirty);
+
+    assert!(
+        h.app
+            .handle_terminal_event(Event::Resize(120, 40), &mut resized, &mut dirty)
+    );
+    assert!(resized);
+    assert!(dirty);
+
+    dirty = false;
+    assert!(
+        !h.app
+            .handle_terminal_event(Event::Paste("ignored".into()), &mut resized, &mut dirty)
+    );
+    assert!(!dirty);
+    assert!(h.app.help.is_active());
+
+    // Dismiss help panel.
+    assert!(!h.app.handle_terminal_event(
+        Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &mut resized,
+        &mut dirty,
+    ));
+    assert!(dirty);
+    assert!(!h.app.help.is_active());
+
+    // Inside an Input popup, typing and pasting continue draining until Enter closes the popup.
+    let mut rx = popup::prelude::Input::new()
+        .with_title("URL or File Path".into())
+        .send(&h.app.tx);
+    h.drain_bus();
+    assert_eq!(h.app.popup.len(), 1);
+
+    dirty = false;
+    assert!(h.app.handle_terminal_event(
+        Event::Paste("https://sub.test/".into()),
+        &mut resized,
+        &mut dirty,
+    ));
+    assert!(dirty);
+
+    for ch in "path".chars() {
+        dirty = false;
+        assert!(h.app.handle_terminal_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut resized,
+            &mut dirty,
+        ));
+        assert!(dirty);
+
+        dirty = false;
+        assert!(h.app.handle_terminal_event(
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+                KeyEventKind::Release,
+            )),
+            &mut resized,
+            &mut dirty,
+        ));
+        assert!(!dirty);
+    }
+    assert_eq!(h.app.popup.len(), 1);
+
+    // Closing the popup stops draining so trailing keys never bleed into the underlying page.
+    dirty = false;
+    assert!(!h.app.handle_terminal_event(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut resized,
+        &mut dirty,
+    ));
+    assert!(dirty);
+    assert_eq!(h.app.popup.len(), 0);
+    assert_eq!(rx.try_recv().unwrap(), "https://sub.test/path");
+}

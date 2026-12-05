@@ -11,6 +11,7 @@ pub type Wrapped = Box<dyn Wrapper + Send>;
 
 pub trait Wrapper {
     fn handle_key_event(&mut self, kv: &Key) -> Route;
+    fn handle_paste(&mut self, text: &str);
     fn render(&mut self, f: &mut Frame);
     fn send(self: Box<Self>);
 }
@@ -30,6 +31,12 @@ impl<C: Msg> Wrapper for Instance<C> {
             prompt.handle_key_event(kv)
         } else {
             self.content.match_key_event(kv)
+        }
+    }
+
+    fn handle_paste(&mut self, text: &str) {
+        if !(self.prompt.is_some() && self.is_focus_prompt) {
+            self.content.handle_paste(text);
         }
     }
 
@@ -278,5 +285,18 @@ mod tests {
             box_width <= 34,
             "expected CJK box width <= 34, got {box_width}"
         );
+    }
+
+    #[test]
+    fn paste_targets_input_unless_prompt_is_focused() {
+        let mut popup = instance(Input::new());
+        popup.prompt = Some(Prompt::new("Enter a value".into()));
+
+        popup.handle_paste("https://a.test\n");
+        assert_eq!(popup.content.buffer, "https://a.test");
+
+        popup.handle_key_event(&KeyCode::Tab.into());
+        popup.handle_paste("ignored");
+        assert_eq!(popup.content.buffer, "https://a.test");
     }
 }

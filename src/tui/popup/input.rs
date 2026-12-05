@@ -37,6 +37,10 @@ impl Msg for Input {
         Route::Keep
     }
 
+    fn handle_paste(&mut self, text: &str) {
+        self.enter_str(text);
+    }
+
     fn send(self, tx: Sender<Self::Result>) {
         tx.send(self.buffer).unwrap()
     }
@@ -47,7 +51,8 @@ impl Msg for Input {
             let mut before = format!("{} ", self.buffer);
             let mut after = before.split_off(byte_pos);
             let cursor = after.remove(0);
-            let prefix_width = UnicodeWidthStr::width(&self.buffer[..byte_pos]) as u16;
+            let prefix_width =
+                UnicodeWidthStr::width(&self.buffer[..byte_pos]).min(u16::MAX as usize) as u16;
             Paragraph::new(Line::from_iter([
                 Span::raw("> "),
                 Span::raw(before),
@@ -65,7 +70,8 @@ impl Msg for Input {
     }
 
     fn size(&self) -> (u16, u16) {
-        let width = UnicodeWidthStr::width(self.buffer.as_str()).max(10) as u16;
+        let width =
+            UnicodeWidthStr::width(self.buffer.as_str()).clamp(10, u16::MAX as usize - 4) as u16;
         (width + 2, 1)
     }
 }
@@ -111,6 +117,15 @@ impl Input {
         let pos = self.byte_offset();
         self.buffer.insert(pos, ch);
         self.cursor = self.cursor.saturating_add(1);
+    }
+    fn enter_str(&mut self, text: &str) {
+        let sanitized: String = text.chars().filter(|ch| !ch.is_control()).collect();
+        if sanitized.is_empty() {
+            return;
+        }
+        let pos = self.byte_offset();
+        self.buffer.insert_str(pos, &sanitized);
+        self.cursor = self.cursor.saturating_add(sanitized.chars().count());
     }
     fn move_cursor_left(&mut self) {
         self.cursor = self.cursor.saturating_sub(1);
@@ -224,5 +239,28 @@ mod tests {
         assert_eq!(inp.buffer, "");
         assert!(matches!(inp.match_key_event(&shift_a), Route::Keep));
         assert_eq!(inp.buffer, "A");
+    }
+
+    #[test]
+    fn input_paste_strips_control_chars_and_inserts_at_cursor() {
+        let mut inp = Input::new();
+        inp.handle_paste("https://example.com/sub?a=1&b=2\r\n");
+        assert_eq!(inp.buffer, "https://example.com/sub?a=1&b=2");
+        assert_eq!(
+            inp.cursor,
+            "https://example.com/sub?a=1&b=2".chars().count()
+        );
+
+        let mut cjk = Input {
+            buffer: "你好".into(),
+            cursor: 1,
+        };
+        cjk.handle_paste("中国\t\n");
+        assert_eq!(cjk.buffer, "你中国好");
+        assert_eq!(cjk.cursor, 3);
+
+        cjk.handle_paste("\r\n\t\x1b");
+        assert_eq!(cjk.buffer, "你中国好");
+        assert_eq!(cjk.cursor, 3);
     }
 }
