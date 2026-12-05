@@ -1,9 +1,19 @@
 use super::*;
+use anyhow::Context;
 
-macro_rules! timeout {
-    () => {
-        CONFIG.cfg_file.timeout.unwrap_or(DEFAULT_TIMEOUT)
-    };
+fn method_str(method: &Method) -> &'static str {
+    match method {
+        Method::Get => "GET",
+        Method::Head => "HEAD",
+        Method::Post => "POST",
+        Method::Put => "PUT",
+        Method::Delete => "DELETE",
+        Method::Connect => "CONNECT",
+        Method::Options => "OPTIONS",
+        Method::Trace => "TRACE",
+        Method::Patch => "PATCH",
+        Method::Custom(_) => "CUSTOM",
+    }
 }
 
 pub fn request(
@@ -11,11 +21,6 @@ pub fn request(
     sub_url: &str,
     payload: Option<String>,
 ) -> Result<minreq::Response> {
-    if sub_url != "/version" && is_core_mismatch() {
-        return Err(minreq::Error::IoError(std::io::Error::other(
-            "core mismatch",
-        )));
-    }
     let controller = CONFIG.controller_for_core();
     request_to(
         method,
@@ -23,7 +28,7 @@ pub fn request(
         CONFIG.secret_for_core(),
         sub_url,
         payload,
-        timeout!(),
+        CONFIG.http_timeout(),
     )
 }
 
@@ -36,6 +41,8 @@ pub fn request_to(
     payload: Option<String>,
     timeout_secs: u64,
 ) -> Result<minreq::Response> {
+    let verb = method_str(&method);
+    let endpoint = sub_url.split('?').next().unwrap_or(sub_url);
     let mut req = minreq::Request::new(method, format!("{controller}{sub_url}"));
     if let Some(kv) = payload {
         req = req
@@ -45,5 +52,10 @@ pub fn request_to(
     if let Some(s) = secret {
         req = req.with_header(headers::AUTHORIZATION, format!("Bearer {s}"));
     }
-    req.with_timeout(timeout_secs).send()
+    let resp = req
+        .with_timeout(timeout_secs)
+        .send()
+        .with_context(|| format!("{verb} {endpoint} failed"))?;
+    crate::functions::http::ensure_http_success(&resp, &format!("{verb} {endpoint}"))?;
+    Ok(resp)
 }

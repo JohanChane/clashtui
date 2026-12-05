@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ClashConfig {
-    pub mode: Mode,
+    pub mode: String,
     #[serde(default)]
     pub tun: Option<TunConfig>,
     // Common (both cores)
@@ -129,7 +129,7 @@ mod tests {
         );
         let data = std::fs::read_to_string(path).unwrap();
         let cfg: ClashConfig = serde_json::from_str(&data).unwrap();
-        assert!(matches!(cfg.mode, Mode::Rule));
+        assert_eq!(cfg.mode, "Rule");
         assert!(cfg.tun.is_none());
         assert!(matches!(cfg.log_level, Some(LogLevel::Error)));
         assert_eq!(

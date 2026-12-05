@@ -31,23 +31,6 @@ fn flatten_yaml_merge_key(map: &mut serde_yml::Mapping) {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
-#[allow(dead_code)]
-struct PGitem {
-    name: String,
-    #[serde(rename = "use")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    us_: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    proxies: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    expand_group_with: Option<Vec<String>>,
-    #[serde(rename = "type")]
-    __type: String,
-    #[serde(flatten)]
-    __others: serde_yml::Value,
-}
-
 pub(super) fn gen_template(
     tpl: serde_yml::Mapping,
     template_name: &str,

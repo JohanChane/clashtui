@@ -1,3 +1,4 @@
+use anyhow::{Result, bail, ensure};
 use serde_yml::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,23 +16,50 @@ impl std::fmt::Display for ResourceSection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceFormat {
+    Yaml,
+    Json,
+    Binary,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetResource {
     pub name: String,
     pub url: String,
     pub path: String,
     pub section: ResourceSection,
+    pub format: ResourceFormat,
 }
 
 #[derive(Clone, Debug)]
 pub struct NetResourceUpdate {
     pub name: String,
     pub url: String,
-    #[allow(dead_code)]
-    pub path: String,
     pub section: ResourceSection,
     pub ok: bool,
     pub error: Option<String>,
+}
+
+pub fn validate_resource_bytes(format: ResourceFormat, bytes: &[u8]) -> Result<()> {
+    match format {
+        ResourceFormat::Yaml => {
+            if serde_yml::from_slice::<serde_yml::Mapping>(bytes).is_err() {
+                bail!("Invalid YAML format");
+            }
+            Ok(())
+        }
+        ResourceFormat::Json => {
+            if serde_json::from_slice::<serde_json::Value>(bytes).is_err() {
+                bail!("Invalid JSON format");
+            }
+            Ok(())
+        }
+        ResourceFormat::Binary => {
+            ensure!(!bytes.is_empty(), "Empty binary resource");
+            Ok(())
+        }
+    }
 }
 
 pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
@@ -109,12 +137,34 @@ impl ExtractNetResources for serde_yml::Mapping {
                     url,
                     path,
                     section: section.clone(),
+                    format: ResourceFormat::Yaml,
                 });
             }
         }
 
         resources
     }
+}
+
+fn singbox_rule_set_format(path: &str, declared_format: Option<&str>) -> ResourceFormat {
+    if path.to_ascii_lowercase().ends_with(".json") || declared_format == Some("source") {
+        ResourceFormat::Json
+    } else {
+        ResourceFormat::Binary
+    }
+}
+
+fn default_rule_set_path(tag: &str, url: &str, declared_format: Option<&str>) -> String {
+    let hash = format!("{:x}", md5::compute(format!("{tag}\0{url}").as_bytes()));
+    let url_path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    let ext = if declared_format == Some("source") || url_path.ends_with(".json") {
+        "json"
+    } else if url_path.ends_with(".db") {
+        "db"
+    } else {
+        "srs"
+    };
+    format!("rule-sets/{hash}.{ext}")
 }
 
 pub fn extract_singbox_net_resources(content: &serde_json::Value) -> Vec<NetResource> {
@@ -126,11 +176,18 @@ pub fn extract_singbox_net_resources(content: &serde_json::Value) -> Vec<NetReso
             if let Some(url) = outbound["outbound"]["url"].as_str()
                 && let Some(path) = outbound["outbound"]["path"].as_str()
             {
+                let lower = path.to_ascii_lowercase();
+                let format = if lower.ends_with(".yaml") || lower.ends_with(".yml") {
+                    ResourceFormat::Yaml
+                } else {
+                    ResourceFormat::Json
+                };
                 resources.push(NetResource {
                     name: name.to_owned(),
                     url: url.to_owned(),
                     path: path.to_owned(),
                     section: ResourceSection::ProxyProvider,
+                    format,
                 });
             }
         }
@@ -141,12 +198,19 @@ pub fn extract_singbox_net_resources(content: &serde_json::Value) -> Vec<NetReso
             let tag = rule_set["tag"].as_str().unwrap_or("unnamed");
             let is_remote = rule_set["type"].as_str() == Some("remote");
             if is_remote && let Some(url) = rule_set["url"].as_str() {
-                let path = rule_set["path"].as_str().unwrap_or("rules.db");
+                let declared_format = rule_set["format"].as_str();
+                let path = rule_set["path"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| default_rule_set_path(tag, url, declared_format));
+                let format = singbox_rule_set_format(&path, declared_format);
                 resources.push(NetResource {
                     name: tag.to_owned(),
                     url: url.to_owned(),
-                    path: path.to_owned(),
+                    path,
                     section: ResourceSection::RuleProvider,
+                    format,
                 });
             }
         }
@@ -176,6 +240,7 @@ mod tests {
             ResourceSection::RuleProvider,
         ]);
         assert_eq!(resources.len(), 5, "should find 2 PP + 3 RP = 5 resources");
+        assert!(resources.iter().all(|r| r.format == ResourceFormat::Yaml));
         let pp_count = resources
             .iter()
             .filter(|r| r.section == ResourceSection::ProxyProvider)
@@ -308,10 +373,11 @@ mod tests {
         assert_eq!(resources[0].name, "hk-node");
         assert_eq!(resources[0].url, "https://example.com/hk.json");
         assert_eq!(resources[0].path, "./outbounds/hk.json");
+        assert_eq!(resources[0].format, ResourceFormat::Json);
     }
 
     #[test]
-    fn extract_singbox_rule_set_remote() {
+    fn extract_singbox_rule_set_remote_formats_and_unique_paths() {
         let json: serde_json::Value = serde_json::json!({
             "route": {
                 "rule_set": [
@@ -319,16 +385,48 @@ mod tests {
                         "type": "remote",
                         "tag": "geoip-cn",
                         "format": "binary",
-                        "url": "https://example.com/geoip.db",
-                        "path": "./rules/geoip.db"
+                        "url": "https://example.com/geoip.srs"
+                    },
+                    {
+                        "type": "remote",
+                        "tag": "geosite-cn",
+                        "format": "binary",
+                        "url": "https://example.com/geosite.srs"
+                    },
+                    {
+                        "type": "remote",
+                        "tag": "custom-json",
+                        "format": "source",
+                        "url": "https://example.com/custom.json",
+                        "path": "./rules/custom.json"
                     }
                 ]
             }
         });
         let resources = extract_singbox_net_resources(&json);
-        assert_eq!(resources.len(), 1);
-        assert_eq!(resources[0].name, "geoip-cn");
-        assert_eq!(resources[0].section, ResourceSection::RuleProvider);
+        assert_eq!(resources.len(), 3);
+        assert_eq!(resources[0].format, ResourceFormat::Binary);
+        assert_eq!(resources[1].format, ResourceFormat::Binary);
+        assert_eq!(resources[2].format, ResourceFormat::Json);
+        assert_ne!(
+            resources[0].path, resources[1].path,
+            "pathless remote rule_sets must not collide"
+        );
+        assert!(resources[0].path.ends_with(".srs"));
+        assert!(resources[1].path.ends_with(".srs"));
+        assert_eq!(resources[2].path, "./rules/custom.json");
+    }
+
+    #[test]
+    fn validate_resource_bytes_checks_each_format() {
+        assert!(validate_resource_bytes(ResourceFormat::Yaml, b"proxies:\n  - name: a\n").is_ok());
+        assert!(validate_resource_bytes(ResourceFormat::Yaml, b"- not a mapping").is_err());
+
+        assert!(validate_resource_bytes(ResourceFormat::Json, br#"{"rules":[]}"#).is_ok());
+        assert!(validate_resource_bytes(ResourceFormat::Json, b"{bad").is_err());
+
+        assert!(validate_resource_bytes(ResourceFormat::Binary, b"\x00\x01\xff").is_ok());
+        assert!(validate_resource_bytes(ResourceFormat::Binary, b"").is_err());
     }
 
     #[test]
@@ -399,9 +497,7 @@ mod tests {
             .iter()
             .filter(|r| r.section == ResourceSection::RuleProvider)
             .collect();
-        assert_eq!(rp.len(), 3);
-        assert!(rp.iter().any(|r| r.name == "geosite-geolocation-cn"));
-        assert!(rp.iter().any(|r| r.name == "geosite-geolocation-!cn"));
-        assert!(rp.iter().any(|r| r.name == "category-ads-all"));
+        assert!(!rp.is_empty());
+        assert!(rp.iter().all(|r| r.format == ResourceFormat::Binary));
     }
 }

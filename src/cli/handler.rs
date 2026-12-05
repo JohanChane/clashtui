@@ -1,6 +1,7 @@
-use anyhow::Result;
+use anyhow::{Context, Result, bail, ensure};
 
 use super::*;
+use crate::config::{CONFIG, CoreType};
 
 pub fn handle_cli(cmd: Cmds) -> Result<()> {
     let Some(command) = cmd.command else {
@@ -28,19 +29,21 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
             without_proxyprovider,
             r#type: type_filter,
         } => {
+            if without_proxyprovider && CONFIG.current_core() == CoreType::Singbox {
+                bail!(
+                    "--without-proxyprovider is only supported for mihomo (sing-box does not support proxy-providers)"
+                );
+            }
+
             let profiles: Vec<crate::config::database::Profile> = if all {
                 crate::functions::file::profile::db::get_all()
             } else if let Some(name) = &name {
                 match crate::functions::file::profile::db::get(name) {
                     Some(pf) => vec![pf],
-                    None => {
-                        eprintln!("Profile not found: {name}");
-                        std::process::exit(1);
-                    }
+                    None => bail!("Profile not found: {name}"),
                 }
             } else {
-                eprintln!("No profile selected! Use --all or --name <NAME>.");
-                return Ok(());
+                unreachable!("clap ArgGroup enforces --all or --name")
             };
 
             let profiles: Vec<_> = if let Some(filter) = &type_filter {
@@ -61,32 +64,47 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 return Ok(());
             }
 
-            let rt = tokio::runtime::Runtime::new()?;
-            for pf in &profiles {
-                println!("Updating profile: {}", pf.name);
-                if without_proxyprovider {
-                    crate::config::CONFIG.update_profile_flags(pf.core, &pf.name, |d| {
-                        d.no_pp = true;
-                    })?;
-                }
-                let pf = pf.clone();
-                match rt.block_on(crate::functions::file::profile::update_profile(
-                    pf, with_proxy,
-                )) {
+            let no_pp_override = without_proxyprovider.then_some(true);
+            let mut failures: Vec<String> = Vec::new();
+            for pf in profiles {
+                let pf_name = pf.name.clone();
+                println!("Updating profile: {pf_name}");
+                match crate::functions::file::profile::update_profile(
+                    pf,
+                    with_proxy,
+                    no_pp_override,
+                ) {
                     Ok(result) => {
+                        let failed_resources: Vec<_> =
+                            result.net_updates.iter().filter(|u| !u.ok).collect();
                         println!(
                             "  Updated: {} ({} resources)",
                             result.name,
                             result.net_updates.len()
                         );
+                        if !failed_resources.is_empty() {
+                            let details = crate::functions::file::net_resource::format_net_updates(
+                                &result.net_updates,
+                            );
+                            eprintln!("{details}");
+                            failures.push(format!(
+                                "{pf_name}: {} resource(s) failed",
+                                failed_resources.len()
+                            ));
+                        }
                         if let Some(Err(sel_err)) = result.selection {
                             eprintln!("  Apply error: {sel_err:#}");
+                            failures.push(format!("{pf_name}: apply failed: {sel_err:#}"));
                         }
                     }
                     Err(e) => {
-                        eprintln!("  Error: {e}");
+                        eprintln!("  Error: {e:#}");
+                        failures.push(format!("{pf_name}: {e:#}"));
                     }
                 }
+            }
+            if !failures.is_empty() {
+                bail!("Profile update failed:\n{}", failures.join("\n"));
             }
             println!("Done.");
             Ok(())
@@ -94,11 +112,9 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
         ProfileCommand::Select { name } => {
             if let Some(name) = name {
                 let Some(pf) = crate::functions::file::profile::db::get(&name) else {
-                    eprintln!("Profile not found in database: {name}");
-                    std::process::exit(1);
+                    bail!("Profile not found in database: {name}");
                 };
-                let rt = tokio::runtime::Runtime::new()?;
-                let outcome = rt.block_on(crate::functions::file::profile::select_profile(pf))?;
+                let outcome = crate::functions::file::profile::select_profile(pf)?;
                 match outcome {
                     crate::functions::file::profile::SelectionOutcome::Reloaded => {
                         println!("Profile selected: {name}");
@@ -157,10 +173,25 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn handle_service(command: ServiceCommand) -> Result<()> {
     match command {
+        ServiceCommand::Start => {
+            let output =
+                crate::functions::service::execute_current(crate::scripts::id::START_CORE)?;
+            println!("{output}");
+            Ok(())
+        }
+        ServiceCommand::Stop => {
+            let output = crate::functions::service::execute_current(crate::scripts::id::STOP_CORE)?;
+            println!("{output}");
+            Ok(())
+        }
         ServiceCommand::Restart { soft } => {
             if soft {
-                crate::functions::restful::control::restart(None)
-                    .map_err(|e| anyhow::anyhow!("Soft restart failed: {e}"))?;
+                ensure!(
+                    CONFIG.current_core() == CoreType::Mihomo,
+                    "Soft restart is only supported for mihomo"
+                );
+                crate::functions::restful::core_detect::ensure_core_matches(CoreType::Mihomo)?;
+                crate::functions::restful::control::restart(None).context("Soft restart failed")?;
                 println!("Core restarted (soft).");
             } else {
                 let output =
@@ -169,9 +200,16 @@ fn handle_service(command: ServiceCommand) -> Result<()> {
             }
             Ok(())
         }
-        ServiceCommand::Stop => {
-            let output = crate::functions::service::execute_current(crate::scripts::id::STOP_CORE)?;
+        ServiceCommand::Reload => {
+            let output =
+                crate::functions::service::execute_current(crate::scripts::id::RELOAD_CORE)?;
             println!("{output}");
+            Ok(())
+        }
+        ServiceCommand::Status => {
+            let core = CONFIG.current_core();
+            let report = crate::functions::service::status_current()?;
+            println!("{}: {}", core.id(), report.state.as_str());
             Ok(())
         }
     }
@@ -179,23 +217,20 @@ fn handle_service(command: ServiceCommand) -> Result<()> {
 
 // ── Mode ─────────────────────────────────────────────────────────────
 
-fn handle_mode(mode: Option<ModeCommand>) -> Result<()> {
+fn handle_mode(mode: Option<String>) -> Result<()> {
+    crate::functions::restful::core_detect::ensure_core_matches(CONFIG.current_core())?;
     match mode {
         None => {
-            let config = crate::functions::restful::config::fetch()
-                .map_err(|e| anyhow::anyhow!("Failed to fetch config: {e}"))?;
+            let config =
+                crate::functions::restful::config::fetch().context("Failed to fetch config")?;
             println!("{}", config.mode);
             Ok(())
         }
-        Some(mode_cmd) => {
-            let mode_str = match mode_cmd {
-                ModeCommand::Rule => "Rule",
-                ModeCommand::Direct => "Direct",
-                ModeCommand::Global => "Global",
-            };
+        Some(mode_str) => {
+            let mode_str = mode_str.trim();
+            ensure!(!mode_str.is_empty(), "Mode must not be empty");
             let payload = serde_json::json!({"mode": mode_str}).to_string();
-            crate::functions::restful::config::patch(payload)
-                .map_err(|e| anyhow::anyhow!("Failed to set mode: {e}"))?;
+            crate::functions::restful::config::patch(payload).context("Failed to set mode")?;
             println!("Mode set to: {mode_str}");
             Ok(())
         }

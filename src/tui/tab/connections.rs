@@ -732,23 +732,16 @@ mod tests {
             id: id.into(),
             metadata: ConnMetaData {
                 network: "tcp".into(),
-                ctype: String::new(),
                 host: host.into(),
-                process: String::new(),
                 process_path: String::new(),
-                source_ip: "127.0.0.1".into(),
-                source_port: "10000".into(),
                 remote_destination: String::new(),
                 destination_port: "443".into(),
                 destination_ip: None,
-                sniff_host: None,
             },
             upload,
             download,
-            start: String::new(),
             chains: vec!["DIRECT".into()],
             rule: Some("Match".into()),
-            rule_payload: None,
         }
     }
 

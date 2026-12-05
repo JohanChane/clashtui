@@ -2,8 +2,13 @@ use crate::config::{
     CONFIG, CoreType,
     database::{ProfileType, ProxyProviderGroups},
 };
+use crate::functions::file::net_resource::{
+    ExtractNetResources, NetResource, NetResourceUpdate, ResourceSection, validate_resource_bytes,
+};
+use crate::functions::http::{self, DEFAULT_CONCURRENCY};
 use anyhow::{Context as _, bail};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// Resolve a `${...}` template placeholder using domain-prefixed syntax.
 ///
@@ -147,43 +152,67 @@ pub fn get_all_templates() -> std::io::Result<Vec<String>> {
         })
         .collect())
 }
-/// Read `clashtui.proxy_provider_groups` from a template file in `templates/`.
-/// Falls back to the legacy `template_proxy_providers.yaml` if the template
-/// file does not have a `clashtui.proxy_provider_groups` key.
-pub fn read_template_ppg(template_name: &str) -> anyhow::Result<ProxyProviderGroups> {
-    let path = crate::config::templates_dir(CONFIG.current_core()).join(template_name);
-    let content = std::fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read template: {}", path.display()))?;
-    if content.trim().is_empty() {
-        return Ok(ProxyProviderGroups::new());
-    }
-    let value: serde_yml::Value = serde_yml::from_str(&content)
-        .with_context(|| format!("Failed to parse template YAML: {}", path.display()))?;
-    let groups: Option<ProxyProviderGroups> = value
-        .get("clashtui")
-        .and_then(|c| c.get("proxy_provider_groups"))
-        .map(|g| serde_yml::from_value(g.clone()))
-        .transpose()
-        .with_context(|| {
-            format!(
-                "Failed to parse clashtui.proxy_provider_groups in: {}",
-                path.display()
-            )
-        })?;
 
-    match groups {
-        Some(g) if !g.is_empty() => Ok(g),
-        _ => {
-            // Fall back to legacy standalone template_proxy_providers.yaml
-            read_legacy_template_proxy_providers()
+fn parse_ppg_from_content(
+    core: CoreType,
+    content: &str,
+    path: &Path,
+) -> anyhow::Result<Option<ProxyProviderGroups>> {
+    if content.trim().is_empty() {
+        return Ok(None);
+    }
+    match core {
+        CoreType::Singbox => {
+            let value: serde_json::Value = serde_json::from_str(content)
+                .with_context(|| format!("Failed to parse JSON: {}", path.display()))?;
+            value
+                .get("clashtui")
+                .and_then(|c| c.get("proxy_provider_groups"))
+                .map(|g| serde_json::from_value(g.clone()))
+                .transpose()
+                .with_context(|| {
+                    format!(
+                        "Failed to parse clashtui.proxy_provider_groups in: {}",
+                        path.display()
+                    )
+                })
+        }
+        CoreType::Mihomo => {
+            let value: serde_yml::Value = serde_yml::from_str(content)
+                .with_context(|| format!("Failed to parse YAML: {}", path.display()))?;
+            value
+                .get("clashtui")
+                .and_then(|c| c.get("proxy_provider_groups"))
+                .map(|g| serde_yml::from_value(g.clone()))
+                .transpose()
+                .with_context(|| {
+                    format!(
+                        "Failed to parse clashtui.proxy_provider_groups in: {}",
+                        path.display()
+                    )
+                })
         }
     }
 }
 
-/// Read proxy-provider groups from the standalone `template_proxy_providers.yaml`.
-fn read_legacy_template_proxy_providers() -> anyhow::Result<ProxyProviderGroups> {
-    let path = crate::config::core_data_dir(crate::config::CONFIG.current_core())
-        .join("template_proxy_providers.yaml");
+/// Read `clashtui.proxy_provider_groups` from a template file in `templates/`.
+/// Falls back to the shared `template_proxy_providers.yaml` if absent or empty.
+pub fn read_template_ppg(
+    core: CoreType,
+    template_name: &str,
+) -> anyhow::Result<ProxyProviderGroups> {
+    let path = crate::config::templates_dir(core).join(template_name);
+    let content = std::fs::read_to_string(&path)
+        .with_context(|| format!("Failed to read template: {}", path.display()))?;
+    match parse_ppg_from_content(core, &content, &path)? {
+        Some(g) if !g.is_empty() => Ok(g),
+        _ => read_shared_template_ppg(core),
+    }
+}
+
+/// Read proxy-provider groups from the shared `template_proxy_providers.yaml`.
+fn read_shared_template_ppg(core: CoreType) -> anyhow::Result<ProxyProviderGroups> {
+    let path = crate::config::core_data_dir(core).join("template_proxy_providers.yaml");
     if !path.exists() {
         return Ok(ProxyProviderGroups::new());
     }
@@ -203,7 +232,7 @@ fn read_legacy_template_proxy_providers() -> anyhow::Result<ProxyProviderGroups>
         )
     })?;
     log::info!(
-        "Read proxy-provider groups from legacy template_proxy_providers.yaml ({} groups)",
+        "Read proxy-provider groups from shared template_proxy_providers.yaml ({} groups)",
         groups.len()
     );
     Ok(groups)
@@ -211,7 +240,13 @@ fn read_legacy_template_proxy_providers() -> anyhow::Result<ProxyProviderGroups>
 
 /// Read `clashtui.proxy_provider_groups` from a generated profile file in `profiles/`.
 pub fn read_profile_ppg(profile_name: &str) -> anyhow::Result<ProxyProviderGroups> {
-    let core = CONFIG.current_core();
+    read_profile_ppg_for_core(CONFIG.current_core(), profile_name)
+}
+
+pub fn read_profile_ppg_for_core(
+    core: CoreType,
+    profile_name: &str,
+) -> anyhow::Result<ProxyProviderGroups> {
     let path =
         crate::config::profiles_dir(core).join(format!("{profile_name}.{}", core.profile_ext()));
     if !path.exists() {
@@ -219,41 +254,7 @@ pub fn read_profile_ppg(profile_name: &str) -> anyhow::Result<ProxyProviderGroup
     }
     let content = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read profile: {}", path.display()))?;
-    if content.trim().is_empty() {
-        return Ok(ProxyProviderGroups::new());
-    }
-    if core == CoreType::Singbox {
-        let value: serde_json::Value = serde_json::from_str(&content)
-            .with_context(|| format!("Failed to parse profile JSON: {}", path.display()))?;
-        let groups = value
-            .get("clashtui")
-            .and_then(|c| c.get("proxy_provider_groups"))
-            .map(|g| serde_json::from_value(g.clone()))
-            .transpose()
-            .with_context(|| {
-                format!(
-                    "Failed to parse clashtui.proxy_provider_groups in: {}",
-                    path.display()
-                )
-            })?
-            .unwrap_or_default();
-        return Ok(groups);
-    }
-    let value: serde_yml::Value = serde_yml::from_str(&content)
-        .with_context(|| format!("Failed to parse profile YAML: {}", path.display()))?;
-    let groups = value
-        .get("clashtui")
-        .and_then(|c| c.get("proxy_provider_groups"))
-        .map(|g| serde_yml::from_value(g.clone()))
-        .transpose()
-        .with_context(|| {
-            format!(
-                "Failed to parse clashtui.proxy_provider_groups in: {}",
-                path.display()
-            )
-        })?
-        .unwrap_or_default();
-    Ok(groups)
+    Ok(parse_ppg_from_content(core, &content, &path)?.unwrap_or_default())
 }
 
 /// Verify that all proxy-provider files for a template profile exist.
@@ -261,32 +262,23 @@ pub fn read_profile_ppg(profile_name: &str) -> anyhow::Result<ProxyProviderGroup
 pub fn check_template_ppg_availability(
     profile: &crate::config::database::Profile,
 ) -> anyhow::Result<()> {
-    let template = match &profile.dtype {
-        ProfileType::Template { template } => template,
-        _ => return Ok(()),
-    };
+    if !matches!(profile.dtype, ProfileType::Template { .. }) {
+        return Ok(());
+    }
 
-    let groups = read_profile_ppg(&profile.name)?;
+    let groups = read_profile_ppg_for_core(profile.core, &profile.name)?;
     if groups.is_empty() {
         return Ok(());
     }
 
-    let is_singbox = profile.core == crate::config::CoreType::Singbox;
-    let _tpl_name = std::path::Path::new(template)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(template);
-
+    let is_singbox = profile.core == CoreType::Singbox;
     let mut missing: Vec<String> = Vec::new();
     for providers in groups.values() {
         for (name, url) in providers {
             let path = if is_singbox {
-                let hash = format!("{:x}", md5::compute(url.as_bytes()));
-                crate::config::singbox_proxy_providers_path().join(format!("{hash}.json"))
+                singbox::proxy_provider_cache_path(url)
             } else {
-                let cfg_dir = std::path::PathBuf::from(
-                    &crate::config::CONFIG.cfg_file.mihomo.core.config_dir,
-                );
+                let cfg_dir = PathBuf::from(&CONFIG.cfg_file.mihomo.core.config_dir);
                 let hash = format!("{:x}", md5::compute(url.as_bytes()));
                 cfg_dir.join(format!("proxies/{hash}"))
             };
@@ -297,7 +289,7 @@ pub fn check_template_ppg_availability(
     }
 
     if !missing.is_empty() {
-        anyhow::bail!(
+        bail!(
             "Proxy-provider files missing for template profile '{}':\n{}\nRun update first.",
             profile.name,
             missing.join("\n")
@@ -306,67 +298,48 @@ pub fn check_template_ppg_availability(
     Ok(())
 }
 
-pub fn apply_template(template_name: &str, profile_name: &str) -> anyhow::Result<()> {
-    let groups = read_template_ppg(template_name)?;
-    let path = crate::config::templates_dir(CoreType::Mihomo).join(template_name);
-    let file = std::fs::File::open(&path)
-        .inspect_err(|e| log::error!("Founding template {template_name}:{e}"))?;
-    let map: serde_yml::Mapping = serde_yml::from_reader(file)?;
-    let gened = match map
-        .get("clashtui_template_version")
-        .and_then(|v| v.as_u64())
-    {
-        None | Some(1) => mihomo::gen_template(map, template_name, &groups)?,
-        Some(_) => unimplemented!(),
-    };
-    let output_path =
-        crate::config::profiles_dir(CoreType::Mihomo).join(format!("{profile_name}.yaml"));
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // atomic write
-    let tmp_path = output_path.with_extension("yaml.tmp");
-    serde_yml::to_writer(std::fs::File::create(&tmp_path)?, &gened)?;
-    std::fs::rename(&tmp_path, &output_path)?;
-    CONFIG.upsert_profile(
-        CoreType::Mihomo,
-        profile_name,
-        ProfileType::Template {
-            template: template_name.to_owned(),
-        },
-    )?;
-    Ok(())
-}
-
-pub async fn apply_template_singbox(
-    template_name: &str,
+/// Generate a profile from a template for either Mihomo or sing-box.
+pub fn apply_template(
+    core: CoreType,
+    tpl_name: &str,
     profile_name: &str,
     with_proxy: bool,
-    force_refresh: bool,
 ) -> anyhow::Result<()> {
-    let groups = read_template_ppg(template_name)?;
-    let path = crate::config::templates_dir(CoreType::Singbox).join(template_name);
-    let file = std::fs::File::open(&path)
-        .inspect_err(|e| log::error!("Opening template {template_name}:{e}"))?;
-    let map: serde_json::Value = serde_json::from_reader(file)?;
-    let gened =
-        singbox::gen_template_singbox(&map, template_name, &groups, with_proxy, force_refresh)
-            .await?;
-    let output_path =
-        crate::config::profiles_dir(CoreType::Singbox).join(format!("{profile_name}.json"));
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let groups = read_template_ppg(core, tpl_name)?;
+    let path = crate::config::templates_dir(core).join(tpl_name);
+    let file =
+        std::fs::File::open(&path).with_context(|| format!("Opening template {tpl_name}"))?;
+
+    match core {
+        CoreType::Mihomo => {
+            let map: serde_yml::Mapping = serde_yml::from_reader(file)?;
+            let gened = match map
+                .get("clashtui_template_version")
+                .and_then(|v| v.as_u64())
+            {
+                None | Some(1) => mihomo::gen_template(map, tpl_name, &groups)?,
+                Some(v) => bail!("Unsupported clashtui_template_version: {v}"),
+            };
+            let output_path =
+                crate::config::profiles_dir(CoreType::Mihomo).join(format!("{profile_name}.yaml"));
+            let yaml = serde_yml::to_string(&gened)?;
+            crate::config::atomic_write(&output_path, yaml.as_bytes())?;
+        }
+        CoreType::Singbox => {
+            let map: serde_json::Value = serde_json::from_reader(file)?;
+            let gened = singbox::gen_template_singbox(&map, tpl_name, &groups, with_proxy, false)?;
+            let output_path =
+                crate::config::profiles_dir(CoreType::Singbox).join(format!("{profile_name}.json"));
+            let json = serde_json::to_string_pretty(&gened)?;
+            crate::config::atomic_write(&output_path, json.as_bytes())?;
+        }
     }
-    // atomic write
-    let tmp_path = output_path.with_extension("json.tmp");
-    let file = std::fs::File::create(&tmp_path)?;
-    serde_json::to_writer_pretty(file, &gened)?;
-    std::fs::rename(&tmp_path, &output_path)?;
+
     CONFIG.upsert_profile(
-        CoreType::Singbox,
+        core,
         profile_name,
         ProfileType::Template {
-            template: template_name.to_owned(),
+            template: tpl_name.to_owned(),
         },
     )?;
     Ok(())
@@ -379,21 +352,14 @@ const RULE_PROVIDERS: &str = "rule-providers";
 const RULES: &str = "rules";
 
 /// Remove net resource sections (`proxy-providers`, `rule-providers`) and embed
-/// their remote content into the profile YAML. Also saves each downloaded
-/// resource to the provider cache directory.
-/// Downloads all resources in parallel via `spawn_blocking`.
-/// Returns modified YAML mapping and per-resource update status.
-pub async fn update_profile_without_pp(
+/// their remote content into the profile YAML. Uses local provider cache when valid,
+/// otherwise downloads concurrently and caches via atomic write.
+pub fn update_profile_without_pp(
     mut tpl: serde_yml::Mapping,
     with_proxy: bool,
-) -> anyhow::Result<(
-    serde_yml::Mapping,
-    Vec<crate::functions::file::net_resource::NetResourceUpdate>,
-)> {
-    use crate::functions::file::net_resource::{NetResourceUpdate, ResourceSection};
-    use std::collections::HashMap;
-
+) -> anyhow::Result<(serde_yml::Mapping, Vec<NetResourceUpdate>)> {
     let mut statuses: Vec<NetResourceUpdate> = Vec::new();
+    let cfg_dir = PathBuf::from(&CONFIG.cfg_file.mihomo.core.config_dir);
 
     // --- Proxy-Providers ---
     #[derive(serde::Deserialize, Debug)]
@@ -405,63 +371,53 @@ pub async fn update_profile_without_pp(
 
     let pp_proxies = if let Some(pps) = tpl.remove(PROXY_PROVIDERS) {
         let pps: HashMap<String, PPitem> = serde_yml::from_value(pps)?;
+        let items: Vec<(String, String, String)> = pps
+            .into_iter()
+            .filter_map(|(pp_name, pp)| {
+                let url = pp.url?;
+                let pp_path = pp
+                    .__others
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                Some((pp_name, url, pp_path))
+            })
+            .collect();
 
-        let mut download_handles = Vec::new();
-        for (pp_name, pp) in pps {
-            let Some(url) = pp.url else {
-                continue;
-            };
-            let pp_name_clone = pp_name.clone();
-            let pp_path = pp
-                .__others
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_owned();
+        let fetched = http::parallel_map(items, DEFAULT_CONCURRENCY, |(pp_name, url, pp_path)| {
             let hash = format!("{:x}", md5::compute(url.as_bytes()));
             let fallback_path = format!("proxies/{hash}");
-            let cfg_dir =
-                std::path::PathBuf::from(&crate::config::CONFIG.cfg_file.mihomo.core.config_dir);
-            download_handles.push(tokio::task::spawn_blocking(move || {
-                // Try pp_path first, then fallback to hash-based cache path
-                for candidate in [pp_path.as_str(), fallback_path.as_str()] {
-                    if candidate.is_empty() {
-                        continue;
-                    }
-                    let dest = cfg_dir.join(candidate);
-                    if let Ok(buf) = std::fs::read(&dest)
-                        && let Ok(yaml) = serde_yml::from_slice::<serde_yml::Mapping>(&buf)
-                    {
-                        return (pp_name_clone, url, candidate.to_owned(), Ok(yaml));
-                    }
+            for candidate in [pp_path.as_str(), fallback_path.as_str()] {
+                if candidate.is_empty() {
+                    continue;
                 }
-                match crate::functions::http::download_profile(&url, with_proxy) {
-                    Ok(mut rdr) => {
-                        let mut buf = Vec::new();
-                        if let Err(e) = std::io::Read::read_to_end(&mut rdr, &mut buf) {
-                            return (pp_name_clone, url, pp_path, Err(e.to_string()));
-                        }
-                        if !pp_path.is_empty() {
-                            let dest = cfg_dir.join(&pp_path);
-                            if serde_yml::from_slice::<serde_yml::Mapping>(&buf).is_ok() {
-                                if let Some(parent) = dest.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                let _ = std::fs::write(&dest, &buf);
-                            }
-                        }
-                        let yaml = serde_yml::from_slice::<serde_yml::Mapping>(&buf)
-                            .map_err(|e| e.to_string());
-                        (pp_name_clone, url, pp_path, yaml)
-                    }
-                    Err(e) => (pp_name_clone, url, pp_path, Err(e.to_string())),
+                let dest = cfg_dir.join(candidate);
+                if let Ok(buf) = std::fs::read(&dest)
+                    && let Ok(yaml) = serde_yml::from_slice::<serde_yml::Mapping>(&buf)
+                {
+                    return (pp_name, url, Ok(yaml));
                 }
-            }));
-        }
+            }
+            match http::download_profile(&url, with_proxy) {
+                Ok(buf) => match serde_yml::from_slice::<serde_yml::Mapping>(&buf) {
+                    Ok(yaml) => {
+                        let cache_rel = if !pp_path.is_empty() {
+                            pp_path.as_str()
+                        } else {
+                            fallback_path.as_str()
+                        };
+                        let _ = crate::config::atomic_write(&cfg_dir.join(cache_rel), &buf);
+                        (pp_name, url, Ok(yaml))
+                    }
+                    Err(e) => (pp_name, url, Err(e.to_string())),
+                },
+                Err(e) => (pp_name, url, Err(e.to_string())),
+            }
+        });
 
         let mut pp_proxies: HashMap<String, Vec<serde_yml::Value>> = HashMap::new();
-        for handle in download_handles {
-            let (pp_name, url, pp_path, result) = handle.await?;
+        for (pp_name, url, result) in fetched {
             match result {
                 Ok(mut loaded) => {
                     let loaded_proxies: Vec<serde_yml::Value> = loaded
@@ -472,7 +428,6 @@ pub async fn update_profile_without_pp(
                     statuses.push(NetResourceUpdate {
                         name: pp_name,
                         url,
-                        path: pp_path,
                         section: ResourceSection::ProxyProvider,
                         ok: true,
                         error: None,
@@ -482,7 +437,6 @@ pub async fn update_profile_without_pp(
                     statuses.push(NetResourceUpdate {
                         name: pp_name,
                         url,
-                        path: pp_path,
                         section: ResourceSection::ProxyProvider,
                         ok: false,
                         error: Some(e),
@@ -510,55 +464,45 @@ pub async fn update_profile_without_pp(
 
     if let Some(rps) = tpl.remove(RULE_PROVIDERS) {
         let rps: HashMap<String, RPitem> = serde_yml::from_value(rps)?;
+        let items: Vec<(String, String, String)> = rps
+            .into_iter()
+            .filter_map(|(rp_name, rp)| {
+                let url = rp.url?;
+                let rp_path = rp
+                    .__others
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                Some((rp_name, url, rp_path))
+            })
+            .collect();
 
-        let mut download_handles = Vec::new();
-        for (rp_name, rp) in rps {
-            let Some(url) = rp.url else {
-                continue;
-            };
-            let rp_name_clone = rp_name.clone();
-            let rp_path = rp
-                .__others
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_owned();
-            let cfg_dir =
-                std::path::PathBuf::from(&crate::config::CONFIG.cfg_file.mihomo.core.config_dir);
-            download_handles.push(tokio::task::spawn_blocking(move || {
-                if !rp_path.is_empty() {
-                    let dest = cfg_dir.join(&rp_path);
-                    if let Ok(buf) = std::fs::read(&dest)
-                        && let Ok(yaml) = serde_yml::from_slice::<serde_yml::Mapping>(&buf)
-                    {
-                        return (rp_name_clone, url, rp_path, Ok(yaml));
-                    }
+        let fetched = http::parallel_map(items, DEFAULT_CONCURRENCY, |(rp_name, url, rp_path)| {
+            if !rp_path.is_empty() {
+                let dest = cfg_dir.join(&rp_path);
+                if let Ok(buf) = std::fs::read(&dest)
+                    && let Ok(yaml) = serde_yml::from_slice::<serde_yml::Mapping>(&buf)
+                {
+                    return (rp_name, url, Ok(yaml));
                 }
-                match crate::functions::http::download_profile(&url, with_proxy) {
-                    Ok(mut rdr) => {
-                        let mut buf = Vec::new();
-                        if let Err(e) = std::io::Read::read_to_end(&mut rdr, &mut buf) {
-                            return (rp_name_clone, url, rp_path, Err(e.to_string()));
-                        }
+            }
+            match http::download_profile(&url, with_proxy) {
+                Ok(buf) => match serde_yml::from_slice::<serde_yml::Mapping>(&buf) {
+                    Ok(yaml) => {
                         if !rp_path.is_empty() {
-                            let dest = cfg_dir.join(&rp_path);
-                            if let Some(parent) = dest.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            let _ = std::fs::write(&dest, &buf);
+                            let _ = crate::config::atomic_write(&cfg_dir.join(&rp_path), &buf);
                         }
-                        let yaml = serde_yml::from_slice::<serde_yml::Mapping>(&buf)
-                            .map_err(|e| e.to_string());
-                        (rp_name_clone, url, rp_path, yaml)
+                        (rp_name, url, Ok(yaml))
                     }
-                    Err(e) => (rp_name_clone, url, rp_path, Err(e.to_string())),
-                }
-            }));
-        }
+                    Err(e) => (rp_name, url, Err(e.to_string())),
+                },
+                Err(e) => (rp_name, url, Err(e.to_string())),
+            }
+        });
 
         let mut all_rules: Vec<serde_yml::Value> = Vec::new();
-        for handle in download_handles {
-            let (rp_name, url, rp_path, result) = handle.await?;
+        for (rp_name, url, result) in fetched {
             match result {
                 Ok(mut loaded) => {
                     let rules: Vec<serde_yml::Value> = loaded
@@ -570,7 +514,6 @@ pub async fn update_profile_without_pp(
                     statuses.push(NetResourceUpdate {
                         name: rp_name,
                         url,
-                        path: rp_path,
                         section: ResourceSection::RuleProvider,
                         ok: true,
                         error: None,
@@ -580,7 +523,6 @@ pub async fn update_profile_without_pp(
                     statuses.push(NetResourceUpdate {
                         name: rp_name,
                         url,
-                        path: rp_path,
                         section: ResourceSection::RuleProvider,
                         ok: false,
                         error: Some(e),
@@ -627,7 +569,7 @@ pub fn inline_proxy_providers(
                         .iter()
                         .flat_map(|v| v.iter())
                         .filter_map(|proxy| proxy.get("name"))
-                        .map(|name| name.as_str().unwrap().to_owned()),
+                        .filter_map(|name| name.as_str().map(str::to_owned)),
                 );
             }
         }
@@ -665,99 +607,55 @@ pub fn inline_rule_providers(
     tpl
 }
 
-/// Extract net resource URLs from a YAML profile and download them in
-/// parallel to collect status. Saves each downloaded resource to the
-/// provider cache directory, keyed by its `path` field.
-pub async fn fetch_net_resource_statuses(
+/// Download only net resources whose local cache files are currently missing on disk.
+pub fn fetch_missing_net_resources(
     yaml: &serde_yml::Mapping,
+    base_dir: &Path,
     with_proxy: bool,
-) -> Vec<crate::functions::file::net_resource::NetResourceUpdate> {
-    use crate::functions::file::net_resource::{ExtractNetResources, ResourceSection};
-
-    let resources = yaml.extract(&[
-        ResourceSection::ProxyProvider,
-        ResourceSection::RuleProvider,
-    ]);
-    let base_dir = std::path::Path::new(&crate::config::CONFIG.cfg_file.mihomo.core.config_dir);
-    fetch_net_resource_statuses_from_resources(&resources, base_dir, with_proxy).await
+) -> Vec<NetResourceUpdate> {
+    let missing: Vec<NetResource> = yaml
+        .extract(&[
+            ResourceSection::ProxyProvider,
+            ResourceSection::RuleProvider,
+        ])
+        .into_iter()
+        .filter(|resource| !base_dir.join(&resource.path).exists())
+        .collect();
+    fetch_net_resource_statuses_from_resources(&missing, base_dir, with_proxy)
 }
 
-pub async fn fetch_net_resource_statuses_from_resources(
-    resources: &[crate::functions::file::net_resource::NetResource],
-    base_dir: &std::path::Path,
+pub fn fetch_net_resource_statuses_from_resources(
+    resources: &[NetResource],
+    base_dir: &Path,
     with_proxy: bool,
-) -> Vec<crate::functions::file::net_resource::NetResourceUpdate> {
-    use crate::functions::file::net_resource::{NetResourceUpdate, ResourceSection};
-
+) -> Vec<NetResourceUpdate> {
     if resources.is_empty() {
         return Vec::new();
     }
 
-    let mut handles = Vec::with_capacity(resources.len());
-    for resource in resources.iter().cloned() {
-        let url = resource.url;
-        let name = resource.name;
-        let path = base_dir.join(&resource.path);
-        let section = resource.section;
-        handles.push(tokio::task::spawn_blocking(move || {
-            match crate::functions::http::download_profile(&url, with_proxy) {
-                Ok(mut rdr) => {
-                    let mut buf = Vec::new();
-                    if let Err(e) = std::io::Read::read_to_end(&mut rdr, &mut buf) {
-                        return (name, url, path, section, false, Some(e.to_string()));
-                    }
-                    if let Some(parent) = path.parent()
-                        && let Err(e) = std::fs::create_dir_all(parent)
-                    {
-                        return (name, url, path, section, false, Some(e.to_string()));
-                    }
-                    if serde_yml::from_slice::<serde_yml::Mapping>(&buf).is_err() {
-                        return (
-                            name,
-                            url,
-                            path,
-                            section,
-                            false,
-                            Some("Invalid YAML format".to_string()),
-                        );
-                    }
-                    match std::fs::write(&path, &buf) {
-                        Ok(()) => (name, url, path, section, true, None),
-                        Err(e) => (name, url, path, section, false, Some(e.to_string())),
-                    }
-                }
-                Err(e) => (name, url, path, section, false, Some(e.to_string())),
-            }
-        }));
-    }
-
-    let mut statuses = Vec::with_capacity(handles.len());
-    for handle in handles {
-        let (name, url, path, section, ok, error) = match handle.await {
-            Ok(v) => v,
-            Err(e) => {
-                statuses.push(NetResourceUpdate {
-                    name: String::new(),
-                    url: String::new(),
-                    path: String::new(),
-                    section: ResourceSection::ProxyProvider,
-                    ok: false,
-                    error: Some(e.to_string()),
-                });
-                continue;
-            }
-        };
-        statuses.push(NetResourceUpdate {
-            path: path.display().to_string(),
-            name,
-            url,
-            section,
-            ok,
-            error,
-        });
-    }
-
-    statuses
+    let items: Vec<NetResource> = resources.to_vec();
+    http::parallel_map(items, DEFAULT_CONCURRENCY, |resource| {
+        let dest = base_dir.join(&resource.path);
+        match http::download_profile(&resource.url, with_proxy).and_then(|buf| {
+            validate_resource_bytes(resource.format, &buf)?;
+            crate::config::atomic_write(&dest, &buf)
+        }) {
+            Ok(()) => NetResourceUpdate {
+                name: resource.name,
+                url: resource.url,
+                section: resource.section,
+                ok: true,
+                error: None,
+            },
+            Err(e) => NetResourceUpdate {
+                name: resource.name,
+                url: resource.url,
+                section: resource.section,
+                ok: false,
+                error: Some(format!("{e:#}")),
+            },
+        }
+    })
 }
 
 #[cfg(test)]
@@ -778,6 +676,17 @@ mod tests {
         );
         groups.insert("pvd".to_string(), providers);
         groups
+    }
+
+    #[test]
+    fn parse_ppg_from_content_distinguishes_json_and_yaml() {
+        let json = r#"{"clashtui":{"proxy_provider_groups":{"pvd":{"s1":"https://e.com/1"}}}}"#;
+        let parsed = parse_ppg_from_content(CoreType::Singbox, json, Path::new("t.json")).unwrap();
+        assert_eq!(parsed.unwrap()["pvd"]["s1"], "https://e.com/1");
+
+        let yaml = "clashtui:\n  proxy_provider_groups:\n    pvd:\n      m1: https://e.com/2\n";
+        let parsed = parse_ppg_from_content(CoreType::Mihomo, yaml, Path::new("t.yaml")).unwrap();
+        assert_eq!(parsed.unwrap()["pvd"]["m1"], "https://e.com/2");
     }
 
     #[test]
@@ -920,7 +829,7 @@ mod tests {
         let pgs = serde_yml::from_str(pg_str).unwrap();
         let tpl = make_profile_yaml(pgs, serde_yml::Value::Sequence(vec![]));
 
-        let result = inline_proxy_providers(tpl, pp_proxies.clone()).unwrap();
+        let result = inline_proxy_providers(tpl, pp_proxies).unwrap();
 
         let result_pgs: Vec<serde_yml::Value> =
             serde_yml::from_value(result.get("proxy-groups").unwrap().clone()).unwrap();
@@ -949,7 +858,7 @@ mod tests {
         let pgs = serde_yml::from_str(pg_str).unwrap();
         let tpl = make_profile_yaml(pgs, serde_yml::Value::Sequence(vec![]));
 
-        let result = inline_proxy_providers(tpl, pp_proxies.clone()).unwrap();
+        let result = inline_proxy_providers(tpl, pp_proxies).unwrap();
 
         let result_pgs: Vec<serde_yml::Value> =
             serde_yml::from_value(result.get("proxy-groups").unwrap().clone()).unwrap();
@@ -973,7 +882,7 @@ mod tests {
         let pgs = serde_yml::from_str(pg_str).unwrap();
         let tpl = make_profile_yaml(pgs, serde_yml::Value::Sequence(vec![]));
 
-        let result = inline_proxy_providers(tpl, pp_proxies.clone()).unwrap();
+        let result = inline_proxy_providers(tpl, pp_proxies).unwrap();
 
         let result_pgs: Vec<serde_yml::Value> =
             serde_yml::from_value(result.get("proxy-groups").unwrap().clone()).unwrap();
@@ -997,7 +906,7 @@ mod tests {
         let tpl = make_profile_yaml(pgs, serde_yml::Value::Sequence(vec![]));
         let tpl_clone = tpl.clone();
 
-        let result = inline_proxy_providers(tpl, pp_proxies.clone()).unwrap();
+        let result = inline_proxy_providers(tpl, pp_proxies).unwrap();
         assert_eq!(result, tpl_clone);
     }
 
@@ -1074,7 +983,7 @@ mod tests {
         let pgs = serde_yml::from_str(pg_str).unwrap();
         let tpl = make_profile_yaml(pgs, serde_yml::Value::Sequence(vec![]));
 
-        let result = inline_proxy_providers(tpl, pp_proxies.clone()).unwrap();
+        let result = inline_proxy_providers(tpl, pp_proxies).unwrap();
 
         let result_pgs: Vec<serde_yml::Value> =
             serde_yml::from_value(result.get("proxy-groups").unwrap().clone()).unwrap();

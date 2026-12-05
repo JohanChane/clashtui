@@ -241,11 +241,19 @@ mod actions {
 
     async fn generate(name: String) -> CB {
         let profile_name = format!("{name}.tpl");
-        let is_singbox = crate::config::CONFIG.current_core() == crate::config::CoreType::Singbox;
-        if is_singbox {
-            tri!(apply_template_singbox(&name, &profile_name, false, false).await);
-        } else {
-            tri!(apply_template(&name, &profile_name));
+        let core = crate::config::CONFIG.current_core();
+        match tokio::task::spawn_blocking(move || apply_template(core, &name, &profile_name, false))
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                Confirm::err(e);
+                return do_nothing();
+            }
+            Err(e) => {
+                Confirm::err(e);
+                return do_nothing();
+            }
         }
         emit(FileEvent::ProfilesChanged);
         do_nothing()

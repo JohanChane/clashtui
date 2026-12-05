@@ -441,31 +441,21 @@ mod actions {
             or_cancel
         );
 
-        let is_url = source.starts_with("http://") || source.starts_with("https://");
         let core = crate::config::CONFIG.current_core();
-
-        if !is_url {
-            tri!(crate::functions::file::profile::import_profile_from_file(
-                &source, &name
-            ));
-        } else if core == crate::config::CoreType::Singbox {
-            let mut response = tri!(http::download_profile(&source, false));
-            let content: serde_json::Value = tri!(serde_json::from_reader(&mut response));
-            let dir = crate::config::profiles_dir(core);
-            tri!(std::fs::create_dir_all(&dir));
-            let path = dir.join(format!("{name}.json"));
-            let file = tri!(std::fs::File::create(&path));
-            tri!(serde_json::to_writer_pretty(file, &content));
-            tri!(db::create(name, source));
-        } else {
-            let dir = crate::config::profiles_dir(core);
-            tri!(std::fs::create_dir_all(&dir));
-            let path = dir.join(format!("{name}.yaml"));
-            let mut response = tri!(http::download_profile(&source, false));
-            let content: serde_yml::Mapping = tri!(serde_yml::from_reader(&mut response));
-            let file = tri!(std::fs::File::create(&path));
-            tri!(serde_yml::to_writer(file, &content));
-            tri!(db::create(name, source));
+        let import_result = tokio::task::spawn_blocking(move || {
+            crate::functions::file::profile::import_profile(core, &source, Some(&name), false)
+        })
+        .await;
+        match import_result {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                Confirm::err(e);
+                return do_nothing();
+            }
+            Err(e) => {
+                Confirm::err(e);
+                return do_nothing();
+            }
         }
 
         emit(FileEvent::ProfilesChanged);
@@ -510,7 +500,7 @@ mod actions {
 
     async fn preview(name: String) -> CB {
         let mut lines = Vec::with_capacity(512);
-        let pf = tri!(db::get(name).unwrap().load_local_profile());
+        let pf = tri!(db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found: {name}")));
         lines.push(
             pf.dtype
                 .get_domain()
@@ -518,9 +508,9 @@ mod actions {
         );
         lines.push(Default::default());
 
-        let content = tri!(std::fs::read_to_string(pf.path));
+        let content = tri!(std::fs::read_to_string(pf.local_path()));
         if content.is_empty() {
-            lines.push("yaml file is empty. Please update it.".to_owned());
+            lines.push("Profile file is empty. Please update it.".to_owned());
         } else {
             lines.extend(content.lines().map(|s| s.to_owned()));
         }
@@ -679,31 +669,32 @@ mod actions {
             }
         }
 
-        let mut fetch_handles = Vec::with_capacity(urls_to_fetch.len());
-        for (entry_name, entry_url) in &urls_to_fetch {
-            let entry_url_c = entry_url.clone();
-            let entry_name_c = entry_name.clone();
-            let wp = with_proxy;
-            fetch_handles.push(tokio::task::spawn_blocking(move || {
-                match http::fetch_subscription_userinfo(&entry_url_c, wp) {
-                    Ok(Some(userinfo)) => Some((entry_name_c, entry_url_c, userinfo)),
+        let fetched = tokio::task::spawn_blocking(move || {
+            http::parallel_map(
+                urls_to_fetch,
+                http::DEFAULT_CONCURRENCY,
+                |(entry_name, entry_url)| match http::fetch_subscription_userinfo(
+                    &entry_url, with_proxy,
+                ) {
+                    Ok(Some(userinfo)) => Some((entry_name, entry_url, userinfo)),
                     _ => None,
-                }
-            }));
-        }
+                },
+            )
+        })
+        .await
+        .unwrap_or_default();
 
-        for handle in fetch_handles {
-            if let Ok(Some((entry_name, entry_url, userinfo))) = handle.await {
-                let info = parse_traffic_info(&userinfo);
-                {
-                    let mut cache = TRAFFIC_CACHE.lock().unwrap();
-                    cache.insert(entry_url.clone(), info.clone());
-                }
-                if !lines.is_empty() {
-                    lines.push(String::new());
-                }
-                lines.extend(format_traffic_entry(&entry_name, &entry_url, &info));
+        for item in fetched.into_iter().flatten() {
+            let (entry_name, entry_url, userinfo) = item;
+            let info = parse_traffic_info(&userinfo);
+            {
+                let mut cache = TRAFFIC_CACHE.lock().unwrap();
+                cache.insert(entry_url.clone(), info.clone());
             }
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            lines.extend(format_traffic_entry(&entry_name, &entry_url, &info));
         }
 
         if lines.is_empty() {
@@ -735,9 +726,7 @@ pub(super) fn get_profiles_with_readable_atime() -> (Vec<String>, Vec<String>) {
                 ProfileType::Template { .. } => "template".to_owned(),
             };
             let atime = pf
-                .load_local_profile()
-                .ok()
-                .and_then(|lp| lp.atime())
+                .mtime_elapsed()
                 .map(display_duration)
                 .unwrap_or_else(|| "Unknown".to_owned());
             let no_pp_str = if is_singbox {

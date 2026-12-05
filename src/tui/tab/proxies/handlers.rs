@@ -46,7 +46,7 @@ impl Proxies {
         if self.unavailable() {
             return;
         }
-        let t_secs = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5).max(1) + 3;
+        let t_secs = crate::config::CONFIG.http_timeout().max(1) + 3;
         self.error = Some(format!("Switching to {node}..."));
         self.testing_since = Some(Instant::now());
         async move {
@@ -84,8 +84,8 @@ impl Proxies {
         if self.unavailable() {
             return;
         }
-        let timeout = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5) * 1000;
-        let t_secs = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5).max(1) + 3;
+        let timeout = crate::config::CONFIG.http_timeout() * 1000;
+        let t_secs = crate::config::CONFIG.http_timeout().max(1) + 3;
 
         match ntype {
             NodeType::Folder => {
@@ -217,11 +217,11 @@ impl Proxies {
             return;
         }
         let proxies_map = self.proxies.clone();
-        let timeout = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5) * 1000;
+        let timeout = crate::config::CONFIG.http_timeout() * 1000;
         self.error = Some(format!("Testing all ({total} groups/nodes)..."));
         self.testing_since = Some(Instant::now());
         async move {
-            let t_secs = crate::config::CONFIG.cfg_file.timeout.unwrap_or(5).max(1) + 3;
+            let t_secs = crate::config::CONFIG.http_timeout().max(1) + 3;
             let mut group_delays = Vec::new();
             let mut node_delays = Vec::new();
             for name in &folders {

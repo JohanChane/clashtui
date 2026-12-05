@@ -1,77 +1,57 @@
 use crate::config::CONFIG;
+use anyhow::{Context, Result};
 use minreq::Method;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-#[macro_use]
-mod utils;
 pub mod core_detect;
+pub mod proxies;
 pub mod types;
+mod utils;
 
 use utils::*;
 
-static CORE_MISMATCH: AtomicBool = AtomicBool::new(false);
-
-/// API-layer guard. CoreMonitor is the only writer: true while status is Mismatch.
-pub fn set_core_mismatch(mismatch: bool) {
-    CORE_MISMATCH.store(mismatch, Ordering::Release);
-}
-
-/// True when the running core does not match the configured core type.
-pub fn is_core_mismatch() -> bool {
-    CORE_MISMATCH.load(Ordering::Acquire)
-}
-
-const DEFAULT_PAYLOAD: &str = r#"'{"path": "", "payload": ""}'"#;
-const DEFAULT_TIMEOUT: u64 = 5;
+const DEFAULT_PAYLOAD: &str = r#"{"path": "", "payload": ""}"#;
 
 mod headers {
     pub const AUTHORIZATION: &str = "authorization";
 }
 
-type Result<T, E = minreq::Error> = core::result::Result<T, E>;
-
 pub mod control {
     use super::*;
 
-    /// Restart clash core via http
-    ///
-    /// usually, an empty str is returned
+    /// Restart clash core via HTTP POST `/restart`.
     pub fn restart(payload: Option<String>) -> Result<()> {
         request(
             Method::Post,
             "/restart",
-            Some(payload.unwrap_or(DEFAULT_PAYLOAD.to_string())),
-        )
-        .map(|_| ())
+            Some(payload.unwrap_or_else(|| DEFAULT_PAYLOAD.to_owned())),
+        )?;
+        Ok(())
     }
 }
 
 pub mod cache {
     use super::*;
 
-    /// Flush fake-IP cache
-    ///
-    /// API: POST /cache/fakeip/flush
+    /// Flush fake-IP cache (`POST /cache/fakeip/flush`).
     pub fn flush_fakeip() -> Result<()> {
-        request(Method::Post, "/cache/fakeip/flush", None).map(|_| ())
+        request(Method::Post, "/cache/fakeip/flush", None)?;
+        Ok(())
     }
 
-    /// Flush DNS cache
-    ///
-    /// API: POST /cache/dns/flush
+    /// Flush DNS cache (`POST /cache/dns/flush`).
     pub fn flush_dns() -> Result<()> {
-        request(Method::Post, "/cache/dns/flush", None).map(|_| ())
+        request(Method::Post, "/cache/dns/flush", None)?;
+        Ok(())
     }
 }
 
 pub mod geo {
     use super::*;
 
-    /// Update GEO databases
-    ///
-    /// API: POST /configs/geo
+    /// Update GEO databases (`POST /configs/geo`).
     pub fn upgrade_geo() -> Result<()> {
-        request(Method::Post, "/configs/geo", None).map(|_| ())
+        request(Method::Post, "/configs/geo", None)?;
+        Ok(())
     }
 }
 
@@ -85,24 +65,36 @@ pub mod config {
             secret,
             "/configs",
             None,
-            DEFAULT_TIMEOUT,
+            CONFIG.http_timeout(),
         )?;
-        if !(200..300).contains(&response.status_code) {
-            return Err(minreq::Error::IoError(std::io::Error::other(format!(
-                "GET /configs: HTTP {}",
-                response.status_code
-            ))));
-        }
-        response.json()
+        response.json().context("Failed to parse GET /configs JSON")
     }
 
     pub fn fetch() -> Result<types::ClashConfig> {
-        request(Method::Get, "/configs", None).and_then(|r| r.json())
+        request(Method::Get, "/configs", None)?
+            .json()
+            .context("Failed to parse GET /configs JSON")
     }
 
     pub fn reload<S: AsRef<str>>(path: S) -> Result<String> {
-        request(
+        reload_to(
+            CONFIG.controller_for_core(),
+            CONFIG.secret_for_core(),
+            CONFIG.http_timeout(),
+            path,
+        )
+    }
+
+    pub(crate) fn reload_to<S: AsRef<str>>(
+        controller: &str,
+        secret: Option<&str>,
+        timeout_secs: u64,
+        path: S,
+    ) -> Result<String> {
+        let resp = request_to(
             Method::Put,
+            controller,
+            secret,
             "/configs?force=true",
             Some(
                 serde_json::json!({
@@ -111,27 +103,20 @@ pub mod config {
                 })
                 .to_string(),
             ),
-        )
-        .and_then(|r| {
-            if r.status_code >= 200 && r.status_code < 300 {
-                r.as_str().map(|s| s.to_owned())
-            } else {
-                let body = r.as_str().unwrap_or("(non-utf8 body)");
-                Err(minreq::Error::IoError(std::io::Error::other(format!(
-                    "HTTP {}: {body}",
-                    r.status_code
-                ))))
-            }
-        })
+            timeout_secs,
+        )?;
+        resp.as_str()
+            .map(str::to_owned)
+            .context("PUT /configs returned non-UTF-8 body")
     }
 
     pub fn patch(payload: String) -> Result<String> {
-        request(Method::Patch, "/configs", Some(payload))
-            .and_then(|r| r.as_str().map(|s| s.to_owned()))
+        request(Method::Patch, "/configs", Some(payload))?
+            .as_str()
+            .map(str::to_owned)
+            .context("PATCH /configs returned non-UTF-8 body")
     }
 }
-
-pub mod proxies;
 
 pub mod connection {
     use super::*;
@@ -148,154 +133,112 @@ pub mod connection {
     }
 
     #[cfg_attr(test, derive(Debug, Clone))]
-    #[derive(Deserialize, serde::Serialize)]
+    #[derive(Deserialize)]
     pub struct Conn {
         pub id: String,
         pub metadata: ConnMetaData,
         pub upload: u64,
         pub download: u64,
-        #[allow(dead_code)]
-        pub start: String,
         pub chains: Vec<String>,
         #[serde(default)]
         pub rule: Option<String>,
-        #[allow(dead_code)]
-        #[serde(default, rename = "rulePayload")]
-        pub rule_payload: Option<String>,
     }
 
     #[cfg_attr(test, derive(Debug, Clone))]
-    #[derive(Deserialize, serde::Serialize)]
+    #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct ConnMetaData {
-        #[cfg_attr(not(test), allow(dead_code))]
+        #[cfg(test)]
         pub network: String,
-        #[serde(rename = "type", default)]
-        #[allow(dead_code)]
-        pub ctype: String,
         pub host: String,
+        #[cfg(test)]
         #[serde(default)]
-        #[allow(dead_code)]
-        pub process: String,
-        #[serde(default)]
-        #[cfg_attr(not(test), allow(dead_code))]
         pub process_path: String,
-
-        #[serde(rename = "sourceIP")]
-        #[allow(dead_code)]
-        pub source_ip: String,
-        #[allow(dead_code)]
-        pub source_port: String,
         #[serde(default)]
         pub remote_destination: String,
         #[serde(default, rename = "destinationPort")]
         pub destination_port: String,
         #[serde(default, rename = "destinationIP")]
         pub destination_ip: Option<String>,
-        #[allow(dead_code)]
-        #[serde(default, rename = "sniffHost")]
-        pub sniff_host: Option<String>,
     }
 
-    /// return [ConnInfo]
+    /// Fetch active connections (`GET /connections`).
     pub fn get_connections() -> Result<ConnInfo> {
-        request(Method::Get, "/connections", None).and_then(|r| r.json())
+        request(Method::Get, "/connections", None)?
+            .json()
+            .context("Failed to parse GET /connections JSON")
     }
 
-    /// Terminate all active connections
+    /// Terminate all active connections (`DELETE /connections`).
     pub fn terminate_all_connections() -> Result<()> {
-        request(Method::Delete, "/connections", None).map(|_| ())
+        request(Method::Delete, "/connections", None)?;
+        Ok(())
     }
 
-    /// if `id` is some, will try to terminate that connection,
-    /// otherwise try to terminate **all** connections.
-    ///
-    /// Return true on success
-    ///
-    /// NOTE:
-    /// Empty str is returned if connection is terminated successfully
+    /// Terminate a single connection (`DELETE /connections/{id}`), or all if `id` is `None`.
     pub fn terminate_connection(id: Option<String>) -> Result<bool> {
-        request(
+        let resp = request(
             Method::Delete,
             &format!(
                 "/connections{}",
                 id.map(|c| format!("/{c}")).unwrap_or_default()
             ),
             None,
-        )
-        .and_then(|r| {
-            r.as_str().map(|s| {
-                // try to catch failure
-                log::debug!("terminate conn:{s}");
-                s.is_empty()
-            })
-        })
-    }
-}
-
-pub mod api_log {
-
-    pub struct LogEntry {
-        pub type_: String,
-        pub payload: String,
-        pub time: String,
-    }
-
-    pub(crate) fn timestamp() -> String {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        let days = secs / 86400;
-        let time_of_day = secs % 86400;
-        let hh = time_of_day / 3600;
-        let mm = (time_of_day % 3600) / 60;
-        let ss = time_of_day % 60;
-
-        let mut y: i64 = 1970;
-        let mut remaining_days = days;
-        loop {
-            let days_in_year = if is_leap(y) { 366 } else { 365 };
-            if remaining_days < days_in_year {
-                break;
-            }
-            remaining_days -= days_in_year;
-            y += 1;
-        }
-        let dims: &[i64] = if is_leap(y) {
-            &[31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-        } else {
-            &[31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-        };
-        let mut mo = 1;
-        for dim in dims {
-            if remaining_days < *dim {
-                break;
-            }
-            remaining_days -= dim;
-            mo += 1;
-        }
-        let yy = y % 100;
-        let dd = remaining_days + 1;
-        format!("{yy:02}-{mo:02}-{dd:02} {hh:02}:{mm:02}:{ss:02}")
-    }
-
-    fn is_leap(y: i64) -> bool {
-        (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+        )?;
+        let body = resp
+            .as_str()
+            .context("DELETE /connections returned non-UTF-8 body")?;
+        log::debug!("terminate conn:{body}");
+        Ok(body.is_empty())
     }
 }
 
 #[cfg(test)]
-mod connection_tests {
+mod tests {
     use super::connection::*;
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
     #[test]
-    fn core_mismatch_flag_toggle() {
-        assert!(!super::is_core_mismatch());
-        super::set_core_mismatch(true);
-        assert!(super::is_core_mismatch());
-        super::set_core_mismatch(false);
-        assert!(!super::is_core_mismatch());
+    fn default_payload_is_valid_json() {
+        let parsed: serde_json::Value = serde_json::from_str(DEFAULT_PAYLOAD).unwrap();
+        assert_eq!(parsed["path"], "");
+        assert_eq!(parsed["payload"], "");
+    }
+
+    #[test]
+    fn request_to_rejects_non_2xx_across_methods() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for idx in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp: &[u8] = match idx {
+                    0 => b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    1 => b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 10\r\nConnection: close\r\n\r\nbad secret",
+                    _ => b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\nConnection: close\r\n\r\nboom!",
+                };
+                let _ = stream.write_all(resp);
+                let _ = stream.flush();
+            }
+        });
+
+        assert!(request_to(Method::Post, &url, None, "/restart", None, 2).is_ok());
+
+        let err_401 = request_to(Method::Patch, &url, None, "/configs", None, 2)
+            .unwrap_err()
+            .to_string();
+        assert!(err_401.contains("HTTP 401") && err_401.contains("bad secret"));
+
+        let err_500 = request_to(Method::Put, &url, None, "/proxies/Select", None, 2)
+            .unwrap_err()
+            .to_string();
+        assert!(err_500.contains("HTTP 500") && err_500.contains("boom!"));
+
+        server.join().unwrap();
     }
 
     fn load_singbox_connections() -> ConnInfo {

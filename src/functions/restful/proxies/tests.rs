@@ -231,7 +231,7 @@ fn unsupported_provider_api_keeps_primary_nodes_usable() {
         paths.push(path.to_owned());
         match path {
             "/proxies" => Ok(primary()),
-            "/providers/proxies" => Err(minreq::Error::IoError(std::io::Error::other("HTTP 404"))),
+            "/providers/proxies" => Err(anyhow::anyhow!("HTTP 404")),
             _ => panic!("unexpected endpoint"),
         }
     })
@@ -269,7 +269,7 @@ fn primary_failure_is_not_masked_by_provider_data() {
     let mut paths = Vec::new();
     let response = fetch_proxies_with(|path| {
         paths.push(path.to_owned());
-        Err(minreq::Error::IoError(std::io::Error::other("unavailable")))
+        Err(anyhow::anyhow!("unavailable"))
     });
     assert!(response.is_err());
     assert_eq!(paths, ["/proxies"]);

@@ -928,19 +928,19 @@ mod tests {
     #[test]
     fn envs_inject_and_override_child_environment_without_mutating_parent() {
         #[cfg(unix)]
-        let script = "printf '%s|%s' \"$CLASHTUI_TEST_ENV_VAR\" \"$PATH\"";
+        let script = "printf '%s|%s' \"$CLASHTUI_ENV_PROBE\" \"$PATH\"";
         #[cfg(windows)]
-        let script = "[Console]::Out.Write(\"$env:CLASHTUI_TEST_ENV_VAR|$env:PATH\")";
+        let script = "[Console]::Out.Write(\"$env:CLASHTUI_ENV_PROBE|$env:PATH\")";
         let mut spec = command(script);
         spec.envs = vec![
-            ("CLASHTUI_TEST_ENV_VAR".into(), "injected-value".into()),
+            ("CLASHTUI_ENV_PROBE".into(), "injected-value".into()),
             ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
         ];
         let output = execute(spec).unwrap();
         assert!(output.status.success());
         let stdout = String::from_utf8(output.captured.stdout).unwrap();
         assert!(stdout.starts_with("injected-value|"));
-        assert!(std::env::var_os("CLASHTUI_TEST_ENV_VAR").is_none());
+        assert!(std::env::var_os("CLASHTUI_ENV_PROBE").is_none());
 
         // Override an inherited parent environment variable without mutating the parent process.
         #[cfg(unix)]

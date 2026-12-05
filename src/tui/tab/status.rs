@@ -164,7 +164,7 @@ impl Status {
                         Some(path) => read_inbounds_cached(Path::new(path), cached_stamp.as_ref()),
                         None => InboundRefresh::NotSingbox,
                     };
-                    Ok::<_, minreq::Error>((config, refresh))
+                    Ok::<_, anyhow::Error>((config, refresh))
                 })
                 .await
                 .unwrap(),

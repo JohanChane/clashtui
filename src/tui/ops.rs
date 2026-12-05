@@ -7,7 +7,7 @@ pub(in crate::tui) mod config {
     use crate::tui::event::{CoreEvent, emit};
 
     pub(in crate::tui) fn patch(payload: String) -> Result<()> {
-        restful::config::patch(payload).map_err(|err| anyhow::anyhow!("{err}"))?;
+        restful::config::patch(payload)?;
         emit(CoreEvent::ConfigChanged);
         Ok(())
     }
@@ -20,7 +20,7 @@ pub(in crate::tui) mod connections {
     use crate::tui::event::{CoreEvent, emit};
 
     pub(in crate::tui) fn close_all() -> Result<()> {
-        restful::connection::terminate_all_connections().map_err(|err| anyhow::anyhow!("{err}"))?;
+        restful::connection::terminate_all_connections()?;
         emit(CoreEvent::ConnectionsClosed);
         Ok(())
     }
@@ -36,7 +36,11 @@ pub(in crate::tui) mod profile {
     /// Update local profile & provider files in the background.
     /// If the updated profile is currently active, notify App to apply it via `Commands`.
     pub(in crate::tui) async fn update(profile: Profile, with_proxy: bool) -> Result<UpdateResult> {
-        let net_updates = file_profile::update_profile_files(&profile, with_proxy).await?;
+        let pf_for_update = profile.clone();
+        let net_updates = tokio::task::spawn_blocking(move || {
+            file_profile::update_profile_files(&pf_for_update, with_proxy)
+        })
+        .await??;
         let name = profile.name.clone();
         emit(FileEvent::ProfilesChanged);
         if file_profile::db::get_current().is_some_and(|cur| cur.name == name) {

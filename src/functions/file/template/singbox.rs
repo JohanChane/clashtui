@@ -1,98 +1,104 @@
-use anyhow::Context;
+use anyhow::{Context, bail};
 use serde_json::Value as JsonValue;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::resolve_template_placeholder;
 use crate::config::database::ProxyProviderGroups;
+use crate::functions::http::{self, DEFAULT_CONCURRENCY};
 
-fn proxy_provider_cache_path(url: &str) -> PathBuf {
+pub(crate) fn proxy_provider_cache_path(url: &str) -> PathBuf {
     let hash = format!("{:x}", md5::compute(url.as_bytes()));
     crate::config::singbox_proxy_providers_path().join(format!("{hash}.json"))
 }
 
-fn load_cached_proxies(url: &str) -> Option<Vec<JsonValue>> {
+pub(crate) fn load_cached_proxies(url: &str) -> Option<Vec<JsonValue>> {
     let path = proxy_provider_cache_path(url);
-    if !path.exists() {
-        return None;
-    }
     let file = std::fs::File::open(&path).ok()?;
     serde_json::from_reader(file).ok()
 }
 
-fn save_cached_proxies(url: &str, proxies: &[JsonValue]) {
+pub(crate) fn save_cached_proxies(url: &str, proxies: &[JsonValue]) -> anyhow::Result<PathBuf> {
     let path = proxy_provider_cache_path(url);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(file) = std::fs::File::create(&path) {
-        let _ = serde_json::to_writer(file, proxies);
-    }
+    let bytes = serde_json::to_vec(proxies).context("Failed to serialize cached proxies")?;
+    crate::config::atomic_write(&path, &bytes)?;
+    Ok(path)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn interval_to_duration(seconds: u64) -> String {
-    if seconds >= 3600 && seconds.is_multiple_of(3600) {
-        format!("{}h", seconds / 3600)
-    } else if seconds >= 60 && seconds.is_multiple_of(60) {
-        format!("{}m", seconds / 60)
-    } else {
-        format!("{}s", seconds)
+/// Parse downloaded subscription bytes (JSON node array, sing-box config with `outbounds`,
+/// single JSON outbound object, or Mihomo YAML with `proxies`) into a list of sing-box outbounds.
+pub fn parse_subscription_outbounds(bytes: &[u8]) -> anyhow::Result<Vec<JsonValue>> {
+    if let Ok(values) = serde_json::from_slice::<Vec<JsonValue>>(bytes) {
+        return Ok(values);
     }
+    if let Ok(value) = serde_json::from_slice::<JsonValue>(bytes) {
+        if let Some(arr) = value.get("outbounds").and_then(|v| v.as_array()) {
+            return Ok(arr.clone());
+        }
+        if value.is_object() {
+            return Ok(vec![value]);
+        }
+        bail!("Subscription JSON must be an outbound array or object");
+    }
+
+    let yaml: serde_yml::Mapping = serde_yml::from_slice(bytes)
+        .map_err(|e| anyhow::anyhow!("Failed to parse subscription as JSON or YAML: {e}"))?;
+    let proxies = yaml
+        .get("proxies")
+        .and_then(|v| v.as_sequence())
+        .ok_or_else(|| anyhow::anyhow!("Subscription YAML is missing 'proxies' sequence"))?;
+    Ok(proxies
+        .iter()
+        .filter_map(|v| serde_json::to_value(v).ok())
+        .filter(|v| !v.is_null())
+        .collect())
+}
+
+pub(crate) fn tag_nodes(pp_name: &str, proxies: Vec<JsonValue>) -> Vec<JsonValue> {
+    proxies
+        .into_iter()
+        .map(|mut proxy| {
+            if let Some(obj) = proxy.as_object_mut()
+                && !obj.contains_key("tag")
+            {
+                let tag = format!(
+                    "{pp_name}-{}",
+                    obj.get("server").and_then(|v| v.as_str()).unwrap_or("node")
+                );
+                obj.insert("tag".to_string(), JsonValue::String(tag));
+            }
+            proxy
+        })
+        .collect()
 }
 
 fn download_subscription(url: &str, with_proxy: bool) -> anyhow::Result<Vec<JsonValue>> {
-    let mut response = crate::functions::http::download_profile(url, with_proxy)?;
-    let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut response, &mut buf)?;
-
-    let proxies: Vec<JsonValue> = if let Ok(values) = serde_json::from_slice::<Vec<JsonValue>>(&buf)
-    {
-        values
-    } else if let Ok(value) = serde_json::from_slice::<JsonValue>(&buf) {
-        // Sing-box config: extract from outbounds
-        if let Some(arr) = value.get("outbounds").and_then(|v| v.as_array()) {
-            arr.clone()
-        } else {
-            // Single object or other — wrap as single entry
-            return Ok(vec![value]);
-        }
-    } else {
-        // Mihomo YAML format
-        let yaml: serde_yml::Mapping = serde_yml::from_slice(&buf)
-            .map_err(|e| anyhow::anyhow!("Failed to parse subscription as JSON or YAML: {e}"))?;
-        return Ok(yaml
-            .get("proxies")
-            .and_then(|v| v.as_sequence())
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|v| serde_json::to_value(v).unwrap_or(JsonValue::Null))
-            .filter(|v| !v.is_null())
-            .collect());
-    };
-
-    Ok(proxies)
+    let bytes = http::download_profile(url, with_proxy)?;
+    parse_subscription_outbounds(&bytes)
 }
 
-/// Deduplicate proxy tags across proxy-providers for sing-box.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Deduplicate proxy tags across proxy-providers for sing-box in deterministic provider order.
 fn dedup_singbox_proxy_tags(
-    providers: std::collections::HashMap<String, Vec<JsonValue>>,
-) -> std::collections::HashMap<String, Vec<JsonValue>> {
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut result: std::collections::HashMap<String, Vec<JsonValue>> =
-        std::collections::HashMap::new();
+    mut providers: HashMap<String, Vec<JsonValue>>,
+) -> HashMap<String, Vec<JsonValue>> {
+    let mut keys: Vec<String> = providers.keys().cloned().collect();
+    keys.sort();
 
-    for (pp_name, proxies) in providers {
-        let mut renamed_proxies = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut result: HashMap<String, Vec<JsonValue>> = HashMap::with_capacity(providers.len());
+
+    for pp_name in keys {
+        let Some(proxies) = providers.remove(&pp_name) else {
+            continue;
+        };
+        let mut renamed_proxies = Vec::with_capacity(proxies.len());
         for mut proxy in proxies {
             if let Some(obj) = proxy.as_object_mut()
                 && let Some(tag) = obj.get("tag").and_then(|v| v.as_str())
             {
                 let tag_str = tag.to_string();
                 if seen.contains(&tag_str) {
-                    let new_tag = format!("{}-{}", tag_str, pp_name);
+                    let new_tag = format!("{tag_str}-{pp_name}");
                     seen.insert(new_tag.clone());
                     obj.insert("tag".to_string(), JsonValue::String(new_tag));
                 } else {
@@ -110,7 +116,7 @@ fn dedup_singbox_proxy_tags(
 /// Resolve a `${...}` placeholder in the context of the `default` field.
 ///
 /// Resolved provider names (from `${PPG.<group>.<provider>}`) are mapped to
-/// their corresponding generated group tags (e.g. `"singbox"` → `"Select-singbox"`)
+/// their corresponding generated group tags (e.g. `"singbox"` -> `"Select-singbox"`)
 /// by searching `pg_names` values for a suffix match.
 fn resolve_default_placeholder(
     value: &str,
@@ -132,80 +138,47 @@ fn resolve_default_placeholder(
 }
 
 /// Expand a sing-box JSON template into a complete sing-box JSON config.
-///
-/// The template is a full sing-box JSON config with template markers in `outbounds`:
-/// - `"expand_group_with": ["${PPG.<group>}"]` on an outbound marks it for expansion
-///   (one copy per proxy-provider in the group, each named `<tag>-<provider_name>`)
-/// - `"${PPG.<group>}"` in `outbounds` lists expands to all proxy-provider names in that group
-/// - `"${PPG.<group>.<provider>}"` expands to a specific provider name
-/// - `"${PGG.<name>}"` or `"${PGG.<name>.<provider>}"` in `outbounds` lists expands to
-///   generated group tags
-/// - Placeholders in `default` field are also resolved (provider names mapped to group tags)
-///
-/// Other sections (dns, inbounds, route, experimental, log) pass through unchanged.
-/// If the template includes `rules` / `rule-providers` (mihomo-style), they are
-/// translated to sing-box native `route` rules/rule_set.
-pub async fn gen_template_singbox(
+pub fn gen_template_singbox(
     tpl: &JsonValue,
     _template_name: &str,
     groups: &ProxyProviderGroups,
     with_proxy: bool,
     force_refresh: bool,
 ) -> anyhow::Result<JsonValue> {
-    use std::collections::HashMap;
+    let items: Vec<(String, String)> = groups
+        .values()
+        .flat_map(|providers| providers.iter().map(|(n, u)| (n.clone(), u.clone())))
+        .collect();
 
-    // --- Download subscription URLs → proxy nodes ---
-    let mut provider_proxies: HashMap<String, Vec<JsonValue>> = HashMap::new();
-    let mut download_handles = Vec::new();
-    for providers in groups.values() {
-        for (pp_name, url) in providers {
-            let url = url.clone();
-            let pp_name = pp_name.clone();
-            download_handles.push(tokio::task::spawn_blocking(move || {
-                if !force_refresh && let Some(cached) = load_cached_proxies(&url) {
-                    log::info!("Using cached proxies for {pp_name} ({})", cached.len());
-                    return (pp_name, Ok(cached));
-                }
-                match download_subscription(&url, with_proxy) {
-                    Ok(proxies) => {
-                        save_cached_proxies(&url, &proxies);
-                        (pp_name, Ok(proxies))
-                    }
-                    Err(e) => {
-                        if let Some(cached) = load_cached_proxies(&url) {
-                            log::warn!(
-                                "Failed to download subscription for {pp_name}: {e}, using cache"
-                            );
-                            (pp_name, Ok(cached))
-                        } else {
-                            (pp_name, Err(e))
-                        }
-                    }
-                }
-            }));
+    let results = http::parallel_map(items, DEFAULT_CONCURRENCY, |(pp_name, url)| {
+        if !force_refresh && let Some(cached) = load_cached_proxies(&url) {
+            log::info!("Using cached proxies for {pp_name} ({})", cached.len());
+            return (pp_name, Ok(cached));
         }
-    }
+        match download_subscription(&url, with_proxy) {
+            Ok(proxies) => {
+                if let Err(err) = save_cached_proxies(&url, &proxies) {
+                    log::warn!("Failed to cache proxies for {pp_name}: {err:#}");
+                }
+                (pp_name, Ok(proxies))
+            }
+            Err(e) => {
+                if !force_refresh && let Some(cached) = load_cached_proxies(&url) {
+                    log::warn!("Failed to download subscription for {pp_name}: {e}, using cache");
+                    (pp_name, Ok(cached))
+                } else {
+                    (pp_name, Err(e))
+                }
+            }
+        }
+    });
+
+    let mut provider_proxies: HashMap<String, Vec<JsonValue>> = HashMap::new();
     let mut download_errors: Vec<String> = Vec::new();
-    for handle in download_handles {
-        let (pp_name, result) = handle.await?;
+    for (pp_name, result) in results {
         match result {
             Ok(proxies) => {
-                // Auto-generate tags for nodes missing them
-                let tagged: Vec<JsonValue> = proxies
-                    .into_iter()
-                    .map(|mut proxy| {
-                        if let Some(obj) = proxy.as_object_mut()
-                            && !obj.contains_key("tag")
-                        {
-                            let tag = format!(
-                                "{pp_name}-{}",
-                                obj.get("server").and_then(|v| v.as_str()).unwrap_or("node")
-                            );
-                            obj.insert("tag".to_string(), JsonValue::String(tag));
-                        }
-                        proxy
-                    })
-                    .collect();
+                let tagged = tag_nodes(&pp_name, proxies);
                 log::info!("Downloaded {} proxies for {pp_name}", tagged.len());
                 provider_proxies.insert(pp_name, tagged);
             }
@@ -216,7 +189,7 @@ pub async fn gen_template_singbox(
         }
     }
     if !download_errors.is_empty() {
-        anyhow::bail!(
+        bail!(
             "Failed to download proxy providers — profile not generated:\n{}",
             download_errors.join("\n")
         );
@@ -230,8 +203,7 @@ pub fn expand_singbox_template(
     mut provider_proxies: HashMap<String, Vec<JsonValue>>,
     groups: &ProxyProviderGroups,
 ) -> anyhow::Result<JsonValue> {
-    // Filter out group-type entries (selector, urltest, etc.) —
-    // only keep actual proxy nodes
+    // Filter out group-type entries (selector, urltest, etc.) — only keep actual proxy nodes.
     for proxies in provider_proxies.values_mut() {
         proxies.retain(|p| {
             let t = p.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -250,8 +222,9 @@ pub fn expand_singbox_template(
             )
         });
     }
+    let provider_proxies = dedup_singbox_proxy_tags(provider_proxies);
 
-    // Build tag index: provider_name → [tag, ...]
+    // Build tag index: provider_name -> [tag, ...]
     let mut pp_tags: HashMap<String, Vec<String>> = HashMap::new();
     for (pp_name, proxies) in &provider_proxies {
         let tags: Vec<String> = proxies
@@ -261,9 +234,7 @@ pub fn expand_singbox_template(
         pp_tags.insert(pp_name.clone(), tags);
     }
 
-    // --- Clone template and process outbounds ---
     let mut output = tpl.clone();
-
     let tpl_outbounds = output
         .get("outbounds")
         .and_then(|v| v.as_array())
@@ -273,7 +244,7 @@ pub fn expand_singbox_template(
     let mut new_outbounds: Vec<JsonValue> = Vec::new();
     let mut pg_names: HashMap<String, Vec<String>> = HashMap::new();
 
-    // --- First pass: process expand_group_with outbounds to populate pg_names ---
+    // First pass: process expand_group_with outbounds to populate pg_names
     for ob in &tpl_outbounds {
         if ob.get("expand_group_with").is_none() {
             continue;
@@ -296,14 +267,10 @@ pub fn expand_singbox_template(
 
             for pp_name in &provider_names {
                 let tags = pp_tags.get(pp_name).cloned().unwrap_or_default();
-
-                // Skip empty providers
                 if tags.is_empty() {
                     continue;
                 }
-
                 let new_tag = format!("{group_tag}-{pp_name}");
-
                 pg_names
                     .entry(group_tag.to_string())
                     .or_default()
@@ -312,12 +279,11 @@ pub fn expand_singbox_template(
         }
     }
 
-    // --- Second pass: emit all outbounds with placeholders resolved ---
+    // Second pass: emit all outbounds with placeholders resolved
     for ob in tpl_outbounds {
         let has_expand = ob.get("expand_group_with").is_some();
 
         if has_expand {
-            // --- Template group: expand one per proxy-provider in group ---
             let ob_type = ob.get("type").and_then(|v| v.as_str()).unwrap_or("urltest");
             let sb_type = match ob_type {
                 "select" => "selector",
@@ -343,14 +309,11 @@ pub fn expand_singbox_template(
 
                 for pp_name in &provider_names {
                     let tags = pp_tags.get(pp_name).cloned().unwrap_or_default();
-
-                    // Skip empty providers
                     if tags.is_empty() {
                         continue;
                     }
 
                     let new_tag = format!("{group_tag}-{pp_name}");
-
                     let mut sb_group = serde_json::json!({
                         "type": sb_type,
                         "tag": new_tag,
@@ -379,7 +342,6 @@ pub fn expand_singbox_template(
                 }
             }
         } else {
-            // --- Passthrough outbound: resolve ${} placeholders in outbounds list ---
             let mut ob = ob.clone();
             if let Some(outbounds_arr) = ob.get("outbounds").and_then(|v| v.as_array()) {
                 let mut resolved: Vec<String> = Vec::new();
@@ -403,7 +365,6 @@ pub fn expand_singbox_template(
                 }
                 ob["outbounds"] = serde_json::json!(resolved);
             }
-            // Resolve ${} placeholders in default field
             if let Some(default_val) = ob.get("default").and_then(|v| v.as_str())
                 && default_val.starts_with("${")
                 && default_val.ends_with('}')
@@ -415,14 +376,15 @@ pub fn expand_singbox_template(
         }
     }
 
-    // Append downloaded proxy nodes at the end of outbounds
-    for proxies in provider_proxies.values() {
-        new_outbounds.extend(proxies.clone());
+    // Append downloaded proxy nodes in deterministic provider order
+    let mut keys: Vec<&String> = provider_proxies.keys().collect();
+    keys.sort();
+    for key in keys {
+        new_outbounds.extend(provider_proxies[key].clone());
     }
 
     output["outbounds"] = JsonValue::Array(new_outbounds);
 
-    // Inject clashtui.proxy_provider_groups if non-empty
     if !groups.is_empty() {
         let ppg_json = serde_json::to_value(groups).unwrap_or_default();
         output["clashtui"] = serde_json::json!({
@@ -439,29 +401,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn interval_to_duration_hours() {
-        assert_eq!(interval_to_duration(3600), "1h");
-        assert_eq!(interval_to_duration(7200), "2h");
-    }
+    fn parse_subscription_outbounds_handles_json_array_singbox_and_yaml() {
+        let arr = br#"[{"type":"ss","tag":"hk1","server":"1.2.3.4","server_port":443}]"#;
+        assert_eq!(parse_subscription_outbounds(arr).unwrap().len(), 1);
 
-    #[test]
-    fn interval_to_duration_minutes() {
-        assert_eq!(interval_to_duration(300), "5m");
-        assert_eq!(interval_to_duration(60), "1m");
-        assert_eq!(interval_to_duration(120), "2m");
-    }
+        let sb =
+            br#"{"outbounds":[{"type":"vmess","tag":"jp1"},{"type":"direct","tag":"direct"}]}"#;
+        assert_eq!(parse_subscription_outbounds(sb).unwrap().len(), 2);
 
-    #[test]
-    fn interval_to_duration_seconds() {
-        assert_eq!(interval_to_duration(0), "0s");
-        assert_eq!(interval_to_duration(45), "45s");
-        assert_eq!(interval_to_duration(59), "59s");
-    }
+        let yaml = b"proxies:\n  - name: sg1\n    type: ss\n    server: 5.6.7.8\n    port: 443\n";
+        let parsed = parse_subscription_outbounds(yaml).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["name"], "sg1");
 
-    #[test]
-    fn interval_to_duration_non_divisible() {
-        assert_eq!(interval_to_duration(3661), "3661s");
-        assert_eq!(interval_to_duration(61), "61s");
+        assert!(parse_subscription_outbounds(b"<html>404</html>").is_err());
+        assert!(parse_subscription_outbounds(b"42").is_err());
     }
 
     #[test]
@@ -497,11 +451,8 @@ mod tests {
             vec![json!({"tag": "shared", "type": "vmess", "server": "b.com", "server_port": 8443})],
         );
         let result = dedup_singbox_proxy_tags(providers);
-        let pvd0_tag = result["pvd0"][0]["tag"].as_str().unwrap();
-        let pvd1_tag = result["pvd1"][0]["tag"].as_str().unwrap();
-        assert_ne!(pvd0_tag, pvd1_tag, "colliding tags should be made unique");
-        assert!(pvd0_tag.starts_with("shared"));
-        assert!(pvd1_tag.starts_with("shared"));
+        assert_eq!(result["pvd0"][0]["tag"], "shared");
+        assert_eq!(result["pvd1"][0]["tag"], "shared-pvd1");
     }
 
     #[test]

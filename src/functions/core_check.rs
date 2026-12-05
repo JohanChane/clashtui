@@ -16,7 +16,16 @@ impl Drop for TempFileGuard {
 }
 
 pub fn check_rendered_config(core: CoreType, content: &str, cancel: &AtomicBool) -> Result<()> {
-    let cfg = &CONFIG.cfg_file.section(core).core;
+    check_rendered_config_with(&CONFIG, core, content, cancel)
+}
+
+pub(crate) fn check_rendered_config_with(
+    config: &crate::config::Config,
+    core: CoreType,
+    content: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let cfg = &config.cfg_file.section(core).core;
     let ext = core.profile_ext();
     let mut tmp_path = None;
     for _ in 0..8 {
@@ -81,12 +90,7 @@ pub fn check_rendered_config(core: CoreType, content: &str, cancel: &AtomicBool)
     Ok(())
 }
 
-pub fn check_profile_blocking(
-    profile: &Profile,
-    cancel: &AtomicBool,
-    runtime: Option<&tokio::runtime::Handle>,
-) -> Result<()> {
-    let rendered =
-        crate::functions::file::profile::render_profile_config_blocking(profile, false, runtime)?;
+pub fn check_profile(profile: &Profile, cancel: &AtomicBool) -> Result<()> {
+    let rendered = crate::functions::file::profile::render_profile_config(profile, false)?;
     check_rendered_config(profile.core, &rendered, cancel)
 }

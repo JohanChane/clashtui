@@ -1,30 +1,32 @@
+use anyhow::{Context, ensure};
 use serde::Deserialize;
 
 use super::*;
+use crate::config::CoreType;
 
 /// Response from the `/version` endpoint.
 ///
-/// Sing-box ≥1.13.x also returns `"meta": true` in its clash API emulation,
+/// Sing-box >=1.13.x also returns `"meta": true` in its clash API emulation,
 /// so we detect by the `version` string contents instead.
 #[derive(Deserialize)]
 struct VersionResponse {
     version: String,
 }
 
-fn parse_version(v: VersionResponse) -> (crate::config::CoreType, String) {
+fn parse_version(v: VersionResponse) -> (CoreType, String) {
     let core = if v.version.contains("sing-box") {
-        crate::config::CoreType::Singbox
+        CoreType::Singbox
     } else {
-        crate::config::CoreType::Mihomo
+        CoreType::Mihomo
     };
     (core, v.version)
 }
 
-fn probe_from(
+pub(crate) fn probe_from(
     controller: &str,
     secret: Option<&str>,
     timeout_secs: u64,
-) -> Result<(crate::config::CoreType, String)> {
+) -> Result<(CoreType, String)> {
     let response = request_to(
         Method::Get,
         controller,
@@ -33,24 +35,38 @@ fn probe_from(
         None,
         timeout_secs,
     )?;
-    if !(200..300).contains(&response.status_code) {
-        return Err(minreq::Error::IoError(std::io::Error::other(format!(
-            "GET /version: HTTP {}",
-            response.status_code
-        ))));
-    }
-    response.json().map(parse_version)
+    let parsed: VersionResponse = response
+        .json()
+        .context("Failed to parse GET /version JSON")?;
+    Ok(parse_version(parsed))
+}
+
+fn verify_core_match(expected: CoreType, running: CoreType, version: String) -> Result<String> {
+    ensure!(
+        running == expected,
+        "API returned {running} data, but {expected} is configured"
+    );
+    Ok(version)
 }
 
 /// Probe `GET /version` against `core`'s configured controller and secret.
-/// Uses `request_to` directly so it honors `core` and bypasses `CORE_MISMATCH`.
-pub fn probe_core(core: crate::config::CoreType) -> Result<(crate::config::CoreType, String)> {
-    probe_from(CONFIG.controller(core), CONFIG.secret(core), timeout!())
+pub fn probe_core(core: CoreType) -> Result<(CoreType, String)> {
+    probe_from(
+        CONFIG.controller(core),
+        CONFIG.secret(core),
+        CONFIG.http_timeout(),
+    )
 }
 
 /// Probe `GET /version` for the currently selected core.
-pub fn probe() -> Result<(crate::config::CoreType, String)> {
+pub fn probe() -> Result<(CoreType, String)> {
     probe_core(CONFIG.current_core())
+}
+
+/// Verify that the running API at `expected`'s controller actually serves `expected`.
+pub fn ensure_core_matches(expected: CoreType) -> Result<String> {
+    let (running, version) = probe_core(expected)?;
+    verify_core_match(expected, running, version)
 }
 
 #[cfg(test)]
@@ -71,6 +87,18 @@ mod tests {
         let json = r#"{"meta": true, "version": "v1.18.10"}"#;
         let v: VersionResponse = serde_json::from_str(json).unwrap();
         assert!(!v.version.contains("sing-box"));
+    }
+
+    #[test]
+    fn verify_core_match_rejects_mismatch_with_clear_message() {
+        assert_eq!(
+            verify_core_match(CoreType::Mihomo, CoreType::Mihomo, "v1.18.10".into()).unwrap(),
+            "v1.18.10"
+        );
+        let err = verify_core_match(CoreType::Mihomo, CoreType::Singbox, "sing-box 1.13".into())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "API returned sing-box data, but mihomo is configured");
     }
 
     #[test]
@@ -106,11 +134,15 @@ mod tests {
         });
 
         let (core, version) = probe_from(&url, Some("top-secret"), 2).unwrap();
-        assert_eq!(core, crate::config::CoreType::Singbox);
+        assert_eq!(core, CoreType::Singbox);
         assert_eq!(version, "sing-box 1.13.11");
 
         let err_401 = probe_from(&url, None, 2).unwrap_err().to_string();
         assert!(err_401.contains("HTTP 401"), "unexpected error: {err_401}");
+        assert!(
+            err_401.contains("unauthorized"),
+            "missing body snippet: {err_401}"
+        );
 
         let err_503 = probe_from(&url, None, 2).unwrap_err().to_string();
         assert!(err_503.contains("HTTP 503"), "unexpected error: {err_503}");

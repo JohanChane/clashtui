@@ -7,7 +7,7 @@ use crate::{
         self, ActionRequest, ActionResult, ExecPhase, OutputMode, ScriptConfig, StatusReport,
     },
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, ensure};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -94,7 +94,6 @@ impl Job {
         task: TaskId,
         scripts_config: &std::result::Result<ScriptConfig, String>,
         cancel: &AtomicBool,
-        runtime: Option<&tokio::runtime::Handle>,
     ) -> CommandEvent {
         let scripts_ref = || {
             scripts_config
@@ -104,7 +103,7 @@ impl Job {
         match self {
             Self::SwitchCore(src, dst) => {
                 let result = scripts_ref().and_then(|config| {
-                    switch_core(
+                    service::switch_core(
                         src,
                         cancel,
                         |request| {
@@ -157,8 +156,7 @@ impl Job {
             }
             Self::Check(profile) => {
                 let name = profile.name.clone();
-                let result =
-                    crate::functions::core_check::check_profile_blocking(&profile, cancel, runtime);
+                let result = crate::functions::core_check::check_profile(&profile, cancel);
                 CommandEvent::Checked { task, name, result }
             }
             Self::ApplyProfile {
@@ -166,26 +164,25 @@ impl Job {
                 require_check,
             } => {
                 let fallback_core = profile.core;
-                let (core, out_path) =
-                    match crate::functions::file::profile::save_profile_selection_blocking(
-                        profile,
-                        require_check,
-                        cancel,
-                        runtime,
-                    ) {
-                        Ok(saved) => saved,
-                        Err(error) => {
-                            return CommandEvent::ProfileApplied {
-                                task,
-                                core: fallback_core,
-                                saved: false,
-                                result: Err(error),
-                            };
-                        }
-                    };
+                let (core, out_path) = match crate::functions::file::profile::save_profile_selection(
+                    profile,
+                    require_check,
+                    cancel,
+                ) {
+                    Ok(saved) => saved,
+                    Err(error) => {
+                        return CommandEvent::ProfileApplied {
+                            task,
+                            core: fallback_core,
+                            saved: false,
+                            result: Err(error),
+                        };
+                    }
+                };
                 let result = service::reload_core_if_running(
                     core,
-                    scripts_ref(),
+                    scripts_config.as_ref().map_err(String::as_str),
+                    &out_path,
                     cancel,
                     |config, request| {
                         let action_id = request.id().to_owned();
@@ -193,8 +190,6 @@ impl Job {
                             run(task, core, &action_id, mode, spec, cancel)
                         })
                     },
-                    service::core_api_running,
-                    || service::reload_mihomo_api(&out_path),
                 );
                 CommandEvent::ProfileApplied {
                     task,
@@ -297,7 +292,6 @@ impl Commands {
             .store(command::shutdown_requested(), Ordering::Release);
         let cancel = self.cancel.clone();
         let scripts = Arc::clone(&self.scripts);
-        let runtime = tokio::runtime::Handle::try_current().ok();
         let done = Arc::new(AtomicBool::new(false));
         let worker_done = Arc::clone(&done);
         self.active = Some(Active {
@@ -308,7 +302,7 @@ impl Commands {
             done,
             worker: thread::spawn(move || {
                 let _finish = FinishGuard(worker_done);
-                job.execute(id, &scripts, &cancel, runtime.as_ref())
+                job.execute(id, &scripts, &cancel)
             }),
         });
     }
@@ -367,37 +361,6 @@ impl Drop for Commands {
         }
     }
 }
-fn switch_core(
-    src: CoreType,
-    cancel: &AtomicBool,
-    mut execute: impl FnMut(ActionRequest) -> Result<ActionResult>,
-    persist: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    // Always stop: status protocols may report transitional states as inactive.
-    let stopped = execute(ActionRequest::Run(scripts::id::STOP_CORE.into()))
-        .context("Failed to stop source core")?;
-    let ActionResult::Completed { display, process } = stopped else {
-        bail!("Invalid stop_core result");
-    };
-    scripts::check_process_output(display, process).context("Failed to stop source core")?;
-    let report = execute(ActionRequest::Status)
-        .context("Failed to verify source core stopped")?
-        .into_status()?;
-    report.log_diagnostic(src);
-    ensure!(
-        matches!(
-            report.state,
-            scripts::ServiceState::Inactive | scripts::ServiceState::Missing
-        ),
-        "Source core is not confirmed stopped: {}",
-        report.state.as_str()
-    );
-    if cancel.load(Ordering::Acquire) {
-        return Err(command::CommandError::cancelled().into());
-    }
-    persist().context("Failed to save destination core")
-}
-
 fn run(
     task: TaskId,
     core: CoreType,
@@ -412,19 +375,7 @@ fn run(
             task,
             cancel,
             |output: &ProcessOutput| !escalated || !output.status.success(),
-            || {
-                if escalated {
-                    println!("{}: {id}", core.id());
-                    let _ = std::io::stdout().flush();
-                }
-                let result = command::run(spec, cancel);
-                if let Ok(output) = &result
-                    && (!escalated || !output.status.success())
-                {
-                    println!("Command exited: {}", output.status);
-                }
-                result
-            },
+            || service::run_with_banners(core, id, phase, spec, cancel),
         ),
     }
 }
@@ -494,122 +445,6 @@ mod tests {
         sync::mpsc,
         time::{Duration, Instant},
     };
-    fn stop_result(success: bool) -> ActionResult {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
-        ActionResult::Completed {
-            display: OutputMode::Popup,
-            process: Ok(ProcessOutput {
-                status: std::process::ExitStatus::from_raw(if success { 0 } else { 256 }),
-                captured: command::CapturedOutput::default(),
-            }),
-        }
-    }
-    fn status_result(state: scripts::ServiceState) -> ActionResult {
-        ActionResult::Status(StatusReport {
-            state,
-            diagnostic: None,
-        })
-    }
-    #[test]
-    fn switch_core_stops_then_verifies_then_persists() {
-        for state in [
-            scripts::ServiceState::Inactive,
-            scripts::ServiceState::Missing,
-        ] {
-            let calls = std::cell::RefCell::new(Vec::new());
-            switch_core(
-                CoreType::Mihomo,
-                &AtomicBool::new(false),
-                |request| {
-                    calls.borrow_mut().push(request.id().to_owned());
-                    Ok(match request {
-                        ActionRequest::Run(id) if id == "stop_core" => stop_result(true),
-                        ActionRequest::Status => status_result(state),
-                        _ => panic!("unexpected request"),
-                    })
-                },
-                || {
-                    calls.borrow_mut().push("persist".into());
-                    Ok(())
-                },
-            )
-            .unwrap();
-            assert_eq!(*calls.borrow(), ["stop_core", "status_core", "persist"]);
-        }
-    }
-    #[test]
-    fn switch_core_failures_and_cancellation_never_persist() {
-        let scenarios = [
-            vec![Err(anyhow::anyhow!("stop unavailable"))],
-            vec![Ok(stop_result(false))],
-            vec![Ok(ActionResult::Completed {
-                display: OutputMode::Popup,
-                process: Err(command::CommandError::cancelled()),
-            })],
-            vec![Ok(stop_result(true)), Err(anyhow::anyhow!("status failed"))],
-            vec![
-                Ok(stop_result(true)),
-                Ok(status_result(scripts::ServiceState::Active)),
-            ],
-            vec![
-                Ok(stop_result(true)),
-                Ok(status_result(scripts::ServiceState::Unsupported)),
-            ],
-        ];
-        for results in scenarios {
-            let mut results = results.into_iter();
-            assert!(
-                switch_core(
-                    CoreType::Mihomo,
-                    &AtomicBool::new(false),
-                    |_| results.next().unwrap(),
-                    || panic!("must not persist")
-                )
-                .is_err()
-            );
-            assert!(results.next().is_none());
-        }
-        let cancel = AtomicBool::new(false);
-        assert!(
-            switch_core(
-                CoreType::Mihomo,
-                &cancel,
-                |request| {
-                    Ok(if matches!(request, ActionRequest::Status) {
-                        cancel.store(true, Ordering::Release);
-                        status_result(scripts::ServiceState::Inactive)
-                    } else {
-                        stop_result(true)
-                    })
-                },
-                || panic!("must not persist after cancellation")
-            )
-            .is_err()
-        );
-    }
-    #[test]
-    fn switch_core_reports_persistence_failure() {
-        let error = switch_core(
-            CoreType::Mihomo,
-            &AtomicBool::new(false),
-            |request| {
-                Ok(if matches!(request, ActionRequest::Status) {
-                    status_result(scripts::ServiceState::Inactive)
-                } else {
-                    stop_result(true)
-                })
-            },
-            || bail!("disk full"),
-        )
-        .unwrap_err();
-        assert_eq!(
-            format!("{error:#}"),
-            "Failed to save destination core: disk full"
-        );
-    }
     fn fake_query(commands: &mut Commands) -> mpsc::Sender<()> {
         let (send, receive) = mpsc::channel();
         let done = Arc::new(AtomicBool::new(false));

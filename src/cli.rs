@@ -74,11 +74,10 @@ pub(crate) enum ArgCommand {
         #[command(subcommand)]
         command: ServiceCommand,
     },
-    /// set proxy mode,
-    /// leave empty to get current mode
+    /// get or set proxy mode (supports mihomo and custom sing-box clash_mode)
     Mode {
-        #[command(subcommand)]
-        mode: Option<ModeCommand>,
+        /// target mode name; omit to query current mode
+        mode: Option<String>,
     },
     #[cfg(target_os = "macos")]
     #[command(name = "singbox-darwin-run", hide = true)]
@@ -88,17 +87,6 @@ pub(crate) enum ArgCommand {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-}
-
-#[derive(clap::Subcommand)]
-#[cfg_attr(debug_assertions, derive(Debug))]
-pub(crate) enum ModeCommand {
-    /// rule
-    Rule,
-    /// direct
-    Direct,
-    /// global
-    Global,
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -134,10 +122,13 @@ impl ProfileTypeFilter {
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub(crate) enum ProfileCommand {
     /// update the selected profile or all
+    #[command(group(
+        clap::ArgGroup::new("target")
+            .required(true)
+            .args(["all", "name"])
+    ))]
     Update {
-        /// update all profiles,
-        /// this will also update config clash is using,
-        /// while --name does not
+        /// update all profiles
         #[arg(short, long)]
         all: bool,
         /// the profile name
@@ -146,7 +137,7 @@ pub(crate) enum ProfileCommand {
         /// update profile with proxy
         #[arg(long)]
         with_proxy: bool,
-        /// update profile with proxyprovider removed
+        /// render active profile with proxy-providers inlined (mihomo only; does not modify DB)
         #[arg(long)]
         without_proxyprovider: bool,
         /// filter by profile type
@@ -159,7 +150,7 @@ pub(crate) enum ProfileCommand {
         #[arg(short, long)]
         name: Option<String>,
     },
-    /// list all profile
+    /// list all profiles
     List {
         /// without domain hint
         #[arg(long)]
@@ -173,21 +164,69 @@ pub(crate) enum ProfileCommand {
 #[derive(clap::Subcommand)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub(crate) enum ServiceCommand {
-    /// start/restart service, can be soft
+    /// start core service
+    Start,
+    /// stop core service
+    Stop,
+    /// restart core service (use --soft for mihomo HTTP API restart)
     Restart {
-        /// restart by send POST request to mihomo
+        /// restart by sending POST /restart to mihomo
         #[arg(short, long)]
         soft: bool,
     },
-    /// stop service
-    Stop,
+    /// reload core service
+    Reload,
+    /// query core service status
+    Status,
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use clap::{CommandFactory, Parser};
+    use clap::Parser;
 
+    #[test]
+    fn profile_update_requires_all_xor_name() {
+        assert!(Cmds::try_parse_from(["clashtui", "profile", "update"]).is_err());
+        assert!(
+            Cmds::try_parse_from(["clashtui", "profile", "update", "--all", "--name", "foo"])
+                .is_err()
+        );
+        assert!(Cmds::try_parse_from(["clashtui", "profile", "update", "--all"]).is_ok());
+        assert!(Cmds::try_parse_from(["clashtui", "profile", "update", "--name", "foo"]).is_ok());
+    }
+
+    #[test]
+    fn mode_accepts_empty_and_custom_clash_modes() {
+        let query = Cmds::try_parse_from(["clashtui", "mode"]).unwrap();
+        assert!(matches!(
+            query.command,
+            Some(ArgCommand::Mode { mode: None })
+        ));
+
+        let set = Cmds::try_parse_from(["clashtui", "mode", "Proxy"]).unwrap();
+        assert!(matches!(
+            set.command,
+            Some(ArgCommand::Mode { mode: Some(ref m) }) if m == "Proxy"
+        ));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn service_subcommands_parse() {
+        for argv in [
+            vec!["clashtui", "service", "start"],
+            vec!["clashtui", "service", "stop"],
+            vec!["clashtui", "service", "restart"],
+            vec!["clashtui", "service", "restart", "--soft"],
+            vec!["clashtui", "service", "reload"],
+            vec!["clashtui", "service", "status"],
+        ] {
+            assert!(Cmds::try_parse_from(argv).is_ok());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn singbox_darwin_run_parses_plist_argv() {
         let cmd = Cmds::try_parse_from([
@@ -227,8 +266,10 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn singbox_darwin_run_is_hidden_from_help() {
+        use clap::CommandFactory;
         let help = Cmds::command().render_help().to_string();
         assert!(!help.contains("singbox-darwin-run"));
     }

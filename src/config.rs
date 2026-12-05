@@ -232,17 +232,52 @@ impl Config {
         self.secret(self.current_core())
     }
 
-    pub fn proxy_addr_for_core(&self) -> Option<&str> {
-        self.proxy_addr(self.current_core())
-    }
-
     pub fn user_agent(&self, core: CoreType) -> &str {
         match core {
             CoreType::Mihomo => self.mihomo_ua.as_deref().unwrap_or("clash.meta"),
             CoreType::Singbox => "sing-box",
         }
     }
+
+    pub fn http_timeout(&self) -> u64 {
+        self.cfg_file.timeout.unwrap_or(DEFAULT_HTTP_TIMEOUT)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn core_data_dir(&self, core: CoreType) -> PathBuf {
+        core_subdir(&self.root, core)
+    }
+
+    pub fn profiles_dir(&self, core: CoreType) -> PathBuf {
+        self.core_data_dir(core).join(defs::PROFILES_DIR)
+    }
+
+    pub fn core_override_path(&self, core: CoreType) -> PathBuf {
+        match core {
+            CoreType::Mihomo => self.core_data_dir(core).join(defs::CORE_OVERRIDE_FILE),
+            CoreType::Singbox => self
+                .core_data_dir(core)
+                .join(defs::CORE_OVERRIDE_SINGBOX_FILE),
+        }
+    }
+
+    pub fn load_mihomo_override(&self) -> Result<serde_yml::Mapping> {
+        let path = self.core_override_path(CoreType::Mihomo);
+        Ok(read_yaml::<Option<serde_yml::Mapping>>(&path)?.unwrap_or_default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_for_test(root: PathBuf) -> Result<Self> {
+        let root = normalize_dir(&root)?;
+        ensure_initialized(&root)?;
+        Self::load_from_root(root)
+    }
 }
+
+pub const DEFAULT_HTTP_TIMEOUT: u64 = 5;
 
 pub fn init(base_path: Option<PathBuf>) -> Result<()> {
     let raw_dir = match base_path {
@@ -344,18 +379,6 @@ pub fn profiles_dir(core: CoreType) -> PathBuf {
 
 pub fn singbox_proxy_providers_path() -> PathBuf {
     core_data_dir(CoreType::Singbox).join(defs::PROXY_PROVIDERS_DIR)
-}
-
-pub fn core_override_path(core: CoreType) -> PathBuf {
-    match core {
-        CoreType::Mihomo => core_data_dir(core).join(defs::CORE_OVERRIDE_FILE),
-        CoreType::Singbox => core_data_dir(core).join(defs::CORE_OVERRIDE_SINGBOX_FILE),
-    }
-}
-
-pub fn load_mihomo_override() -> Result<serde_yml::Mapping> {
-    let path = core_override_path(CoreType::Mihomo);
-    Ok(read_yaml::<Option<serde_yml::Mapping>>(&path)?.unwrap_or_default())
 }
 
 pub const DEFAULT_SINGBOX_OVERRIDE_CONFIG: &str =

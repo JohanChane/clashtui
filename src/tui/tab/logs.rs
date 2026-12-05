@@ -1,12 +1,60 @@
 use super::dev::*;
 use crate::config::CONFIG;
-use crate::functions::restful::api_log::{self, LogEntry};
 use ratatui::text::Line;
 use ratatui::widgets::{List, ListItem};
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+struct LogEntry {
+    type_: String,
+    payload: String,
+    time: String,
+}
+
+fn timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = secs / 86400;
+    let time_of_day = secs % 86400;
+    let hh = time_of_day / 3600;
+    let mm = (time_of_day % 3600) / 60;
+    let ss = time_of_day % 60;
+
+    let mut y: i64 = 1970;
+    let mut remaining_days = days;
+    loop {
+        let days_in_year = if is_leap(y) { 366 } else { 365 };
+        if remaining_days < days_in_year {
+            break;
+        }
+        remaining_days -= days_in_year;
+        y += 1;
+    }
+    let dims: &[i64] = if is_leap(y) {
+        &[31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    } else {
+        &[31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    };
+    let mut mo = 1;
+    for dim in dims {
+        if remaining_days < *dim {
+            break;
+        }
+        remaining_days -= dim;
+        mo += 1;
+    }
+    let yy = y % 100;
+    let dd = remaining_days + 1;
+    format!("{yy:02}-{mo:02}-{dd:02} {hh:02}:{mm:02}:{ss:02}")
+}
+
+fn is_leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
 
 newtype_tab!(LogsTab(Logs), Logs);
 
@@ -215,7 +263,7 @@ fn queue_log_message(text: &str, pending: &Mutex<Vec<LogEntry>>, control: &Mutex
         let entry = LogEntry {
             type_,
             payload,
-            time: api_log::timestamp(),
+            time: timestamp(),
         };
         // Lock order: pending -> control (never reversed anywhere else).
         let mut queue = pending.lock().unwrap();
