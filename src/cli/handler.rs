@@ -65,9 +65,9 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
             for pf in &profiles {
                 println!("Updating profile: {}", pf.name);
                 if without_proxyprovider {
-                    let mut pm = crate::config::CONFIG.data.lock().unwrap();
-                    pm.set_no_pp(&pf.name, true);
-                    pm.to_file()?;
+                    crate::config::CONFIG.update_profile_flags(pf.core, &pf.name, |d| {
+                        d.no_pp = true;
+                    })?;
                 }
                 let pf = pf.clone();
                 match rt.block_on(crate::functions::file::profile::update_profile(
@@ -108,8 +108,10 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                     }
                 }
             } else {
-                let current = crate::functions::file::profile::db::get_current();
-                println!("Current Profile: {}", current.name);
+                match crate::functions::file::profile::db::get_current() {
+                    Some(current) => println!("Current Profile: {}", current.name),
+                    None => println!("Current Profile: None"),
+                }
             }
             Ok(())
         }

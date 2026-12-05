@@ -58,7 +58,7 @@ enum SettingsOp {
 impl SettingsOp {
     fn all() -> Vec<Self> {
         let mut ops = vec![Self::SwitchMode, Self::AllowLan];
-        if CONFIG.core_type() == CoreType::Mihomo {
+        if CONFIG.current_core() == CoreType::Mihomo {
             ops.push(Self::TunEnable);
             ops.push(Self::TunStackOp);
             ops.push(Self::FlushFakeIP);

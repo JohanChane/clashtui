@@ -70,7 +70,7 @@ impl CoreStatus {
             Self::Unreachable { reason } => Err(reason.clone()),
             Self::Mismatch { running } => Err(format!(
                 "API returned {running} data, but {} is configured",
-                CONFIG.core_type()
+                CONFIG.current_core()
             )),
         }
     }

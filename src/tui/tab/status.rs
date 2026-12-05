@@ -99,13 +99,13 @@ impl Page for Status {
             .title(Self::TITLE);
         let mut lines: Vec<String> = vec![];
         if let Some(ref ver) = self.version {
-            lines.push(format!("core: {}", CONFIG.core_type()));
+            lines.push(format!("core: {}", CONFIG.current_core()));
             lines.push(format!("version: {ver}"));
         }
         if let Some(cfg) = self.config.as_ref() {
             lines.extend(format_status_lines(
                 cfg,
-                CONFIG.core_type(),
+                CONFIG.current_core(),
                 self.singbox_inbounds.as_deref(),
             ));
         }
@@ -147,7 +147,7 @@ impl Status {
     }
 
     fn fetch_config(&mut self, cx: &mut Cx<Self>) {
-        let core = CONFIG.core_type();
+        let core = CONFIG.current_core();
         let singbox_config_path = (core == CoreType::Singbox)
             .then(|| CONFIG.cfg_file.singbox.core.config_path.clone())
             .filter(|path| !path.is_empty());
@@ -171,7 +171,7 @@ impl Status {
                 or_set
             );
             wrapper(move |content: &mut Self| {
-                if CONFIG.core_type() != core {
+                if CONFIG.current_core() != core {
                     return;
                 }
                 content.config = Some(config);

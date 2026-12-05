@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+#[cfg(any(target_os = "macos", test))]
 use serde_json::Value;
 use std::fmt;
 use std::path::Path;
@@ -192,6 +193,10 @@ pub fn load_inbounds(path: &Path) -> Result<Vec<SingboxInbound>> {
         .with_context(|| format!("Failed to parse JSON in {}", path.display()))
 }
 
+pub fn parse_inbounds_str(input: &str) -> serde_json::Result<Vec<SingboxInbound>> {
+    parse_inbounds_slice(input.as_bytes())
+}
+
 fn parse_inbounds_slice(bytes: &[u8]) -> serde_json::Result<Vec<SingboxInbound>> {
     let parsed: InboundsOnly = serde_json::from_slice(bytes)?;
     Ok(parsed
@@ -200,42 +205,6 @@ fn parse_inbounds_slice(bytes: &[u8]) -> serde_json::Result<Vec<SingboxInbound>>
         .into_iter()
         .filter_map(RawInbound::into_inbound)
         .collect())
-}
-
-pub fn parse_inbounds(root: &Value) -> Vec<SingboxInbound> {
-    let Some(items) = root.get("inbounds").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut inbounds = Vec::new();
-    for item in items {
-        let Some(inbound_type) = non_empty_str(item.get("type")) else {
-            continue;
-        };
-        if inbound_type == "tun" {
-            let stack = non_empty_str(item.get("stack")).map(ToOwned::to_owned);
-            let address = tun_addresses(item)
-                .into_iter()
-                .next()
-                .map(ToOwned::to_owned);
-            inbounds.push(SingboxInbound::Tun { stack, address });
-            continue;
-        }
-        let Some(listen_port) = item
-            .get("listen_port")
-            .and_then(Value::as_u64)
-            .and_then(|port| u16::try_from(port).ok())
-            .filter(|port| *port != 0)
-        else {
-            continue;
-        };
-        let listen = non_empty_str(item.get("listen")).map(ToOwned::to_owned);
-        inbounds.push(SingboxInbound::Listener {
-            inbound_type: inbound_type.to_owned(),
-            listen,
-            listen_port,
-        });
-    }
-    inbounds
 }
 
 /// Select the HTTP-compatible proxy port (`mixed` preferred over `http`), preferring
@@ -282,10 +251,12 @@ fn is_local_listen(listen: Option<&str>) -> bool {
         || normalized.eq_ignore_ascii_case("localhost")
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn non_empty_str(value: Option<&Value>) -> Option<&str> {
     value?.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn string_values(value: Option<&Value>) -> Vec<&str> {
     match value {
         Some(Value::String(_)) => non_empty_str(value).into_iter().collect(),
@@ -297,6 +268,7 @@ pub fn string_values(value: Option<&Value>) -> Vec<&str> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn tun_addresses(tun: &Value) -> Vec<&str> {
     let mut out = string_values(tun.get("address"));
     out.extend(string_values(tun.get("inet4_address")));
@@ -310,11 +282,10 @@ mod tests {
 
     #[test]
     fn parses_default_override_configs() {
-        let with_tun: Value = serde_json::from_str(include_str!(
+        let inbounds = parse_inbounds_str(include_str!(
             "../../contrib/default_configs/sing-box/core_override_config.json"
         ))
         .unwrap();
-        let inbounds = parse_inbounds(&with_tun);
         assert_eq!(
             inbounds,
             vec![
@@ -336,11 +307,10 @@ mod tests {
         );
         assert_eq!(proxy_port(&inbounds), Some(2080));
 
-        let no_tun: Value = serde_json::from_str(include_str!(
+        let inbounds = parse_inbounds_str(include_str!(
             "../../contrib/default_configs/sing-box/core_override_config_no_tun.json"
         ))
         .unwrap();
-        let inbounds = parse_inbounds(&no_tun);
         assert_eq!(
             inbounds,
             vec![SingboxInbound::Listener {
@@ -367,9 +337,8 @@ mod tests {
                 { "type": "http", "listen": "127.0.0.1", "listen_port": 70000 }
             ]
         });
-        let bytes = serde_json::to_vec(&cfg).unwrap();
-        assert_eq!(parse_inbounds_slice(&bytes).unwrap(), parse_inbounds(&cfg));
-        let lines: Vec<String> = parse_inbounds_slice(&bytes)
+        let text = serde_json::to_string(&cfg).unwrap();
+        let lines: Vec<String> = parse_inbounds_str(&text)
             .unwrap()
             .into_iter()
             .map(|item| item.to_string())
@@ -390,31 +359,47 @@ mod tests {
 
     #[test]
     fn proxy_port_prefers_local_mixed_then_http() {
-        let mixed_local_and_lan = parse_inbounds(&serde_json::json!({
-            "inbounds": [
-                { "type": "socks", "listen": "127.0.0.1", "listen_port": 1080 },
-                { "type": "http", "listen": "127.0.0.1", "listen_port": 8080 },
-                { "type": "mixed", "listen": "192.168.1.2", "listen_port": 2081 },
-                { "type": "mixed", "listen": "127.0.0.1", "listen_port": 2080 }
-            ]
-        }));
+        let mixed_local_and_lan = parse_inbounds_str(
+            &serde_json::json!({
+                "inbounds": [
+                    { "type": "socks", "listen": "127.0.0.1", "listen_port": 1080 },
+                    { "type": "http", "listen": "127.0.0.1", "listen_port": 8080 },
+                    { "type": "mixed", "listen": "192.168.1.2", "listen_port": 2081 },
+                    { "type": "mixed", "listen": "127.0.0.1", "listen_port": 2080 }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
         assert_eq!(proxy_port(&mixed_local_and_lan), Some(2080));
 
-        let http_only = parse_inbounds(&serde_json::json!({
-            "inbounds": [
-                { "type": "socks", "listen": "127.0.0.1", "listen_port": 1080 },
-                { "type": "http", "listen": "::", "listen_port": 8080 }
-            ]
-        }));
+        let http_only = parse_inbounds_str(
+            &serde_json::json!({
+                "inbounds": [
+                    { "type": "socks", "listen": "127.0.0.1", "listen_port": 1080 },
+                    { "type": "http", "listen": "::", "listen_port": 8080 }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
         assert_eq!(proxy_port(&http_only), Some(8080));
 
-        let non_http_only = parse_inbounds(&serde_json::json!({
-            "inbounds": [
-                { "type": "tun", "address": ["172.18.0.1/30"] },
-                { "type": "socks", "listen": "127.0.0.1", "listen_port": 1080 }
-            ]
-        }));
+        let non_http_only = parse_inbounds_str(
+            &serde_json::json!({
+                "inbounds": [
+                    { "type": "tun", "address": ["172.18.0.1/30"] },
+                    { "type": "socks", "listen": "127.0.0.1", "listen_port": 1080 }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
         assert_eq!(proxy_port(&non_http_only), None);
+        assert_eq!(
+            proxy_addr(&non_http_only),
+            Some("socks5://127.0.0.1:1080".into())
+        );
     }
 
     #[test]
@@ -431,11 +416,11 @@ mod tests {
         let inbounds = load_inbounds(&file).unwrap();
         assert_eq!(proxy_port(&inbounds), Some(2080));
         assert!(
-            parse_inbounds_slice(br#"{"inbounds":null}"#)
+            parse_inbounds_str(r#"{"inbounds":null}"#)
                 .unwrap()
                 .is_empty()
         );
-        assert!(parse_inbounds_slice(br#"{}"#).unwrap().is_empty());
+        assert!(parse_inbounds_str(r#"{}"#).unwrap().is_empty());
 
         assert!(load_inbounds(&dir.join("missing.json")).is_err());
         std::fs::write(&file, "{not json").unwrap();

@@ -134,10 +134,43 @@ impl Default for ConfigFile {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+pub const DEFAULT_CONTROLLER: &str = "127.0.0.1:9090";
+
+/// Normalize a Clash API controller address for client connections:
+/// ensures an HTTP(S) scheme and maps wildcard listen hosts (`0.0.0.0`, `[::]`, `:port`)
+/// to loopback (`127.0.0.1` / `[::1]`).
+pub fn normalize_controller_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return format!("http://{DEFAULT_CONTROLLER}");
+    }
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http://", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https://", rest)
+    } else {
+        ("http://", trimmed)
+    };
+    let normalized = if let Some(after) = rest.strip_prefix("0.0.0.0")
+        && (after.is_empty() || after.starts_with(':') || after.starts_with('/'))
+    {
+        format!("127.0.0.1{after}")
+    } else if let Some(after) = rest.strip_prefix("[::]")
+        && (after.is_empty() || after.starts_with(':') || after.starts_with('/'))
+    {
+        format!("[::1]{after}")
+    } else if rest.starts_with(':') && !rest.starts_with("::") {
+        format!("127.0.0.1{rest}")
+    } else {
+        rest.to_owned()
+    };
+    format!("{scheme}{normalized}")
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
 pub struct MihomoOverride {
-    external_controller: String,
+    external_controller: Option<String>,
     mixed_port: Option<u32>,
     port: Option<u32>,
     socks_port: Option<u32>,
@@ -151,23 +184,20 @@ impl MihomoOverride {
         include_str!("../../contrib/default_configs/mihomo/core_override_config_no_tun.yaml");
 
     pub fn external_controller(&self) -> String {
-        let str = self
-            .external_controller
-            .strip_prefix("http://")
-            .unwrap_or(&self.external_controller);
-        if let Some(after) = str.strip_prefix("0.0.0.0") {
-            format!("http://{}{}", Self::LOCALHOST, after)
-        } else {
-            format!("http://{str}")
-        }
+        normalize_controller_url(
+            self.external_controller
+                .as_deref()
+                .unwrap_or(DEFAULT_CONTROLLER),
+        )
     }
 
     pub fn proxy_addr(&self) -> Option<String> {
-        match self.mixed_port.or(self.port) {
+        let mixed = self.mixed_port.filter(|&p| p != 0);
+        let http = self.port.filter(|&p| p != 0);
+        let socks = self.socks_port.filter(|&p| p != 0);
+        match mixed.or(http) {
             Some(p) => Some(format!("http://{}:{p}", Self::LOCALHOST)),
-            None => self
-                .socks_port
-                .map(|p| format!("socks5://{}:{p}", Self::LOCALHOST)),
+            None => socks.map(|p| format!("socks5://{}:{p}", Self::LOCALHOST)),
         }
     }
 }
@@ -175,6 +205,54 @@ impl MihomoOverride {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_controller_url_handles_wildcards_schemes_and_defaults() {
+        assert_eq!(normalize_controller_url(""), "http://127.0.0.1:9090");
+        assert_eq!(
+            normalize_controller_url("127.0.0.1:9090"),
+            "http://127.0.0.1:9090"
+        );
+        assert_eq!(
+            normalize_controller_url("http://127.0.0.1:9090/"),
+            "http://127.0.0.1:9090"
+        );
+        assert_eq!(
+            normalize_controller_url("0.0.0.0:9090"),
+            "http://127.0.0.1:9090"
+        );
+        assert_eq!(
+            normalize_controller_url("https://0.0.0.0:9443"),
+            "https://127.0.0.1:9443"
+        );
+        assert_eq!(normalize_controller_url("[::]:9090"), "http://[::1]:9090");
+        assert_eq!(
+            normalize_controller_url("http://[::]:9090"),
+            "http://[::1]:9090"
+        );
+        assert_eq!(normalize_controller_url(":9090"), "http://127.0.0.1:9090");
+        assert_eq!(
+            normalize_controller_url("http://:9090"),
+            "http://127.0.0.1:9090"
+        );
+        assert_eq!(
+            normalize_controller_url("192.168.1.5:9090"),
+            "http://192.168.1.5:9090"
+        );
+    }
+
+    #[test]
+    fn mihomo_override_missing_controller_falls_back_to_default() {
+        let empty: MihomoOverride = serde_yml::from_str("{}").unwrap();
+        assert_eq!(empty.external_controller(), "http://127.0.0.1:9090");
+        assert_eq!(empty.proxy_addr(), None);
+
+        let null: Option<MihomoOverride> = serde_yml::from_str("").unwrap();
+        assert_eq!(
+            null.unwrap_or_default().external_controller(),
+            "http://127.0.0.1:9090"
+        );
+    }
 
     #[test]
     fn config_file_roundtrip_and_defaults() {

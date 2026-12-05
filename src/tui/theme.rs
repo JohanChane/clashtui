@@ -344,7 +344,7 @@ pub(crate) fn load_theme(path: &std::path::Path) -> anyhow::Result<Theme> {
     }
 
     // Core-specific override merge (same logic as agent.rs)
-    let core_type = crate::config::CONFIG.core_type();
+    let core_type = crate::config::CONFIG.current_core();
     let core_key = match core_type {
         CoreType::Mihomo => "mihomo",
         CoreType::Singbox => "sing-box",

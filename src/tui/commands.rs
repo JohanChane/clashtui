@@ -111,7 +111,7 @@ impl Job {
                                 run(task, src, &action_id, mode, spec, cancel)
                             })
                         },
-                        || crate::config::CONFIG.data.lock().unwrap().switch_core(dst),
+                        || crate::config::CONFIG.switch_next_core(dst),
                     )
                 });
                 CommandEvent::CoreSwitched {

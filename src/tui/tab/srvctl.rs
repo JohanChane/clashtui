@@ -76,7 +76,7 @@ impl Page for SrvCtlContent {
         if *event != Event::Init {
             return;
         }
-        self.core = crate::config::CONFIG.core_type();
+        self.core = crate::config::CONFIG.current_core();
         match self.scripts.as_ref() {
             Ok(config) => self.entries = config.menu(self.core).cloned().collect(),
             Err(error) => self.error = Some(error.clone()),

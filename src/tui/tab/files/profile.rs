@@ -330,12 +330,8 @@ impl Page for Profile {
             block
         };
 
-        let current = crate::config::CONFIG
-            .data
-            .lock()
-            .unwrap()
-            .cur_profile_name()
-            .map(str::to_owned);
+        let current =
+            crate::config::CONFIG.current_profile_name(crate::config::CONFIG.current_core());
         let spinner_chars = ['/', '-', '\\', '|'];
         let spinner_idx = (crate::tui::app::SPINNER_FRAME.load(Ordering::Relaxed) as usize) % 4;
 
@@ -446,7 +442,7 @@ mod actions {
         );
 
         let is_url = source.starts_with("http://") || source.starts_with("https://");
-        let core = crate::config::CONFIG.core_type();
+        let core = crate::config::CONFIG.current_core();
 
         if !is_url {
             tri!(crate::functions::file::profile::import_profile_from_file(

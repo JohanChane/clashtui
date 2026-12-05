@@ -43,7 +43,7 @@ pub(in crate::tui) enum PollScope {
 fn should_poll(core: CoreType, scope: PollScope) -> bool {
     match scope {
         PollScope::None => false,
-        PollScope::CurrentOnFailure => core == CONFIG.core_type() && api_unreachable(),
+        PollScope::CurrentOnFailure => core == CONFIG.current_core() && api_unreachable(),
         PollScope::Both => true,
     }
 }
@@ -113,7 +113,7 @@ impl CoreMonitor {
         Self {
             wake,
             status_due: [Instant::now(); 2],
-            next_status: CONFIG.core_type().index(),
+            next_status: CONFIG.current_core().index(),
         }
     }
 
@@ -150,7 +150,7 @@ impl CoreMonitor {
         if should_poll(core, scope) {
             let status = Some(result.as_ref().map(|report| report.state).map_err(|_| ()));
             if update_service_status(core, status)
-                && core == CONFIG.core_type()
+                && core == CONFIG.current_core()
                 && api_unreachable()
             {
                 let _ = self.wake.send(Wake::Status);
@@ -160,7 +160,7 @@ impl CoreMonitor {
 
     pub fn sync_cache(&mut self, now: Instant, scope: PollScope) {
         if scope != PollScope::Both {
-            self.next_status = CONFIG.core_type().index();
+            self.next_status = CONFIG.current_core().index();
         }
         for core in CoreType::ALL {
             if !should_poll(core, scope) {
@@ -252,7 +252,7 @@ fn publish(status: CoreStatus) {
 /// Probe the API first; use the command scheduler's service snapshot on failure.
 fn probe() -> CoreStatus {
     match core_detect::probe() {
-        Ok((running, _)) if running != CONFIG.core_type() => {
+        Ok((running, _)) if running != CONFIG.current_core() => {
             API_UNREACHABLE.store(false, Ordering::Release);
             CoreStatus::Mismatch { running }
         }
@@ -264,7 +264,7 @@ fn probe() -> CoreStatus {
             if !API_UNREACHABLE.swap(true, Ordering::AcqRel) {
                 crate::tui::app::WAKE_UI.notify_one();
             }
-            match SERVICE_STATUS.read().unwrap()[CONFIG.core_type().index()] {
+            match SERVICE_STATUS.read().unwrap()[CONFIG.current_core().index()] {
                 Some(Ok(ServiceState::Inactive | ServiceState::Missing)) => CoreStatus::Stopped,
                 // The service is running, or its state is unknown (e.g. system-level launchd on macOS).
                 _ => CoreStatus::Unreachable {

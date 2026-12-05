@@ -102,7 +102,7 @@ impl Page for Template {
             Action::CopyPath | Action::Operation(Operation::Edit | Operation::EditProviders) => {
                 use crate::scripts::ActionRequest;
                 let result = (|| -> anyhow::Result<()> {
-                    let core = crate::config::CONFIG.core_type();
+                    let core = crate::config::CONFIG.current_core();
                     let path = if matches!(action, Action::Operation(Operation::EditProviders)) {
                         crate::config::core_data_dir(core).join("template_proxy_providers.yaml")
                     } else {
@@ -241,7 +241,7 @@ mod actions {
 
     async fn generate(name: String) -> CB {
         let profile_name = format!("{name}.tpl");
-        let is_singbox = crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
+        let is_singbox = crate::config::CONFIG.current_core() == crate::config::CoreType::Singbox;
         if is_singbox {
             tri!(apply_template_singbox(&name, &profile_name, false, false).await);
         } else {
@@ -259,7 +259,7 @@ mod actions {
             return do_nothing();
         }
 
-        let path = crate::config::templates_dir(crate::config::CONFIG.core_type()).join(&name);
+        let path = crate::config::templates_dir(crate::config::CONFIG.current_core()).join(&name);
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -276,7 +276,7 @@ mod actions {
     }
 
     async fn preview(name: String) -> CB {
-        let path = crate::config::templates_dir(crate::config::CONFIG.core_type()).join(&name);
+        let path = crate::config::templates_dir(crate::config::CONFIG.current_core()).join(&name);
         let content = tri!(std::fs::read_to_string(&path));
         let prompt = if content.is_empty() {
             "Template file is empty.".to_owned()

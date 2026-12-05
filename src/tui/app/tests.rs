@@ -521,7 +521,7 @@ fn status_polling_is_on_demand_and_cleans_cache_on_tab_leave() {
     let _guard = runtime.enter();
     let mut app = App::new();
 
-    let current = crate::config::CONFIG.core_type();
+    let current = crate::config::CONFIG.current_core();
     let other = CoreType::ALL[1 - current.index()];
 
     // 1. Non-CoreSrvCtl tab while API is reachable (or before first failure): zero Status tasks.

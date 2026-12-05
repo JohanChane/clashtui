@@ -55,7 +55,7 @@ pub fn resolve_core_proxy_port(core: CoreType) -> Result<u16> {
         .context("Cannot query target core proxy port")?;
     let paths = &CONFIG.cfg_file.section(core).core;
     let singbox_config = (core == CoreType::Singbox && !paths.config_path.is_empty())
-        .then(|| resolve_config_path(&config::config_dir_path(), &paths.config_path));
+        .then(|| resolve_config_path(config::root(), &paths.config_path));
     resolve_proxy_port_from_response(core, &response, singbox_config.as_deref())
 }
 
@@ -233,8 +233,8 @@ fn present_cli_result(core: CoreType, id: &str, result: ActionResult) -> Result<
 }
 
 pub fn execute_current(id: &str) -> Result<String> {
-    let core = CONFIG.core_type();
-    let config = scripts::config::load(&config::config_dir_path())?;
+    let core = CONFIG.current_core();
+    let config = scripts::config::load(config::root())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let result = execute_script(
         &config,
@@ -247,7 +247,7 @@ pub fn execute_current(id: &str) -> Result<String> {
 }
 
 pub fn reload_core_cli(core: CoreType, out_path: &Path) -> Result<bool> {
-    let loaded = scripts::config::load(&config::config_dir_path());
+    let loaded = scripts::config::load(config::root());
     let cancel = Arc::new(AtomicBool::new(false));
     let outcome = reload_core_if_running(
         core,

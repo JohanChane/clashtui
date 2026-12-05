@@ -1,6 +1,6 @@
 //! External HTTP client helpers for subscription downloads, provider fetches, and URL parsing.
 
-use crate::config::{CONFIG, CoreType};
+use crate::config::CONFIG;
 
 const DEFAULT_TIMEOUT: u64 = 5;
 const HEADER_USER_AGENT: &str = "user-agent";
@@ -13,13 +13,7 @@ fn timeout_secs() -> u64 {
 }
 
 fn default_user_agent() -> &'static str {
-    CONFIG.global_ua.as_deref().unwrap_or_else(|| {
-        if CONFIG.core_type() == CoreType::Singbox {
-            "sing-box"
-        } else {
-            "clash.meta"
-        }
-    })
+    CONFIG.user_agent(CONFIG.current_core())
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -85,7 +79,7 @@ fn build_get_request(url: &str, with_proxy: bool) -> Result<minreq::Request> {
         let proxy_addr = CONFIG.proxy_addr_for_core().ok_or_else(|| {
             minreq::Error::IoError(std::io::Error::other(format!(
                 "No proxy port configured for {}",
-                CONFIG.core_type()
+                CONFIG.current_core()
             )))
         })?;
         req = req.with_proxy(minreq::Proxy::new(proxy_addr)?);

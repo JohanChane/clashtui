@@ -136,7 +136,7 @@ pub(super) fn dedup_mihomo_proxy_names(
 }
 
 pub fn get_all_templates() -> std::io::Result<Vec<String>> {
-    let dir = crate::config::templates_dir(CONFIG.core_type());
+    let dir = crate::config::templates_dir(CONFIG.current_core());
     Ok(std::fs::read_dir(dir)?
         .collect::<std::io::Result<Vec<std::fs::DirEntry>>>()?
         .into_iter()
@@ -151,7 +151,7 @@ pub fn get_all_templates() -> std::io::Result<Vec<String>> {
 /// Falls back to the legacy `template_proxy_providers.yaml` if the template
 /// file does not have a `clashtui.proxy_provider_groups` key.
 pub fn read_template_ppg(template_name: &str) -> anyhow::Result<ProxyProviderGroups> {
-    let path = crate::config::templates_dir(CONFIG.core_type()).join(template_name);
+    let path = crate::config::templates_dir(CONFIG.current_core()).join(template_name);
     let content = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read template: {}", path.display()))?;
     if content.trim().is_empty() {
@@ -182,7 +182,7 @@ pub fn read_template_ppg(template_name: &str) -> anyhow::Result<ProxyProviderGro
 
 /// Read proxy-provider groups from the standalone `template_proxy_providers.yaml`.
 fn read_legacy_template_proxy_providers() -> anyhow::Result<ProxyProviderGroups> {
-    let path = crate::config::core_data_dir(crate::config::CONFIG.core_type())
+    let path = crate::config::core_data_dir(crate::config::CONFIG.current_core())
         .join("template_proxy_providers.yaml");
     if !path.exists() {
         return Ok(ProxyProviderGroups::new());
@@ -211,7 +211,7 @@ fn read_legacy_template_proxy_providers() -> anyhow::Result<ProxyProviderGroups>
 
 /// Read `clashtui.proxy_provider_groups` from a generated profile file in `profiles/`.
 pub fn read_profile_ppg(profile_name: &str) -> anyhow::Result<ProxyProviderGroups> {
-    let core = CONFIG.core_type();
+    let core = CONFIG.current_core();
     let path =
         crate::config::profiles_dir(core).join(format!("{profile_name}.{}", core.profile_ext()));
     if !path.exists() {
@@ -271,7 +271,7 @@ pub fn check_template_ppg_availability(
         return Ok(());
     }
 
-    let is_singbox = crate::config::CONFIG.core_type() == crate::config::CoreType::Singbox;
+    let is_singbox = profile.core == crate::config::CoreType::Singbox;
     let _tpl_name = std::path::Path::new(template)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -328,14 +328,13 @@ pub fn apply_template(template_name: &str, profile_name: &str) -> anyhow::Result
     let tmp_path = output_path.with_extension("yaml.tmp");
     serde_yml::to_writer(std::fs::File::create(&tmp_path)?, &gened)?;
     std::fs::rename(&tmp_path, &output_path)?;
-    let mut pm = pm!();
-    pm.insert(
+    CONFIG.upsert_profile(
+        CoreType::Mihomo,
         profile_name,
         ProfileType::Template {
             template: template_name.to_owned(),
         },
-    );
-    pm.to_file()?;
+    )?;
     Ok(())
 }
 
@@ -363,14 +362,13 @@ pub async fn apply_template_singbox(
     let file = std::fs::File::create(&tmp_path)?;
     serde_json::to_writer_pretty(file, &gened)?;
     std::fs::rename(&tmp_path, &output_path)?;
-    let mut pm = pm!();
-    pm.insert(
+    CONFIG.upsert_profile(
+        CoreType::Singbox,
         profile_name,
         ProfileType::Template {
             template: template_name.to_owned(),
         },
-    );
-    pm.to_file()?;
+    )?;
     Ok(())
 }
 

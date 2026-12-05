@@ -129,7 +129,7 @@ pub(in crate::tui) fn keymaps() -> &'static Keymaps {
 pub fn load() -> anyhow::Result<()> {
     use anyhow::Context;
     let path = crate::config::keymap_path();
-    let core = match crate::config::CONFIG.core_type() {
+    let core = match crate::config::CONFIG.current_core() {
         crate::config::CoreType::Mihomo => "mihomo",
         crate::config::CoreType::Singbox => "sing-box",
     };

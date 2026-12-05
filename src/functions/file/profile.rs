@@ -10,12 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod db {
     use super::*;
+    use crate::config::CONFIG;
 
     pub fn create(name: impl AsRef<str>, url: impl AsRef<str>) -> anyhow::Result<Profile> {
-        let mut pm = pm!();
-        pm.insert(&name, ProfileType::Url(url.as_ref().to_owned()));
-        pm.to_file()?;
-        Ok(pm.get(name).unwrap())
+        CONFIG.upsert_profile(
+            CONFIG.current_core(),
+            name.as_ref(),
+            ProfileType::Url(url.as_ref().to_owned()),
+        )
     }
     pub fn remove(pf: Profile) -> anyhow::Result<()> {
         let path = pf.local_path();
@@ -24,50 +26,34 @@ pub mod db {
         {
             log::warn!("Failed to remove profile file {}: {e}", path.display());
         }
-        let mut pm = pm!();
-        pm.remove(pf.name);
-        pm.to_file()
+        CONFIG.remove_profile(pf.core, &pf.name)?;
+        Ok(())
     }
     pub fn get(name: impl AsRef<str>) -> Option<Profile> {
-        pm!().get(name)
+        CONFIG.profile(CONFIG.current_core(), name.as_ref())
     }
     pub fn get_all() -> Vec<Profile> {
-        let pm = pm!();
-        pm.all_for_core()
-            .into_iter()
-            .map(|k| pm.get(k).unwrap())
-            .collect()
+        CONFIG.profiles(CONFIG.current_core())
     }
-    pub fn get_current() -> Profile {
-        let pm = pm!();
-        pm.get_current().unwrap_or_else(|| Profile {
-            core: pm.core_type,
-            ..Default::default()
-        })
+    pub fn get_current() -> Option<Profile> {
+        CONFIG.current_profile(CONFIG.current_core())
     }
     pub fn set_current(pf: Profile) -> anyhow::Result<()> {
-        let mut pm = pm!();
-        pm.set_current(pf);
-        pm.to_file()
+        CONFIG.select_profile_in_db(pf.core, &pf.name)
     }
     pub fn toggle_no_pp(name: impl AsRef<str>) -> anyhow::Result<bool> {
-        let mut pm = pm!();
-        let current = pm.get(name.as_ref()).map(|pf| pf.no_pp).unwrap_or(false);
-        let new = !current;
-        pm.set_no_pp(name.as_ref(), new);
-        pm.to_file()?;
-        Ok(new)
+        let core = CONFIG.current_core();
+        let updated = CONFIG.update_profile_flags(core, name.as_ref(), |data| {
+            data.no_pp = !data.no_pp;
+        })?;
+        Ok(updated.is_some_and(|pf| pf.no_pp))
     }
     pub fn toggle_update_with_proxy(name: impl AsRef<str>) -> anyhow::Result<bool> {
-        let mut pm = pm!();
-        let current = pm
-            .get(name.as_ref())
-            .map(|pf| pf.update_with_proxy)
-            .unwrap_or(false);
-        let new = !current;
-        pm.set_update_with_proxy(name.as_ref(), new);
-        pm.to_file()?;
-        Ok(new)
+        let core = CONFIG.current_core();
+        let updated = CONFIG.update_profile_flags(core, name.as_ref(), |data| {
+            data.update_with_proxy = !data.update_with_proxy;
+        })?;
+        Ok(updated.is_some_and(|pf| pf.update_with_proxy))
     }
 }
 
@@ -76,7 +62,7 @@ pub fn import_profile_from_file(source_path: &str, profile_name: &str) -> anyhow
     anyhow::ensure!(source.exists(), "Source file not found: {source_path}");
     anyhow::ensure!(source.is_file(), "Source path is not a file: {source_path}");
 
-    let core = crate::config::CONFIG.core_type();
+    let core = crate::config::CONFIG.current_core();
     if core == CoreType::Singbox {
         return import_singbox_profile(source, profile_name);
     }
@@ -103,10 +89,7 @@ pub fn import_profile_from_file(source_path: &str, profile_name: &str) -> anyhow
     }
     std::fs::copy(source, &dest)?;
 
-    let mut pm = pm!();
-    pm.insert(profile_name, ProfileType::File);
-    pm.to_file()?;
-    Ok(pm.get(profile_name).unwrap())
+    crate::config::CONFIG.upsert_profile(CoreType::Mihomo, profile_name, ProfileType::File)
 }
 
 fn import_singbox_profile(source: &Path, profile_name: &str) -> anyhow::Result<Profile> {
@@ -127,10 +110,7 @@ fn import_singbox_profile(source: &Path, profile_name: &str) -> anyhow::Result<P
     }
     std::fs::copy(source, &dest)?;
 
-    let mut pm = pm!();
-    pm.insert(profile_name, ProfileType::File);
-    pm.to_file()?;
-    Ok(pm.get(profile_name).unwrap())
+    crate::config::CONFIG.upsert_profile(CoreType::Singbox, profile_name, ProfileType::File)
 }
 
 pub struct UpdateResult {
@@ -177,7 +157,11 @@ pub async fn update_profile_files(
 pub async fn update_profile(profile: Profile, with_proxy: bool) -> anyhow::Result<UpdateResult> {
     let net_updates = update_profile_files(&profile, with_proxy).await?;
     let name = profile.name.clone();
-    let selection = if db::get_current().name == name {
+    let selection = if crate::config::CONFIG
+        .current_profile_name(profile.core)
+        .as_deref()
+        == Some(name.as_str())
+    {
         Some(select_profile(profile).await)
     } else {
         None
@@ -238,7 +222,7 @@ async fn update_template_profile(
     );
 
     let groups = super::template::read_profile_ppg(&profile.name).unwrap_or_default();
-    let is_singbox = crate::config::CONFIG.core_type() == CoreType::Singbox;
+    let is_singbox = profile.core == CoreType::Singbox;
     let mut statuses: Vec<NetResourceUpdate> = Vec::new();
 
     if is_singbox {
@@ -690,19 +674,19 @@ mod tests {
                             "route": {"final": "direct"}, "clashtui": {"test": true}}),
                     ),
                 };
-                crate::config::CONFIG.set_core_type_for_test(core);
-                {
-                    let mut data = crate::config::CONFIG.data.lock().unwrap();
-                    data.insert("repair", ProfileType::File);
-                }
-                let profile = db::get("repair").unwrap();
+                let profile = crate::config::CONFIG
+                    .upsert_profile(core, "repair", ProfileType::File)
+                    .unwrap();
                 std::fs::create_dir_all(source.parent().unwrap()).unwrap();
                 std::fs::write(&source, content.to_string()).unwrap();
                 assert!(!target.exists());
                 let result = select_profile(profile.clone()).await.unwrap();
                 assert_eq!(result, SelectionOutcome::Saved);
                 assert!(target.exists());
-                assert_eq!(db::get_current().name, "repair");
+                assert_eq!(
+                    crate::config::CONFIG.current_profile_name(core).as_deref(),
+                    Some("repair")
+                );
 
                 let saved: serde_json::Value =
                     serde_yml::from_slice(&std::fs::read(&target).unwrap()).unwrap();
@@ -967,26 +951,28 @@ esac
                     "mihomo-reloaded\nsingbox-reloaded\n",
                 ),
             ] {
-                crate::config::CONFIG.set_core_type_for_test(core);
-                {
-                    let mut data = crate::config::CONFIG.data.lock().unwrap();
-                    data.insert("good", ProfileType::File);
-                    data.insert("bad", ProfileType::File);
-                    data.to_file().unwrap();
-                }
+                let good = crate::config::CONFIG
+                    .upsert_profile(core, "good", ProfileType::File)
+                    .unwrap();
+                let bad = crate::config::CONFIG
+                    .upsert_profile(core, "bad", ProfileType::File)
+                    .unwrap();
 
                 // 1. Failing binary check leaves runtime config and clashtui.db untouched.
                 std::fs::write(&status_file, "active\n").unwrap();
-                let err = select_profile(db::get("bad").unwrap()).await.unwrap_err();
+                let err = select_profile(bad).await.unwrap_err();
                 assert!(format!("{err:#}").contains("invalid profile content"));
                 assert_eq!(std::fs::read_to_string(target).unwrap(), expected_old);
-                assert_eq!(db::get_current().name, "Unknown");
+                assert_eq!(crate::config::CONFIG.current_profile_name(core), None);
 
                 // 2. Inactive service: validates, writes atomically preserving 0o640, skips reload.
                 std::fs::write(&status_file, "inactive\n").unwrap();
-                let outcome = select_profile(db::get("good").unwrap()).await.unwrap();
+                let outcome = select_profile(good.clone()).await.unwrap();
                 assert_eq!(outcome, SelectionOutcome::Saved);
-                assert_eq!(db::get_current().name, "good");
+                assert_eq!(
+                    crate::config::CONFIG.current_profile_name(core).as_deref(),
+                    Some("good")
+                );
                 let mode = std::fs::metadata(target).unwrap().permissions().mode() & 0o777;
                 assert_eq!(
                     mode, 0o640,
@@ -995,7 +981,7 @@ esac
 
                 // 3. Active service: validates, writes, and reloads running core.
                 std::fs::write(&status_file, "active\n").unwrap();
-                let outcome = select_profile(db::get("good").unwrap()).await.unwrap();
+                let outcome = select_profile(good).await.unwrap();
                 assert_eq!(outcome, SelectionOutcome::Reloaded);
                 assert_eq!(
                     std::fs::read_to_string(&reload_log).unwrap(),

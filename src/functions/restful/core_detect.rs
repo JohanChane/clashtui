@@ -50,7 +50,7 @@ pub fn probe_core(core: crate::config::CoreType) -> Result<(crate::config::CoreT
 
 /// Probe `GET /version` for the currently selected core.
 pub fn probe() -> Result<(crate::config::CoreType, String)> {
-    probe_core(CONFIG.core_type())
+    probe_core(CONFIG.current_core())
 }
 
 #[cfg(test)]

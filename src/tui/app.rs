@@ -36,7 +36,7 @@ pub struct App {
 impl App {
     fn new() -> Self {
         let scripts = std::sync::Arc::new(
-            crate::scripts::config::load(&crate::config::config_dir_path())
+            crate::scripts::config::load(crate::config::root())
                 .map_err(|error| format!("{error:#}")),
         );
         if let Err(error) = scripts.as_ref() {

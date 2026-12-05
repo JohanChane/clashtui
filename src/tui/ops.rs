@@ -39,7 +39,7 @@ pub(in crate::tui) mod profile {
         let net_updates = file_profile::update_profile_files(&profile, with_proxy).await?;
         let name = profile.name.clone();
         emit(FileEvent::ProfilesChanged);
-        if file_profile::db::get_current().name == name {
+        if file_profile::db::get_current().is_some_and(|cur| cur.name == name) {
             emit(FileEvent::ActiveProfileUpdated(profile));
         }
         Ok(UpdateResult {

@@ -1,4 +1,6 @@
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 use crate::config::CoreType;
 
@@ -13,18 +15,6 @@ pub struct Profile {
     pub dtype: ProfileType,
     pub no_pp: bool,
     pub update_with_proxy: bool,
-}
-
-impl Default for Profile {
-    fn default() -> Self {
-        Self {
-            core: CoreType::default(),
-            name: "Unknown".into(),
-            dtype: ProfileType::File,
-            no_pp: false,
-            update_with_proxy: false,
-        }
-    }
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -89,9 +79,6 @@ pub struct ProfileManager {
     pub mihomo: CoreProfileData,
     #[serde(default)]
     pub singbox: CoreProfileData,
-    /// Persist this selection while the current session keeps using its original core.
-    #[serde(skip)]
-    next_core_type: Option<CoreType>,
 }
 
 impl ProfileManager {
@@ -109,47 +96,36 @@ impl ProfileManager {
         }
     }
 
-    pub fn to_file(&self) -> anyhow::Result<()> {
-        self.save_to(&super::config_dir_path().join(super::defs::DATA_FILE))
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        super::fs::write_yaml_atomic(path, self)
     }
 
-    pub fn switch_core(&mut self, core: CoreType) -> anyhow::Result<()> {
-        self.switch_core_at(core, &super::config_dir_path().join(super::defs::DATA_FILE))
-    }
-
-    fn switch_core_at(&mut self, core: CoreType, path: &std::path::Path) -> anyhow::Result<()> {
-        let mut next = self.clone();
-        next.next_core_type = Some(core);
-        next.save_to(path)?;
-        // Background saves and the final exit save must retain the new selection.
-        self.next_core_type = Some(core);
+    /// Persist a core switch for the next session without mutating in-memory state on failure.
+    pub fn switch_next_core(&mut self, dst: CoreType, path: &Path) -> Result<()> {
+        let prev = self.core_type;
+        self.core_type = dst;
+        if let Err(err) = self.save_to(path) {
+            self.core_type = prev;
+            return Err(err);
+        }
         Ok(())
     }
 
-    fn save_to(&self, path: &std::path::Path) -> anyhow::Result<()> {
-        use anyhow::Context;
-
-        if path.is_dir() {
-            anyhow::bail!("Refusing to overwrite directory {}", path.display());
-        }
-        let mut snapshot = self.clone();
-        snapshot.core_type = self.next_core_type.unwrap_or(self.core_type);
-        let text = serde_yml::to_string(&snapshot)?;
-        super::fs::atomic_write(path, text.as_bytes())
-            .with_context(|| format!("Failed to save {}", path.display()))
-    }
-
-    pub fn insert<S: AsRef<str>>(&mut self, name: S, dtype: ProfileType) -> Option<Profile> {
-        let core = self.core_type;
+    pub fn upsert<S: AsRef<str>>(
+        &mut self,
+        core: CoreType,
+        name: S,
+        dtype: ProfileType,
+    ) -> Profile {
         let key = name.as_ref().to_owned();
+        let data = ProfileData::new(dtype);
         self.section_mut(core)
             .profiles
-            .insert(key.clone(), ProfileData::new(dtype))
-            .map(|data| data.into_profile(core, key))
+            .insert(key.clone(), data.clone());
+        data.into_profile(core, key)
     }
 
-    pub fn get<S: AsRef<str>>(&self, name: S) -> Option<Profile> {
-        let core = self.core_type;
+    pub fn get<S: AsRef<str>>(&self, core: CoreType, name: S) -> Option<Profile> {
         let name = name.as_ref();
         self.section(core)
             .profiles
@@ -158,31 +134,33 @@ impl ProfileManager {
             .map(|data| data.into_profile(core, name.to_owned()))
     }
 
-    /// Return profile names for the active core only.
-    pub fn all_for_core(&self) -> Vec<String> {
-        self.section(self.core_type)
+    /// Return all profiles for the given core.
+    pub fn all_for_core(&self, core: CoreType) -> Vec<Profile> {
+        self.section(core)
             .profiles
-            .keys()
-            .cloned()
+            .iter()
+            .map(|(name, data)| data.clone().into_profile(core, name.clone()))
             .collect()
     }
 
-    pub fn remove<S: AsRef<str>>(&mut self, name: S) -> Option<Profile> {
-        let core = self.core_type;
+    pub fn remove<S: AsRef<str>>(&mut self, core: CoreType, name: S) -> Option<Profile> {
         let name = name.as_ref();
-        self.section_mut(core)
+        let section = self.section_mut(core);
+        if section.cur_profile.as_deref() == Some(name) {
+            section.cur_profile = None;
+        }
+        section
             .profiles
             .remove(name)
             .map(|data| data.into_profile(core, name.to_owned()))
     }
 
-    pub fn get_current(&self) -> Option<Profile> {
-        let name = self.section(self.core_type).cur_profile.as_ref()?;
-        self.get(name)
+    pub fn get_current(&self, core: CoreType) -> Option<Profile> {
+        let name = self.section(core).cur_profile.as_ref()?;
+        self.get(core, name)
     }
 
-    pub fn cur_profile_name(&self) -> Option<&str> {
-        let core = self.core_type;
+    pub fn cur_profile_name(&self, core: CoreType) -> Option<&str> {
         let name = self.section(core).cur_profile.as_deref()?;
         self.section(core)
             .profiles
@@ -190,30 +168,24 @@ impl ProfileManager {
             .then_some(name)
     }
 
-    pub fn set_current(&mut self, pf: Profile) {
-        assert_eq!(pf.core, self.core_type, "Profile core mismatch");
-        assert!(
-            self.get(&pf.name).is_some(),
-            "Selected profile not found in database"
+    pub fn set_current(&mut self, core: CoreType, name: &str) -> Result<()> {
+        ensure!(
+            self.section(core).profiles.contains_key(name),
+            "Selected profile '{name}' not found in {core} database"
         );
-        self.section_mut(self.core_type).cur_profile = Some(pf.name);
+        self.section_mut(core).cur_profile = Some(name.to_owned());
+        Ok(())
     }
 
-    fn get_mut(&mut self, name: &str) -> Option<&mut ProfileData> {
-        let core = self.core_type;
-        self.section_mut(core).profiles.get_mut(name)
-    }
-
-    pub fn set_no_pp<S: AsRef<str>>(&mut self, name: S, no_pp: bool) {
-        if let Some(data) = self.get_mut(name.as_ref()) {
-            data.no_pp = no_pp;
-        }
-    }
-
-    pub fn set_update_with_proxy<S: AsRef<str>>(&mut self, name: S, val: bool) {
-        if let Some(data) = self.get_mut(name.as_ref()) {
-            data.update_with_proxy = val;
-        }
+    pub fn update_flags(
+        &mut self,
+        core: CoreType,
+        name: &str,
+        f: impl FnOnce(&mut ProfileData),
+    ) -> Option<Profile> {
+        let data = self.section_mut(core).profiles.get_mut(name)?;
+        f(data);
+        Some(data.clone().into_profile(core, name.to_owned()))
     }
 }
 
@@ -222,7 +194,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switch_core_persists_without_changing_runtime_and_survives_later_saves() {
+    fn switch_next_core_persists_and_survives_later_saves() {
         let root = std::env::temp_dir().join(format!("clashtui-switch-{}", fastrand::u64(..)));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("clashtui.db");
@@ -234,19 +206,22 @@ mod tests {
                 core_type: src,
                 ..Default::default()
             };
-            db.mihomo.cur_profile = Some("mihomo.yaml".into());
-            db.singbox.cur_profile = Some("singbox.json".into());
+            db.upsert(CoreType::Mihomo, "mihomo.yaml", ProfileType::File);
+            db.set_current(CoreType::Mihomo, "mihomo.yaml").unwrap();
+            db.upsert(CoreType::Singbox, "singbox.json", ProfileType::File);
+            db.set_current(CoreType::Singbox, "singbox.json").unwrap();
             db.save_to(&path).unwrap();
-            db.switch_core_at(dst, &path).unwrap();
-            assert_eq!(db.core_type, src);
-            db.insert("later-save", ProfileType::File);
+
+            db.switch_next_core(dst, &path).unwrap();
+            assert_eq!(db.core_type, dst);
+
+            db.upsert(src, "later-save", ProfileType::File);
             db.save_to(&path).unwrap();
             let saved: ProfileManager =
                 serde_yml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(saved.core_type, dst);
             assert_eq!(saved.mihomo, db.mihomo);
             assert_eq!(saved.singbox, db.singbox);
-            assert!(saved.next_core_type.is_none());
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -261,9 +236,8 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let blocked = root.join("blocked");
         std::fs::create_dir(&blocked).unwrap();
-        assert!(db.switch_core_at(CoreType::Singbox, &blocked).is_err());
+        assert!(db.switch_next_core(CoreType::Singbox, &blocked).is_err());
         assert_eq!(db.core_type, CoreType::Mihomo);
-        assert!(db.next_core_type.is_none());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
         db.save_to(&path).unwrap();
@@ -274,25 +248,39 @@ mod tests {
     #[test]
     fn profile_manager_roundtrip_flag_toggles_and_core_isolation() {
         let mut db = ProfileManager::default();
-        db.insert("shared", ProfileType::File);
-        db.insert("pf2", ProfileType::Url("https://example.com".into()));
-        db.insert(
+        db.upsert(CoreType::Mihomo, "shared", ProfileType::File);
+        db.upsert(
+            CoreType::Mihomo,
+            "pf2",
+            ProfileType::Url("https://example.com".into()),
+        );
+        db.upsert(
+            CoreType::Mihomo,
             "pf3",
             ProfileType::Template {
                 template: "my-tpl.yaml".into(),
             },
         );
-        db.set_no_pp("shared", true);
-        db.set_update_with_proxy("pf2", true);
-        assert_eq!(db.get("shared").unwrap().core, CoreType::Mihomo);
-        assert!(db.get("shared").unwrap().no_pp);
-        assert!(db.get("pf2").unwrap().update_with_proxy);
+        db.update_flags(CoreType::Mihomo, "shared", |d| d.no_pp = true);
+        db.update_flags(CoreType::Mihomo, "pf2", |d| d.update_with_proxy = true);
+        assert_eq!(
+            db.get(CoreType::Mihomo, "shared").unwrap().core,
+            CoreType::Mihomo
+        );
+        assert!(db.get(CoreType::Mihomo, "shared").unwrap().no_pp);
+        assert!(db.get(CoreType::Mihomo, "pf2").unwrap().update_with_proxy);
+
+        // Missing profile returns error instead of panicking.
+        assert!(db.set_current(CoreType::Mihomo, "missing").is_err());
 
         // Same profile name in sing-box is isolated from Mihomo.
-        db.core_type = CoreType::Singbox;
-        assert!(db.get("shared").is_none());
-        db.insert("shared", ProfileType::Url("https://sb.example.com".into()));
-        let sb_shared = db.get("shared").unwrap();
+        assert!(db.get(CoreType::Singbox, "shared").is_none());
+        db.upsert(
+            CoreType::Singbox,
+            "shared",
+            ProfileType::Url("https://sb.example.com".into()),
+        );
+        let sb_shared = db.get(CoreType::Singbox, "shared").unwrap();
         assert_eq!(sb_shared.core, CoreType::Singbox);
         assert_eq!(
             sb_shared.dtype,
@@ -300,9 +288,11 @@ mod tests {
         );
         assert!(!sb_shared.no_pp);
 
-        db.core_type = CoreType::Mihomo;
-        assert_eq!(db.get("shared").unwrap().dtype, ProfileType::File);
-        assert!(db.get("shared").unwrap().no_pp);
+        assert_eq!(
+            db.get(CoreType::Mihomo, "shared").unwrap().dtype,
+            ProfileType::File
+        );
+        assert!(db.get(CoreType::Mihomo, "shared").unwrap().no_pp);
 
         let serialized = serde_yml::to_string(&db).unwrap();
         let deser: ProfileManager = serde_yml::from_str(&serialized).unwrap();
@@ -312,7 +302,7 @@ mod tests {
             "core_type: mihomo\nmihomo:\n  profiles:\n    pf1: {dtype: File}\n",
         )
         .unwrap();
-        let pf1 = minimal.get("pf1").unwrap();
+        let pf1 = minimal.get(CoreType::Mihomo, "pf1").unwrap();
         assert_eq!(pf1.core, CoreType::Mihomo);
         assert!(!pf1.no_pp);
         assert!(!pf1.update_with_proxy);

@@ -28,7 +28,7 @@ fn init_logger(cli_mode: bool, verbose: u8) -> anyhow::Result<()> {
             .target(env_logger::Target::Stderr)
             .init();
     } else {
-        let log_path = config::config_dir_path().join("clashtui.log");
+        let log_path = config::root().join("clashtui.log");
         let log_file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

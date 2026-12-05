@@ -60,7 +60,7 @@ impl GlobalAction {
         commands: &mut crate::tui::commands::Commands,
     ) -> anyhow::Result<()> {
         use crate::{config::CONFIG, scripts::ActionRequest};
-        let core = CONFIG.core_type();
+        let core = CONFIG.current_core();
         match self {
             Self::OpenClashtuiCoreDir => {
                 let dir = crate::config::core_data_dir(core);
