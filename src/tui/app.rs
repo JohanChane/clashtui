@@ -4,9 +4,9 @@ mod hub;
 use hub::Hub;
 
 use super::*;
-#[cfg(test)]
-pub(in crate::tui) use actions::TabTarget;
 pub(in crate::tui) use actions::{AppAction, km};
+#[cfg(test)]
+pub(in crate::tui) use actions::{GlobalAction, TabTarget};
 use bus::{UiBus, UiMsg, UiTx};
 use popup::{Confirm, PopUp};
 use std::sync::Arc;

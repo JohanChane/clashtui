@@ -464,44 +464,27 @@ pub(crate) fn reload_core_cli(
 mod tests {
     use super::*;
     use crate::command::{CapturedOutput, CommandErrorKind};
+    use crate::test_support::{TempDir, exit_status};
 
     fn load_script_config(json: &str) -> ScriptConfig {
-        let dir = std::env::temp_dir().join(format!(
-            "clashtui-svc-test-{}-{}",
-            std::process::id(),
-            fastrand::u64(..)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
-        std::fs::write(dir.join(scripts::config::FILE_NAME), json).unwrap();
-        let config = scripts::config::load(&dir).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        config
+        scripts::config::parse(&std::env::temp_dir(), json).unwrap()
     }
 
     fn stop_result(success: bool) -> ActionResult {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
         ActionResult::Completed {
             display: OutputMode::Show,
             process: Ok(ProcessOutput {
-                status: std::process::ExitStatus::from_raw(if success { 0 } else { 256 }),
+                status: exit_status(if success { 0 } else { 1 }),
                 captured: CapturedOutput::default(),
             }),
         }
     }
 
     fn ok_completed() -> ActionResult {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
         ActionResult::Completed {
             display: OutputMode::Silent,
             process: Ok(ProcessOutput {
-                status: std::process::ExitStatus::from_raw(0),
+                status: exit_status(0),
                 captured: CapturedOutput::default(),
             }),
         }
@@ -530,8 +513,7 @@ mod tests {
 
     #[test]
     fn resolve_proxy_endpoint_prefers_live_then_inbounds_then_configured_addr() {
-        let dir = std::env::temp_dir().join(format!("clashtui-var-port-{}", fastrand::u32(..)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("clashtui-var-port");
         let cfg = dir.join("config.json");
         std::fs::write(
             &cfg,
@@ -606,8 +588,6 @@ mod tests {
             resolve_proxy_endpoint_with(CoreType::Singbox, || zero_api.clone(), None, None)
                 .is_err()
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1010,22 +990,10 @@ mod tests {
 
     #[test]
     fn present_cli_result_handles_error_only_success_and_failure() {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
-        let status = |code: i32| {
-            #[cfg(unix)]
-            let raw = code << 8;
-            #[cfg(windows)]
-            let raw = code as u32;
-            std::process::ExitStatus::from_raw(raw)
-        };
-
         let ok = ActionResult::Completed {
             display: OutputMode::ErrorOnly,
             process: Ok(ProcessOutput {
-                status: status(0),
+                status: exit_status(0),
                 captured: CapturedOutput {
                     stdout: b"ok output".to_vec(),
                     stderr: b"ok warning".to_vec(),
@@ -1042,7 +1010,7 @@ mod tests {
             let failed = ActionResult::Completed {
                 display,
                 process: Ok(ProcessOutput {
-                    status: status(1),
+                    status: exit_status(1),
                     captured: CapturedOutput {
                         stdout: b"out\x1b[31m".to_vec(),
                         stderr: b"service failed".to_vec(),

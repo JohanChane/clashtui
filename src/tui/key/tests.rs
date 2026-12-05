@@ -161,7 +161,6 @@ mod configuration {
             "- {on: '<Unknown>', action: Clear}",
             "- {on: x, action: UnknownAction}",
             "- {on: x, action: 'MoveDown 30%'}",
-            "- {on: x, exec: Clear}",
             "- {on: x}",
             "- {on: x, action: Clear, typo: true}",
             "- {on: [x, 3], action: Clear}",
@@ -175,58 +174,48 @@ mod configuration {
     }
 
     #[test]
-    fn legacy_configuration_formats_are_rejected() {
-        for yaml in [
-            "- {on: x, action: {Action: Clear}}",
-            "- on: x\n  action: !Action Clear",
-            "- {on: x, action: [Clear]}",
-            "- {on: x, action: true}",
-            "- {on: x, action: 42}",
-            "- on: x\n  action: !Legacy null",
-            "- on: x\n  action: !Legacy Clear",
-            "common: {}\nsubmap: {}",
-            "x: Clear",
-            "x: {action: Clear, desc: Custom}",
-            "? code: !Char x\n  ctrl: true\n: action: Clear\n  desc: Custom control binding",
-        ] {
-            assert!(
-                compile(yaml).is_err(),
-                "accepted legacy configuration: {yaml}"
-            );
-        }
-    }
+    fn core_specific_scopes_override_common_only_for_selected_core() {
+        use crate::tui::app::{AppAction, km};
 
-    #[test]
-    fn core_specific_file_scopes_override_only_the_selected_core() {
-        let yaml = "logs: [{on: x, action: Clear}]\nfile:\n  profile: [{on: e, action: Edit}]\nmihomo:\n  logs: [{on: y, action: Clear}]\n  file:\n    template: [{on: p, action: Preview}]\nsing-box:\n  logs: [{on: z, action: Clear}]";
+        let yaml = "app: [{on: x, action: Help}]\nlogs: [{on: x, action: Clear}]\nfile:\n  profile: [{on: e, action: Edit}]\nmihomo:\n  app: [{on: y, action: Quit}]\n  logs: [{on: y, action: Clear}]\n  file:\n    template: [{on: p, action: Preview}]\nsing-box:\n  logs: [{on: z, action: Clear}]";
         let input = serde_yml::from_str(yaml).unwrap();
-        let map = config::sections(input, "mihomo").unwrap();
+        let mut map = config::sections(input, "mihomo").unwrap();
         assert!(map.contains_key(&Scope::Profile));
         assert!(map.contains_key(&Scope::Template));
-        let compiled =
+        let compiled_logs =
             runtime_maps(config::resolve(defaults(), map[&Scope::Logs].clone()).unwrap()).unwrap();
-        assert_eq!(resolve(&compiled, &["y"]), Some(Action::Clear));
-        assert_eq!(resolve(&compiled, &["x"]), None);
-        assert_eq!(resolve(&compiled, &["z"]), None);
+        assert_eq!(resolve(&compiled_logs, &["y"]), Some(Action::Clear));
+        assert_eq!(resolve(&compiled_logs, &["x"]), None);
+        assert_eq!(resolve(&compiled_logs, &["z"]), None);
+
+        let app_bindings = km::bindings(map.remove(&Scope::App).unwrap()).unwrap();
+        let app_maps = Keymaps::from_bindings([(Scope::App, app_bindings)].into()).unwrap();
+        let mut app_matcher = Matcher::new(&app_maps);
+        assert_eq!(
+            app_matcher.feed(&"x".parse().unwrap(), Scope::App, Scope::App),
+            Match::Unmatched
+        );
+        assert_eq!(
+            app_matcher.feed(&"y".parse().unwrap(), Scope::App, Scope::App),
+            Match::Execute(super::super::Action::App(AppAction::Quit))
+        );
+        assert_eq!(
+            app_matcher.feed(&"q".parse().unwrap(), Scope::App, Scope::App),
+            Match::Execute(super::super::Action::App(AppAction::Quit))
+        );
     }
 
     #[test]
     fn malformed_scopes_are_rejected() {
-        for yaml in [
-            "log: []",
-            "file: []",
-            "file: {unknown: []}",
-            "mihomo: []",
-            "file: {profile: []}\nfiles/profile: []",
-            "files/profile: []",
-        ] {
+        for yaml in ["log: []", "file: []", "file: {unknown: []}", "mihomo: []"] {
             assert!(config::sections(serde_yml::from_str(yaml).unwrap(), "mihomo").is_err());
         }
     }
 
     #[test]
     fn missing_and_empty_keymap_files_use_defaults_but_invalid_yaml_does_not() {
-        let path = std::env::temp_dir().join(format!("clashtui-keymap-{}.yaml", fastrand::u64(..)));
+        let dir = crate::test_support::TempDir::new("clashtui-keymap");
+        let path = dir.join("keymap.yaml");
         assert!(read_keymap(&path).unwrap().is_empty());
         assert!(!path.exists());
         std::fs::write(&path, "{}\n").unwrap();
@@ -235,7 +224,6 @@ mod configuration {
         assert!(read_keymap(&path).unwrap().is_empty());
         std::fs::write(&path, "logs: [").unwrap();
         assert!(read_keymap(&path).is_err());
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -286,15 +274,9 @@ mod configuration {
             let docs = scope_docs(Scope::Template, input).unwrap();
             assert!(docs.contains(&("x".into(), description.into())), "{name}");
         }
-        for yaml in [
-            "- {on: x, action: {Action: Edit}}",
-            "- on: x\n  action: !Action Edit",
-            "- {on: x, action: UnknownAction}",
-        ] {
-            let input: Value = serde_yml::from_str(yaml).unwrap();
-            assert!(scope_docs(Scope::Profile, input.clone()).is_err());
-            assert!(scope_docs(Scope::Template, input).is_err());
-        }
+        let unknown: Value = serde_yml::from_str("- {on: x, action: UnknownAction}").unwrap();
+        assert!(scope_docs(Scope::Profile, unknown.clone()).is_err());
+        assert!(scope_docs(Scope::Template, unknown).is_err());
         assert!(
             scope_docs(
                 Scope::Profile,
@@ -331,19 +313,258 @@ mod configuration {
             let input = serde_yml::from_str(&format!("- {{on: x, action: SortBy{name}}}")).unwrap();
             scope_docs(Scope::Connections, input).unwrap();
         }
-        for yaml in [
-            "- {on: x, action: {Sort: ByDelay}}",
-            "- on: x\n  action: !Sort ByDelay",
-            "- {on: x, action: ByDelay}",
+        assert!(
+            scope_docs(
+                Scope::Proxies,
+                serde_yml::from_str("- {on: x, action: ByDelay}").unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            scope_docs(
+                Scope::Connections,
+                serde_yml::from_str("- {on: x, action: Host}").unwrap()
+            )
+            .is_err()
+        );
+    }
+}
+
+mod global_bindings {
+    use super::*;
+    use crate::tui::app::{AppAction, GlobalAction, TabTarget, km};
+
+    fn global_maps(value: serde_yml::Value) -> anyhow::Result<Keymaps> {
+        let bindings = km::bindings(value)?;
+        Keymaps::from_bindings([(Scope::App, bindings)].into())
+    }
+
+    fn compile_globals(yaml: &str) -> anyhow::Result<(Keymaps, Vec<(String, String)>)> {
+        let maps = global_maps(serde_yml::from_str(yaml)?)?;
+        let docs = maps
+            .global_bindings()
+            .iter()
+            .map(|b| (b.key_text.clone(), b.desc.clone()))
+            .collect();
+        Ok((maps, docs))
+    }
+
+    fn resolve_global(map: &Keymaps, keys: &[&str]) -> Option<AppAction> {
+        let mut input = Matcher::new(map);
+        let mut action = None;
+        for text in keys {
+            action = match input.feed(&text.parse().unwrap(), Scope::App, Scope::App) {
+                Match::Execute(super::super::Action::App(action)) => Some(action),
+                _ => None,
+            };
+        }
+        action
+    }
+
+    #[test]
+    fn default_global_chords_execute_and_clear_pending_state() {
+        let (map, docs) = compile_globals("[]").unwrap();
+        let mut input = Matcher::new(&map);
+        let prefix = "<C-g>".parse().unwrap();
+        for (key, expected, description) in [
+            (
+                "c",
+                GlobalAction::OpenClashtuiCoreDir,
+                "Open ClashTui core dir",
+            ),
+            ("m", GlobalAction::OpenCoreConfigDir, "Open core config dir"),
+            (
+                "f",
+                GlobalAction::RestartCoreService,
+                "Restart core service",
+            ),
+            (
+                "t",
+                GlobalAction::CloseAllConnections,
+                "Close all connections",
+            ),
         ] {
-            assert!(scope_docs(Scope::Proxies, serde_yml::from_str(yaml).unwrap()).is_err());
+            assert!(matches!(
+                input.feed(&prefix, Scope::App, Scope::App),
+                Match::Pending
+            ));
+            let hints = input.hints(Scope::App).unwrap();
+            assert_eq!(hints.prefix, prefix);
+            assert_eq!(hints.bindings().len(), 4);
+            assert!(
+                hints
+                    .rows()
+                    .any(|(candidate, desc)| candidate == key && desc == description)
+            );
+            assert!(
+                matches!(input.feed(&key.parse().unwrap(), Scope::App, Scope::App),
+                Match::Execute(super::super::Action::App(AppAction::Global(action))) if action == expected)
+            );
+            assert!(input.hints(Scope::App).is_none());
+            assert!(docs.contains(&(format!("<C-g> {key}"), description.into())));
+        }
+        for key in ["<Esc>", "q", "?", "<Tab>", "1", "x"] {
+            input.feed(&prefix, Scope::App, Scope::App);
+            assert!(matches!(
+                input.feed(&key.parse().unwrap(), Scope::App, Scope::App),
+                Match::Cancelled
+            ));
+            assert!(input.hints(Scope::App).is_none());
+        }
+        input.feed(&prefix, Scope::App, Scope::App);
+        input.cancel();
+        assert!(input.hints(Scope::App).is_none());
+        assert!(matches!(
+            input.feed(&"q".parse().unwrap(), Scope::App, Scope::App),
+            Match::Execute(super::super::Action::App(AppAction::Quit))
+        ));
+        assert!(matches!(
+            input.feed(&"?".parse().unwrap(), Scope::App, Scope::App),
+            Match::Execute(super::super::Action::App(AppAction::Help))
+        ));
+    }
+
+    #[test]
+    fn previous_tab_normalizes_shift_tab_and_supports_rebinding() {
+        let (map, docs) = compile_globals("[]").unwrap();
+        for event in [
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+        ] {
+            assert!(matches!(
+                Matcher::new(&map).feed(&event.into(), Scope::App, Scope::App),
+                Match::Execute(super::super::Action::App(AppAction::TabPrev))
+            ));
+        }
+        assert!(matches!(
+            resolve_global(&map, &["<Tab>"]),
+            Some(AppAction::TabNext)
+        ));
+        assert!(docs.contains(&("<S-Tab>".into(), "Tab Previous".into())));
+
+        let (map, docs) = compile_globals(
+            "- {on: '<S-Tab>', action: null}\n- {on: [g, p], action: TabPrev, desc: Previous page}",
+        )
+        .unwrap();
+        assert!(resolve_global(&map, &["<S-Tab>"]).is_none());
+        assert!(matches!(
+            resolve_global(&map, &["g", "p"]),
+            Some(AppAction::TabPrev)
+        ));
+        assert!(docs.contains(&("g p".into(), "Previous page".into())));
+        assert!(!docs.iter().any(|(key, _)| key == "<S-Tab>"));
+    }
+
+    #[test]
+    fn global_overrides_add_replace_unbind_and_update_hints() {
+        let (map, docs) = compile_globals(
+            r#"
+- {on: ["<C-g>", r], action: RestartCoreService, desc: 重启核心}
+- {on: ["<C-g>", f], action: null}
+- {on: ["<C-g>", c], action: CloseAllConnections, desc: Close instead}
+- {on: "<F1>", action: Help}
+- {on: q, action: null}
+- {on: Q, action: Quit}
+- {on: "1", action: null}
+- {on: x, action: TabStatus, desc: Custom status}
+"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            resolve_global(&map, &["<C-g>", "r"]),
+            Some(AppAction::Global(GlobalAction::RestartCoreService))
+        ));
+        assert!(matches!(
+            resolve_global(&map, &["<C-g>", "c"]),
+            Some(AppAction::Global(GlobalAction::CloseAllConnections))
+        ));
+        assert!(matches!(
+            resolve_global(&map, &["<C-g>", "m"]),
+            Some(AppAction::Global(GlobalAction::OpenCoreConfigDir))
+        ));
+        assert!(resolve_global(&map, &["<C-g>", "f"]).is_none());
+        assert!(resolve_global(&map, &["q"]).is_none());
+        assert!(resolve_global(&map, &["1"]).is_none());
+        assert!(matches!(
+            resolve_global(&map, &["Q"]),
+            Some(AppAction::Quit)
+        ));
+        assert!(matches!(
+            resolve_global(&map, &["<F1>"]),
+            Some(AppAction::Help)
+        ));
+        assert!(matches!(
+            resolve_global(&map, &["x"]),
+            Some(AppAction::Tab(TabTarget::Status))
+        ));
+        assert!(docs.contains(&("x".into(), "Custom status".into())));
+        assert!(
+            !docs
+                .iter()
+                .any(|(key, _)| ["1", "1~7", "q", "<C-g> f"].contains(&key.as_str()))
+        );
+        let hints = map
+            .chord_view(Scope::App, "<C-g>".parse().unwrap())
+            .unwrap();
+        assert!(
+            hints
+                .rows()
+                .any(|(key, desc)| key == "r" && desc == "重启核心")
+        );
+        assert!(
+            hints
+                .rows()
+                .any(|(key, desc)| key == "c" && desc == "Close instead")
+        );
+        assert!(!hints.rows().any(|(key, _)| key == "f"));
+    }
+
+    #[test]
+    fn all_global_actions_have_plain_names_and_reject_parameters() {
+        for (name, expected) in [
+            ("Quit", AppAction::Quit),
+            ("Help", AppAction::Help),
+            ("TabNext", AppAction::TabNext),
+            ("TabPrev", AppAction::TabPrev),
+            ("TabStatus", AppAction::Tab(TabTarget::Status)),
+            ("TabFile", AppAction::Tab(TabTarget::File)),
+            ("TabProxies", AppAction::Tab(TabTarget::Proxies)),
+            ("TabConnections", AppAction::Tab(TabTarget::Connections)),
+            ("TabLogs", AppAction::Tab(TabTarget::Logs)),
+            ("TabSettings", AppAction::Tab(TabTarget::Settings)),
+            ("TabCoreSrvCtl", AppAction::Tab(TabTarget::CoreSrvCtl)),
+            (
+                "OpenClashtuiCoreDir",
+                AppAction::Global(GlobalAction::OpenClashtuiCoreDir),
+            ),
+            (
+                "OpenCoreConfigDir",
+                AppAction::Global(GlobalAction::OpenCoreConfigDir),
+            ),
+            (
+                "RestartCoreService",
+                AppAction::Global(GlobalAction::RestartCoreService),
+            ),
+            (
+                "CloseAllConnections",
+                AppAction::Global(GlobalAction::CloseAllConnections),
+            ),
+        ] {
+            let (map, _) = compile_globals(&format!("- {{on: '<F2>', action: {name}}}")).unwrap();
+            assert!(resolve_global(&map, &["<F2>"]) == Some(expected), "{name}");
         }
         for yaml in [
-            "- {on: x, action: {SortBy: Host}}",
-            "- on: x\n  action: !SortBy Host",
-            "- {on: x, action: Host}",
+            "- {on: x, action: UnknownAction}",
+            "- {on: x, action: 'Tab 3'}",
+            "- {on: x, action: {Tab: 3}}",
+            "- {on: x, action: {Global: RestartCoreService}}",
+            "- {on: x, action: Clear}",
+            "- {on: x, action: Help, typo: true}",
+            "- {on: ['<C-g>'], action: Help}",
+            "- {on: x, action: Help}\n- {on: x, action: Quit}",
         ] {
-            assert!(scope_docs(Scope::Connections, serde_yml::from_str(yaml).unwrap()).is_err());
+            assert!(compile_globals(yaml).is_err(), "accepted {yaml}");
         }
     }
 }

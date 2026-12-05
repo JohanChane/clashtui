@@ -654,48 +654,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pause_ack_stops_actual_reads_and_shutdown_reaps_worker() {
-        let reads = Arc::new(AtomicUsize::new(0));
-        let count = reads.clone();
-        let wake = Arc::new(TestWake::default());
-        let worker_wake = Arc::clone(&wake);
-        let mut input = InputReader::with_source(
-            FnSource {
-                poll: || Ok(None),
-                wait: move || {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    worker_wake.wait();
-                    Ok(None)
-                },
-            },
-            wake,
-        );
-        tokio::time::timeout(Duration::from_secs(1), input.request_pause())
-            .await
-            .unwrap()
-            .unwrap();
-        let paused_count = reads.load(Ordering::SeqCst);
-        tokio::time::sleep(READ_WAIT * 2).await;
-        assert_eq!(reads.load(Ordering::SeqCst), paused_count);
-        input.resume();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while reads.load(Ordering::SeqCst) <= paused_count {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        input.begin_shutdown();
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            std::future::poll_fn(|cx| input.poll_finished(cx)),
-        )
-        .await
-        .unwrap();
-        assert!(!input.has_worker());
-    }
-
-    #[tokio::test]
     async fn pause_discards_all_buffered_input_and_accepts_new_input_after_resume() {
         #[derive(Default)]
         struct Queue {

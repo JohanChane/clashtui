@@ -404,8 +404,7 @@ mod tests {
 
     #[test]
     fn load_inbounds_reads_file_and_reports_errors() {
-        let dir = std::env::temp_dir().join(format!("clashtui-sb-inbounds-{}", fastrand::u32(..)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("clashtui-sb-inbounds");
         let file = dir.join("config.json");
         std::fs::write(
             &file,
@@ -425,7 +424,5 @@ mod tests {
         assert!(load_inbounds(&dir.join("missing.json")).is_err());
         std::fs::write(&file, "{not json").unwrap();
         assert!(load_inbounds(&file).is_err());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

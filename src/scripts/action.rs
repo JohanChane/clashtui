@@ -396,17 +396,7 @@ mod tests {
         bail!("unexpected proxy_port lookup")
     }
 
-    fn exit_status(code: i32) -> std::process::ExitStatus {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
-        #[cfg(unix)]
-        let raw = code << 8;
-        #[cfg(windows)]
-        let raw = code as u32;
-        std::process::ExitStatus::from_raw(raw)
-    }
+    use crate::test_support::exit_status;
 
     fn output(text: &[u8]) -> ProcessOutput {
         ProcessOutput {
@@ -822,19 +812,8 @@ mod tests {
     fn unix_shell_lib_and_service_scripts_follow_auth_exit_protocol() {
         use std::os::unix::fs::PermissionsExt;
 
-        struct TempDir(PathBuf);
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let dir = TempDir(std::env::temp_dir().join(format!(
-            "clashtui-sh-proto-{}-{}",
-            std::process::id(),
-            fastrand::u64(..)
-        )));
-        let stubs = dir.0.join("stubs");
+        let dir = crate::test_support::TempDir::new("clashtui-sh-proto");
+        let stubs = dir.join("stubs");
         std::fs::create_dir_all(&stubs).unwrap();
 
         let write_exec = |name: &str, body: &str| {

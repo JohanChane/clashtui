@@ -148,9 +148,7 @@ mod tests {
             })
             .unwrap();
 
-        let bottom: String = (0..60)
-            .map(|x| terminal.backend().buffer()[(x, 4)].symbol())
-            .collect();
+        let bottom = crate::test_support::buffer_row(&terminal, 4);
         assert!(bottom.starts_with("└ Copied ─"));
         assert!(bottom.ends_with(" ┘"));
         assert!(!bottom.contains("Testing all"));

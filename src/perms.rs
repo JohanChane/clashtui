@@ -223,27 +223,12 @@ fn repair_file_permissions(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
     use std::os::unix::fs::PermissionsExt;
-
-    fn make_temp_dir() -> (PathBuf, impl Drop) {
-        let path = std::env::temp_dir().join(format!(
-            "clashtui_test_{}_{}",
-            std::process::id(),
-            fastrand::u64(..)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        (path.clone(), Cleanup(path))
-    }
 
     #[test]
     fn test_find_files_not_group_writable_all_writable() {
-        let (dir, _cleanup) = make_temp_dir();
+        let dir = TempDir::new("clashtui-perms");
         let file = dir.join("foo.txt");
         std::fs::write(&file, "bar").unwrap();
         let mut perms = std::fs::metadata(&file).unwrap().permissions();
@@ -259,7 +244,7 @@ mod tests {
 
     #[test]
     fn test_find_files_not_group_writable_nested() {
-        let (dir, _cleanup) = make_temp_dir();
+        let dir = TempDir::new("clashtui-perms");
 
         let sub = dir.join("sub");
         std::fs::create_dir(&sub).unwrap();
@@ -303,8 +288,8 @@ mod tests {
     fn repair_skips_symlinks_and_batches_paths() {
         use std::os::unix::fs::symlink;
 
-        let (dir, _cleanup) = make_temp_dir();
-        let (outside, _outside_cleanup) = make_temp_dir();
+        let dir = TempDir::new("clashtui-perms");
+        let outside = TempDir::new("clashtui-perms");
         let outside_file = outside.join("secret.txt");
         std::fs::write(&outside_file, "outside").unwrap();
         let mut perms = std::fs::metadata(&outside_file).unwrap().permissions();
@@ -352,7 +337,7 @@ mod tests {
 
     #[test]
     fn repair_commands_place_option_terminator_before_mode_and_work_with_host_chmod() {
-        let (dir, _cleanup) = make_temp_dir();
+        let dir = TempDir::new("clashtui-perms");
         let file = dir.join("cache.db");
         std::fs::write(&file, "db").unwrap();
         let mut perms = std::fs::metadata(&file).unwrap().permissions();

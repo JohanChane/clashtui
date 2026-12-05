@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn init_is_idempotent_and_resolves_relative_paths_and_endpoints() {
-        let dir = std::env::temp_dir().join(format!("clashtui-cfg-load-{}", fastrand::u64(..)));
+        let dir = crate::test_support::TempDir::new("clashtui-cfg-load");
         let root = normalize_dir(&dir).unwrap();
         // Pre-create one subdirectory to simulate a partial setup.
         std::fs::create_dir_all(root.join("mihomo/profiles")).unwrap();
@@ -463,7 +463,5 @@ mod tests {
             root.join("runtime/mihomo/config.yaml")
         );
         assert_eq!(cfg.cfg_file.singbox.core.bin_path, "sing-box");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

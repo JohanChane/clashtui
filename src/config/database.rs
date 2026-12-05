@@ -195,8 +195,7 @@ mod tests {
 
     #[test]
     fn switch_next_core_persists_and_survives_later_saves() {
-        let root = std::env::temp_dir().join(format!("clashtui-switch-{}", fastrand::u64(..)));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::test_support::TempDir::new("clashtui-switch");
         let path = root.join("clashtui.db");
         for (src, dst) in [
             (CoreType::Mihomo, CoreType::Singbox),
@@ -223,13 +222,11 @@ mod tests {
             assert_eq!(saved.mihomo, db.mihomo);
             assert_eq!(saved.singbox, db.singbox);
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_switch_does_not_commit_selection_or_leave_temporary_files() {
-        let root = std::env::temp_dir().join(format!("clashtui-switch-fail-{}", fastrand::u64(..)));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::test_support::TempDir::new("clashtui-switch-fail");
         let path = root.join("clashtui.db");
         let mut db = ProfileManager::default();
         db.save_to(&path).unwrap();
@@ -242,7 +239,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
         db.save_to(&path).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

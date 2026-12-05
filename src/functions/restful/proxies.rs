@@ -161,9 +161,6 @@ pub struct Proxy {
     pub id: Option<String>,
     #[serde(rename = "type")]
     pub proxy_type: String,
-    #[cfg(test)]
-    #[serde(default)]
-    pub alive: bool,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]

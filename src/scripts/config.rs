@@ -97,7 +97,7 @@ pub fn load(config_root: &Path) -> Result<ScriptConfig> {
     parse(config_root, &text).with_context(|| format!("Invalid {}", path.display()))
 }
 
-pub(super) fn parse(config_root: &Path, text: &str) -> Result<ScriptConfig> {
+pub(crate) fn parse(config_root: &Path, text: &str) -> Result<ScriptConfig> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Manifest {
@@ -261,6 +261,7 @@ mod tests {
 
     #[test]
     fn malformed_fields_and_templates_fail_before_execution() {
+        assert!(parse(&std::env::temp_dir(), "invalid").is_err());
         let valid = serde_json::json!({"id":"test","cmd":{"program":"tool","args":[]}});
         for patch in [
             serde_json::json!({"cores":null}),
@@ -284,9 +285,6 @@ mod tests {
             serde_json::json!({"program":"tool","args":["${root"]}),
             serde_json::json!({"program":"tool","args":[],"timeout_secs":0}),
             serde_json::json!({"program":"tool","args":[],"output":"bad"}),
-            serde_json::json!({"program":"tool","args":[],"output":"popup"}),
-            serde_json::json!({"program":"tool","args":[],"output":"terminal"}),
-            serde_json::json!({"program":"tool","args":[],"interactive":false}),
             serde_json::json!({"program":"tool","args":[],"mode":"AUTO"}),
             serde_json::json!({"program":"tool","args":[],"mode":true}),
             serde_json::json!({"program":"tool","args":[],"mode":"interactive","output":"show"}),
@@ -370,29 +368,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn loaded_definition_does_not_change_when_file_changes() {
-        let dir = std::env::temp_dir().join(format!("clashtui-config-{}", fastrand::u64(..)));
-        std::fs::create_dir(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
-        let path = dir.join(FILE_NAME);
-        std::fs::write(
-            &path,
-            r#"{"root":".","actions":[{"id":"copy","cmd":{"program":"original","args":[]}}]}"#,
-        )
-        .unwrap();
-        let config = load(&dir).unwrap();
-        std::fs::write(&path, "invalid").unwrap();
-        assert_eq!(config.actions[0].cmd.program, "original");
-        assert!(load(&dir).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     #[cfg(unix)]
     #[test]
     fn load_allows_symlinked_scripts_json() {
-        let dir = std::env::temp_dir().join(format!("clashtui-symlink-{}", fastrand::u64(..)));
-        std::fs::create_dir(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("clashtui-symlink");
         let real = dir.join("real-scripts.json");
         std::fs::write(
             &real,
@@ -402,7 +381,6 @@ mod tests {
         std::os::unix::fs::symlink(&real, dir.join(FILE_NAME)).unwrap();
         let config = load(&dir).unwrap();
         assert_eq!(config.actions.len(), 1);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

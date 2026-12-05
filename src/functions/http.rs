@@ -221,38 +221,29 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn strip_token_from_github_url() {
-        let url = "https://ghp_token@raw.githubusercontent.com/user/repo/main/config.yaml";
-        let (clean, auth) = strip_userinfo(url);
-        assert_eq!(
-            clean,
-            "https://raw.githubusercontent.com/user/repo/main/config.yaml"
-        );
-        assert_eq!(auth.unwrap(), "Basic Z2hwX3Rva2VuOg==");
-    }
-
-    #[test]
-    fn strip_user_pass_from_url() {
-        let url = "https://user:pass@example.com/path";
-        let (clean, auth) = strip_userinfo(url);
-        assert_eq!(clean, "https://example.com/path");
-        assert_eq!(auth.unwrap(), "Basic dXNlcjpwYXNz");
-    }
-
-    #[test]
-    fn no_userinfo_no_change() {
-        let url = "https://example.com/path";
-        let (clean, auth) = strip_userinfo(url);
-        assert_eq!(clean, url);
-        assert!(auth.is_none());
-    }
-
-    #[test]
-    fn at_in_path_not_userinfo() {
-        let url = "https://example.com/path?q=@test";
-        let (clean, auth) = strip_userinfo(url);
-        assert_eq!(clean, url);
-        assert!(auth.is_none());
+    fn strip_userinfo_extracts_credentials_only_from_authority() {
+        for (input, expected_url, expected_auth) in [
+            (
+                "https://ghp_token@raw.githubusercontent.com/user/repo/main/config.yaml",
+                "https://raw.githubusercontent.com/user/repo/main/config.yaml",
+                Some("Basic Z2hwX3Rva2VuOg=="),
+            ),
+            (
+                "https://user:pass@example.com/path",
+                "https://example.com/path",
+                Some("Basic dXNlcjpwYXNz"),
+            ),
+            ("https://example.com/path", "https://example.com/path", None),
+            (
+                "https://example.com/path?q=@test",
+                "https://example.com/path?q=@test",
+                None,
+            ),
+        ] {
+            let (clean, auth) = strip_userinfo(input);
+            assert_eq!(clean, expected_url, "input: {input}");
+            assert_eq!(auth.as_deref(), expected_auth, "input: {input}");
+        }
     }
 
     #[test]

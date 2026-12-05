@@ -386,8 +386,7 @@ mod tests {
 
     #[test]
     fn inbound_cache_reuses_unchanged_metadata_and_reloads_on_change_or_invalidation() {
-        let dir = std::env::temp_dir().join(format!("clashtui-status-cache-{}", fastrand::u32(..)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::TempDir::new("clashtui-status-cache");
         let file = dir.join("config.json");
         std::fs::write(
             &file,
@@ -423,7 +422,5 @@ mod tests {
         status.inbound_stamp = None;
         let fourth = read_inbounds_cached(&file, status.inbound_stamp.as_ref());
         assert!(matches!(fourth, InboundRefresh::Loaded { .. }));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

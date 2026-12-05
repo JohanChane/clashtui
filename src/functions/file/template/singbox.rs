@@ -528,31 +528,20 @@ mod tests {
         groups
     }
 
-    fn make_provider_proxies() -> (
-        HashMap<String, Vec<JsonValue>>,
-        HashMap<String, Vec<JsonValue>>,
-    ) {
+    fn make_provider_proxies() -> HashMap<String, Vec<JsonValue>> {
         let hajimi = load_json_fixture("tests/proxy-providers/sing-box/hk.json");
         let manbo = load_json_fixture("tests/proxy-providers/sing-box/jp.json");
-
-        let hajimi_arr: Vec<JsonValue> = hajimi.as_array().unwrap().clone();
-        let manbo_arr: Vec<JsonValue> = manbo.as_array().unwrap().clone();
-
         let mut provider_proxies = HashMap::new();
-        provider_proxies.insert("hajimi".to_string(), hajimi_arr.clone());
-        provider_proxies.insert("manbo".to_string(), manbo_arr.clone());
-
-        let mut expected = HashMap::new();
-        expected.insert("hajimi".to_string(), hajimi_arr);
-        expected.insert("manbo".to_string(), manbo_arr);
-        (provider_proxies, expected)
+        provider_proxies.insert("hajimi".to_string(), hajimi.as_array().unwrap().clone());
+        provider_proxies.insert("manbo".to_string(), manbo.as_array().unwrap().clone());
+        provider_proxies
     }
 
     #[test]
-    fn expand_template_produces_expanded_groups() {
+    fn expand_template_builds_groups_resolves_placeholders_and_preserves_sections() {
         let tpl = load_json_fixture("tests/templates/sing-box/expand_test_tpl.json");
         let groups = make_groups();
-        let (provider_proxies, _) = make_provider_proxies();
+        let provider_proxies = make_provider_proxies();
 
         let result = expand_singbox_template(&tpl, provider_proxies, &groups).unwrap();
         let outbounds = result["outbounds"].as_array().unwrap();
@@ -575,99 +564,45 @@ mod tests {
             .find(|ob| ob["tag"] == "Select-hajimi")
             .expect("Select-hajimi missing");
         assert_eq!(select_hajimi["type"], "selector");
+        assert_eq!(select_hajimi["default"].as_str(), Some("${PPG.pvd.hajimi}"));
 
         let select_manbo = outbounds
             .iter()
             .find(|ob| ob["tag"] == "Select-manbo")
             .expect("Select-manbo missing");
         assert_eq!(select_manbo["type"], "selector");
-    }
-
-    #[test]
-    fn expand_template_resolves_pgg_placeholder() {
-        let tpl = load_json_fixture("tests/templates/sing-box/expand_test_tpl.json");
-        let groups = make_groups();
-        let (provider_proxies, _) = make_provider_proxies();
-
-        let result = expand_singbox_template(&tpl, provider_proxies, &groups).unwrap();
-        let outbounds = result["outbounds"].as_array().unwrap();
 
         let entry = outbounds.iter().find(|ob| ob["tag"] == "Entry").unwrap();
-        let entry_outbounds: Vec<String> = entry["outbounds"]
+        let entry_outbounds: Vec<&str> = entry["outbounds"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|v| v.as_str().unwrap().to_string())
+            .map(|v| v.as_str().unwrap())
             .collect();
-
-        assert!(entry_outbounds.contains(&"Auto-hajimi".to_string()));
-        assert!(entry_outbounds.contains(&"Auto-manbo".to_string()));
-        assert!(entry_outbounds.contains(&"Select-hajimi".to_string()));
-        assert!(entry_outbounds.contains(&"Select-manbo".to_string()));
-        assert!(entry_outbounds.contains(&"direct".to_string()));
-    }
-
-    #[test]
-    fn expand_template_resolves_default_placeholder() {
-        let tpl = load_json_fixture("tests/templates/sing-box/expand_test_tpl.json");
-        let groups = make_groups();
-        let (provider_proxies, _) = make_provider_proxies();
-
-        let result = expand_singbox_template(&tpl, provider_proxies, &groups).unwrap();
-        let outbounds = result["outbounds"].as_array().unwrap();
-
-        let entry = outbounds.iter().find(|ob| ob["tag"] == "Entry").unwrap();
-        let default = entry["default"].as_str().unwrap();
-        assert!(default.starts_with("Auto"));
-
-        let select_hajimi = outbounds
-            .iter()
-            .find(|ob| ob["tag"] == "Select-hajimi")
-            .unwrap();
-        let sel_default = select_hajimi["default"].as_str().unwrap();
-        assert_eq!(sel_default, "${PPG.pvd.hajimi}");
-    }
-
-    #[test]
-    fn expand_template_appends_proxy_nodes() {
-        let tpl = load_json_fixture("tests/templates/sing-box/expand_test_tpl.json");
-        let groups = make_groups();
-        let (provider_proxies, _) = make_provider_proxies();
-
-        let result = expand_singbox_template(&tpl, provider_proxies, &groups).unwrap();
-        let outbounds = result["outbounds"].as_array().unwrap();
+        for expected in [
+            "Auto-hajimi",
+            "Auto-manbo",
+            "Select-hajimi",
+            "Select-manbo",
+            "direct",
+        ] {
+            assert!(entry_outbounds.contains(&expected), "missing {expected}");
+        }
+        assert!(entry["default"].as_str().unwrap().starts_with("Auto"));
 
         let tags: Vec<&str> = outbounds
             .iter()
             .filter_map(|ob| ob.get("tag").and_then(|t| t.as_str()))
             .collect();
-        assert!(tags.contains(&"hk-01"));
-        assert!(tags.contains(&"hk-02"));
-        assert!(tags.contains(&"hk-03"));
-        assert!(tags.contains(&"jp-01"));
-        assert!(tags.contains(&"jp-02"));
-        assert!(tags.contains(&"jp-03"));
-    }
+        for expected in ["hk-01", "hk-02", "hk-03", "jp-01", "jp-02", "jp-03"] {
+            assert!(tags.contains(&expected), "missing proxy tag {expected}");
+        }
 
-    #[test]
-    fn expand_template_injects_clashtui_metadata() {
-        let tpl = load_json_fixture("tests/templates/sing-box/expand_test_tpl.json");
-        let groups = make_groups();
-        let (provider_proxies, _) = make_provider_proxies();
-
-        let result = expand_singbox_template(&tpl, provider_proxies, &groups).unwrap();
-        assert!(result.get("clashtui").is_some());
-        let ppg = &result["clashtui"]["proxy_provider_groups"];
-        assert!(ppg.get("pvd").is_some());
-    }
-
-    #[test]
-    fn expand_template_preserves_non_outbound_sections() {
-        let tpl = load_json_fixture("tests/templates/sing-box/expand_test_tpl.json");
-        let groups = make_groups();
-        let (provider_proxies, _) = make_provider_proxies();
-
-        let result = expand_singbox_template(&tpl, provider_proxies, &groups).unwrap();
+        assert!(
+            result["clashtui"]["proxy_provider_groups"]
+                .get("pvd")
+                .is_some()
+        );
         assert_eq!(result["log"]["level"], "info");
         assert!(result["dns"]["servers"].as_array().is_some());
         assert!(result["inbounds"].as_array().is_some());

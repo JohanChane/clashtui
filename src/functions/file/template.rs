@@ -690,83 +690,41 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_ppg_group() {
-        let ppg = make_ppg();
-        let pg_names = HashMap::new();
-        let result = resolve_template_placeholder("${PPG.pvd}", &pg_names, &ppg).unwrap();
-        assert_eq!(result, vec!["pvd0", "pvd1"]);
-    }
-
-    #[test]
-    fn test_resolve_ppg_specific_provider() {
-        let ppg = make_ppg();
-        let pg_names = HashMap::new();
-        let result = resolve_template_placeholder("${PPG.pvd.pvd0}", &pg_names, &ppg).unwrap();
-        assert_eq!(result, vec!["pvd0"]);
-    }
-
-    #[test]
-    fn test_resolve_pgg() {
+    fn resolve_template_placeholder_expands_ppg_and_pgg() {
         let ppg = make_ppg();
         let mut pg_names = HashMap::new();
         pg_names.insert(
             "auto".to_string(),
             vec!["auto-pvd0".to_string(), "auto-pvd1".to_string()],
         );
-        let result = resolve_template_placeholder("${PGG.auto}", &pg_names, &ppg).unwrap();
-        assert_eq!(result, vec!["auto-pvd0", "auto-pvd1"]);
+
+        for (placeholder, expected) in [
+            ("${PPG.pvd}", vec!["pvd0", "pvd1"]),
+            ("${PPG.pvd.pvd0}", vec!["pvd0"]),
+            ("${PGG.auto}", vec!["auto-pvd0", "auto-pvd1"]),
+            ("${PGG.auto.pvd0}", vec!["auto-pvd0"]),
+        ] {
+            let result = resolve_template_placeholder(placeholder, &pg_names, &ppg).unwrap();
+            assert_eq!(result, expected, "placeholder: {placeholder}");
+        }
     }
 
     #[test]
-    fn test_resolve_pgg_specific_provider() {
-        let ppg = make_ppg();
-        let mut pg_names = HashMap::new();
-        pg_names.insert(
-            "auto".to_string(),
-            vec!["auto-pvd0".to_string(), "auto-pvd1".to_string()],
-        );
-        let result = resolve_template_placeholder("${PGG.auto.pvd0}", &pg_names, &ppg).unwrap();
-        assert_eq!(result, vec!["auto-pvd0"]);
-    }
-
-    #[test]
-    fn test_resolve_unknown_domain() {
+    fn resolve_template_placeholder_rejects_invalid_or_missing_targets() {
         let ppg = make_ppg();
         let pg_names = HashMap::new();
-        let result = resolve_template_placeholder("${XYZ.thing}", &pg_names, &ppg);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_resolve_missing_group() {
-        let ppg = make_ppg();
-        let pg_names = HashMap::new();
-        let result = resolve_template_placeholder("${PPG.nonexistent}", &pg_names, &ppg);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_resolve_missing_pgg_template() {
-        let ppg = make_ppg();
-        let pg_names = HashMap::new();
-        let result = resolve_template_placeholder("${PGG.nonexistent}", &pg_names, &ppg);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_resolve_missing_ppg_provider() {
-        let ppg = make_ppg();
-        let pg_names = HashMap::new();
-        let result = resolve_template_placeholder("${PPG.pvd.nonexistent}", &pg_names, &ppg);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_resolve_ppg_missing_group_name() {
-        let ppg = make_ppg();
-        let pg_names = HashMap::new();
-        let result = resolve_template_placeholder("${PPG}", &pg_names, &ppg);
-        assert!(result.is_err());
+        for placeholder in [
+            "${XYZ.thing}",
+            "${PPG.nonexistent}",
+            "${PGG.nonexistent}",
+            "${PPG.pvd.nonexistent}",
+            "${PPG}",
+        ] {
+            assert!(
+                resolve_template_placeholder(placeholder, &pg_names, &ppg).is_err(),
+                "expected error for {placeholder}"
+            );
+        }
     }
 
     fn make_profile_yaml(
@@ -911,60 +869,44 @@ mod tests {
     }
 
     #[test]
-    fn inline_rules_extends_existing() {
-        let mut tpl = serde_yml::Mapping::new();
-        tpl.insert(
+    fn inline_rule_providers_handles_existing_empty_and_missing_rules() {
+        let mut existing = serde_yml::Mapping::new();
+        existing.insert(
             "rules".into(),
             serde_yml::to_value(vec!["MATCH,DIRECT"]).unwrap(),
         );
-        let rules: Vec<serde_yml::Value> = vec![
+        let existing_clone = existing.clone();
+        assert_eq!(inline_rule_providers(existing_clone, &[]), existing);
+
+        let rules = vec![
             serde_yml::Value::String("DOMAIN-SUFFIX,google.com,Proxy".into()),
             serde_yml::Value::String("IP-CIDR,10.0.0.0/8,DIRECT".into()),
         ];
-
-        let result = inline_rule_providers(tpl, &rules);
-
-        let result_rules: Vec<String> = result
+        let extended = inline_rule_providers(existing, &rules);
+        let extended_rules: Vec<String> = extended
             .get("rules")
             .and_then(|v| serde_yml::from_value(v.clone()).ok())
             .unwrap();
         assert_eq!(
-            result_rules,
+            extended_rules,
             vec![
                 "MATCH,DIRECT",
                 "DOMAIN-SUFFIX,google.com,Proxy",
-                "IP-CIDR,10.0.0.0/8,DIRECT"
+                "IP-CIDR,10.0.0.0/8,DIRECT",
             ]
         );
-    }
 
-    #[test]
-    fn inline_rules_noop_when_empty() {
-        let mut tpl = serde_yml::Mapping::new();
-        tpl.insert(
-            "rules".into(),
-            serde_yml::to_value(vec!["MATCH,DIRECT"]).unwrap(),
+        let created = inline_rule_providers(
+            serde_yml::Mapping::new(),
+            &[serde_yml::Value::String(
+                "DOMAIN-SUFFIX,ads.example.com,REJECT".into(),
+            )],
         );
-        let tpl_clone = tpl.clone();
-
-        let result = inline_rule_providers(tpl, &[]);
-        assert_eq!(result, tpl_clone);
-    }
-
-    #[test]
-    fn inline_rules_creates_rules_when_missing() {
-        let tpl = serde_yml::Mapping::new();
-        let rules: Vec<serde_yml::Value> = vec![serde_yml::Value::String(
-            "DOMAIN-SUFFIX,ads.example.com,REJECT".into(),
-        )];
-
-        let result = inline_rule_providers(tpl, &rules);
-
-        let result_rules: Vec<String> = result
+        let created_rules: Vec<String> = created
             .get("rules")
             .and_then(|v| serde_yml::from_value(v.clone()).ok())
             .unwrap();
-        assert_eq!(result_rules, vec!["DOMAIN-SUFFIX,ads.example.com,REJECT"]);
+        assert_eq!(created_rules, vec!["DOMAIN-SUFFIX,ads.example.com,REJECT"]);
     }
 
     #[test]

@@ -6,6 +6,8 @@ mod darwin_dns;
 mod functions;
 mod perms;
 mod scripts;
+#[cfg(test)]
+mod test_support;
 mod tui;
 
 mod derive_alias {

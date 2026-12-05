@@ -148,12 +148,7 @@ pub mod connection {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct ConnMetaData {
-        #[cfg(test)]
-        pub network: String,
         pub host: String,
-        #[cfg(test)]
-        #[serde(default)]
-        pub process_path: String,
         #[serde(default)]
         pub remote_destination: String,
         #[serde(default, rename = "destinationPort")]
@@ -259,14 +254,14 @@ mod tests {
         assert!(!conns[0].chains.is_empty());
         assert!(conns[0].metadata.destination_ip.is_some());
         for conn in &conns {
-            assert_eq!(conn.metadata.process_path, "");
             assert!(conn.rule.is_some());
         }
-        let udp = conns
+        let dns = conns
             .iter()
-            .find(|c| c.metadata.network == "udp")
-            .expect("UDP connection missing");
-        assert_eq!(udp.metadata.destination_port, "53");
-        assert_eq!(udp.metadata.host, "");
+            .find(|c| c.metadata.destination_port == "53" && c.metadata.host.is_empty())
+            .expect("DNS connection without host missing");
+        assert!(dns.metadata.destination_ip.is_some());
+        assert!(!dns.chains.is_empty());
+        assert!(dns.rule.is_some());
     }
 }

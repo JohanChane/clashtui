@@ -26,7 +26,8 @@ src/
 ├── command/
 │   ├── unix.rs                      # POSIX 进程组、tcsetpgrp 前台交接、信号与非阻塞管道
 │   ├── windows.rs                   # Win32 Job Object、挂起创建恢复、UAC Job 注入与命名管道
-│   └── win_cmdline.rs               # Windows CreateProcessW 命令行转义与环境块构造
+│   ├── win_cmdline.rs               # Windows CreateProcessW 命令行转义与环境块构造
+│   └── tests.rs                     # 进程执行、管道截断、超时取消与信号守卫单测
 ├── config.rs                        # 全局 Config（按 CoreType 对称访问路径/控制器/代理地址与 http_timeout）与目录初始化
 ├── config/
 │   ├── core.rs                      # CoreType、ConfigFile、MihomoOverride 与双核控制器 URL 归一化
@@ -63,6 +64,7 @@ src/
 ├── cli/
 │   ├── handler.rs                   # profile / service (start|stop|restart|reload|status) / mode 同步子命令分派
 │   └── utils.rs                     # 版本号常量与 Shell 补全生成
+├── test_support.rs                  # #[cfg(test)] 共享临时目录守卫、退出码构造与终端缓冲断言辅助
 ├── tui.rs                           # tui::run() 入口与 RAII TerminalSession（异常/panic 先恢复终端）
 └── tui/
     ├── bus.rs                       # UiBus / UiTx / UiRx / UiMsg 唯一跨线程事件与通知总线
@@ -70,7 +72,7 @@ src/
     ├── app/
     │   ├── actions.rs               # AppAction、全局快捷键动作与 Tab 切换目标
     │   ├── hub.rs                   # 7 个 Tab 容器；投递 Init/Shown/Hidden、广播及隐藏页核心状态同步
-    │   └── tests.rs                 # 全局快捷键、Tab 标题、离线 0Hz 轮询与切核回归测试
+    │   └── tests.rs                 # Tab 标题、离线 0Hz 轮询、底栏通知与切核回归测试
     ├── commands.rs                  # 单任务槽后台调度器（抢占、pending_apply 合入、事件唤醒退出）
     ├── term.rs                      # 实例级终端租约协调器（Coordinator / TerminalClient / CancelToken）
     ├── input.rs                     # 唯一 crossterm 读键线程（支持 pause/resume 交接握手）
@@ -88,7 +90,7 @@ src/
     │   ├── matcher.rs               # 组合键状态机与前缀候选提示提取
     │   ├── notation.rs              # 按键记法解析与格式化
     │   ├── runtime.rs               # 编译后无冲突绑定查找表（Keymaps / Scope / Action）
-    │   └── tests.rs                 # 键位解析、冲突拦截与匹配测试
+    │   └── tests.rs                 # 全局与页面键位解析、冲突拦截与匹配测试
     ├── popup.rs                     # 模态弹窗栈容器（PopUp）与 Msg 协议
     ├── popup/
     │   ├── builder.rs               # oneshot 异步弹窗构造器（MsgBuilder）

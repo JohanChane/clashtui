@@ -472,95 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn test_bak_with_anchors_and_merge_keys() {
-        // Test that YAML merge keys (<<:) are properly flattened in output
-        let yaml = r#"
-proxy-anchor:
-  - proxy_provider:
-      &pa_pp { interval: 3600, health-check: { enable: true, url: https://www.gstatic.com/generate_204, interval: 300 } }
-
-proxy-providers:
-  pvd:
-    tpl_param:
-    type: http
-    <<: *pa_pp
-  bak:
-    type: http
-    url: https://hajimi.nvimy.com/file/test.yaml
-    <<: *pa_pp
-    override:
-      additional-prefix: "[bak]"
-
-proxy-groups:
-  - name: "Entry"
-    type: select
-    proxies:
-      - DIRECT
-    use:
-      - ${PPG.pvd}
-  - name: "TestGroup"
-    type: select
-    use:
-      - bak
-"#;
-        let tpl: serde_yml::Mapping = serde_yml::from_str(yaml).unwrap();
-        let groups = make_groups("pvd", &["https://example.com/sub1.yaml"]);
-        let result = gen_template_with_urls(tpl, "test_bak_anchors", &groups).unwrap();
-
-        let providers = result
-            .get(PROXY_PROVIDERS)
-            .and_then(|v| v.as_mapping())
-            .unwrap();
-        let keys: Vec<&str> = providers.keys().filter_map(|k| k.as_str()).collect();
-        assert!(
-            keys.contains(&"pvd0"),
-            "Expected pvd0 in proxy-providers, got: {keys:?}"
-        );
-        assert!(
-            keys.contains(&"bak"),
-            "Expected bak in proxy-providers, got: {keys:?}"
-        );
-
-        // Verify << key has been flattened (interval and health-check at top level)
-        let bak = providers.get("bak").unwrap().as_mapping().unwrap();
-        assert!(bak.get("<<").is_none(), "<< key should be removed from bak");
-        assert!(
-            bak.get("interval").is_some(),
-            "interval should be at top level after merge flatten"
-        );
-        assert!(
-            bak.get("health-check").is_some(),
-            "health-check should be at top level after merge flatten"
-        );
-
-        // Verify proxy-anchor section has been stripped
-        assert!(
-            result.get("proxy-anchor").is_none(),
-            "proxy-anchor should be removed from output"
-        );
-
-        // Check TestGroup has bak in use
-        let groups_seq = result
-            .get(PROXY_GROUPS)
-            .and_then(|v| v.as_sequence())
-            .unwrap();
-        let test_group = groups_seq
-            .iter()
-            .find(|g| g.get("name").and_then(|n| n.as_str()) == Some("TestGroup"))
-            .expect("TestGroup should exist in proxy-groups");
-        let uses: Vec<&str> = test_group
-            .get("use")
-            .and_then(|v| v.as_sequence())
-            .unwrap()
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect();
-        assert_eq!(uses, vec!["bak"]);
-    }
-
-    #[test]
-    fn test_full_user_template() {
-        // Reproduce user's full template structure with anchors and multiple merge targets
+    fn yaml_anchors_merge_keys_and_static_providers_flatten_cleanly() {
         let yaml = r#"
 proxy-anchor:
   - delay_test:
@@ -648,11 +560,18 @@ proxy-groups:
             "proxy-anchor should be removed"
         );
 
-        // bak must be in proxy-providers
+        // Both generated pvd0 and static bak must exist, with merge keys flattened into bak
         let keys: Vec<&str> = providers.keys().filter_map(|k| k.as_str()).collect();
+        assert!(keys.contains(&"pvd0"), "Expected pvd0, got: {keys:?}");
+        assert!(keys.contains(&"bak"), "Expected bak, got: {keys:?}");
+        let bak = providers.get("bak").unwrap().as_mapping().unwrap();
         assert!(
-            keys.contains(&"bak"),
-            "Expected bak in proxy-providers, got: {keys:?}"
+            bak.get("interval").is_some(),
+            "interval should be at top level after merge flatten"
+        );
+        assert!(
+            bak.get("health-check").is_some(),
+            "health-check should be at top level after merge flatten"
         );
 
         // SpecialGroup must use bak
@@ -667,79 +586,7 @@ proxy-groups:
             .iter()
             .filter_map(|v| v.as_str())
             .collect();
-        assert!(
-            uses.contains(&"bak"),
-            "SpecialGroup use should contain bak, got: {uses:?}"
-        );
-    }
-
-    #[test]
-    fn test_bak_proxy_provider_passthrough_with_merge_key() {
-        // Reproduce user's template with YAML merge keys (<<:) and anchors
-        let yaml = r#"
-proxy-providers:
-  pvd:
-    tpl_param:
-    type: http
-    health-check:
-      enable: true
-      url: https://www.gstatic.com/generate_204
-      interval: 300
-  bak:
-    type: http
-    url: https://hajimi.nvimy.com/file/test.yaml
-    health-check:
-      enable: true
-      url: https://www.gstatic.com/generate_204
-      interval: 300
-proxy-groups:
-  - name: "Entry"
-    type: select
-    proxies:
-      - DIRECT
-    use:
-      - ${PPG.pvd}
-  - name: "TestGroup"
-    type: select
-    use:
-      - bak
-"#;
-        let tpl: serde_yml::Mapping = serde_yml::from_str(yaml).unwrap();
-        let groups = make_groups("pvd", &["https://example.com/sub1.yaml"]);
-        let result = gen_template_with_urls(tpl, "test_bak", &groups).unwrap();
-
-        // Check proxy-providers section contains both pvd0 and bak
-        let providers = result
-            .get(PROXY_PROVIDERS)
-            .and_then(|v| v.as_mapping())
-            .unwrap();
-        let keys: Vec<&str> = providers.keys().filter_map(|k| k.as_str()).collect();
-        assert!(
-            keys.contains(&"pvd0"),
-            "Expected pvd0 in proxy-providers, got: {keys:?}"
-        );
-        assert!(
-            keys.contains(&"bak"),
-            "Expected bak in proxy-providers, got: {keys:?}"
-        );
-
-        // Check proxy-groups section contains TestGroup with bak in use list
-        let groups_seq = result
-            .get(PROXY_GROUPS)
-            .and_then(|v| v.as_sequence())
-            .unwrap();
-        let test_group = groups_seq
-            .iter()
-            .find(|g| g.get("name").and_then(|n| n.as_str()) == Some("TestGroup"))
-            .expect("TestGroup should exist in proxy-groups");
-        let uses: Vec<&str> = test_group
-            .get("use")
-            .and_then(|v| v.as_sequence())
-            .unwrap()
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect();
-        assert_eq!(uses, vec!["bak"], "TestGroup use list should contain bak");
+        assert_eq!(uses, vec!["bak"]);
     }
 
     #[test]

@@ -193,13 +193,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let screen = crate::test_support::buffer_text(&terminal);
         assert!(screen.contains("test the parent group instead"));
         assert!(screen.contains("Select"));
     }

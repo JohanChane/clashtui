@@ -800,19 +800,10 @@ mod tests {
 
     #[test]
     fn pause_policy_skips_enter_only_for_escalated_success_or_abort() {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
-        let status = |code: i32| {
-            #[cfg(unix)]
-            let raw = code << 8;
-            #[cfg(windows)]
-            let raw = code as u32;
-            std::process::ExitStatus::from_raw(raw)
-        };
-        let ok_zero: CommandResult<std::process::ExitStatus> = Ok(status(0));
-        let ok_fail: CommandResult<std::process::ExitStatus> = Ok(status(1));
+        let ok_zero: CommandResult<std::process::ExitStatus> =
+            Ok(crate::test_support::exit_status(0));
+        let ok_fail: CommandResult<std::process::ExitStatus> =
+            Ok(crate::test_support::exit_status(1));
         let err_io: CommandResult<std::process::ExitStatus> =
             Err(CommandError::io(anyhow::anyhow!("boom")));
 

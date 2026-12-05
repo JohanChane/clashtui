@@ -227,13 +227,7 @@ mod tests {
         terminal
             .draw(|frame| host.render(frame, frame.area(), true, false))
             .unwrap();
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let screen = crate::test_support::buffer_text(&terminal);
         assert!(screen.contains("broken scripts.json"));
         assert!(screen.contains("Switch Core"));
 

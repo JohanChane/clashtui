@@ -71,20 +71,6 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn detect_singbox_from_version_string() {
-        let json = r#"{"meta": true, "premium": true, "version": "sing-box 1.13.11"}"#;
-        let v: VersionResponse = serde_json::from_str(json).unwrap();
-        assert!(v.version.contains("sing-box"));
-    }
-
-    #[test]
-    fn detect_mihomo_from_version_string() {
-        let json = r#"{"meta": true, "version": "v1.18.10"}"#;
-        let v: VersionResponse = serde_json::from_str(json).unwrap();
-        assert!(!v.version.contains("sing-box"));
-    }
-
-    #[test]
     fn verify_core_match_rejects_mismatch_with_clear_message() {
         assert_eq!(
             verify_core_match(CoreType::Mihomo, CoreType::Mihomo, "v1.18.10".into()).unwrap(),
@@ -101,7 +87,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
-            for idx in 0..3 {
+            for idx in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 1024];
                 let n = stream.read(&mut buf).unwrap();
@@ -117,6 +103,9 @@ mod tests {
                         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"version\":\"sing-box 1.13.11\"}"
                     }
                     1 => {
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 22\r\nConnection: close\r\n\r\n{\"version\":\"v1.18.10\"}"
+                    }
+                    2 => {
                         b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"message\":\"unauthorized\"}"
                     }
                     _ => {
@@ -131,6 +120,10 @@ mod tests {
         let (core, version) = probe_from(&url, Some("top-secret"), 2).unwrap();
         assert_eq!(core, CoreType::Singbox);
         assert_eq!(version, "sing-box 1.13.11");
+
+        let (core, version) = probe_from(&url, None, 2).unwrap();
+        assert_eq!(core, CoreType::Mihomo);
+        assert_eq!(version, "v1.18.10");
 
         let err_401 = probe_from(&url, None, 2).unwrap_err().to_string();
         assert!(err_401.contains("HTTP 401"), "unexpected error: {err_401}");

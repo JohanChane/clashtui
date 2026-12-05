@@ -741,15 +741,7 @@ mod tests {
 
     #[test]
     fn offline_selection_and_current_profile_update_save_both_cores() {
-        let root = std::env::temp_dir().join(format!("clashtui-offline-{}", fastrand::u64(..)));
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_support::TempDir::new("clashtui-offline");
         let config = serde_json::json!({
             "mihomo": {"core": {"config_dir": root.join("mihomo-runtime"),
                 "config_path": root.join("mihomo-runtime/config.yaml")}},
@@ -769,7 +761,7 @@ mod tests {
         )
         .unwrap();
 
-        let cfg = Config::load_for_test(root).unwrap();
+        let cfg = Config::load_for_test(root.path().to_path_buf()).unwrap();
         for core in CoreType::ALL {
             let (source, target, mut content) = match core {
                 CoreType::Mihomo => (
@@ -838,16 +830,8 @@ mod tests {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
-        let root = std::env::temp_dir().join(format!("clashtui-404-{}", fastrand::u64(..)));
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
-        std::fs::create_dir_all(&root).unwrap();
-        let cfg = Config::load_for_test(root).unwrap();
+        let root = crate::test_support::TempDir::new("clashtui-404");
+        let cfg = Config::load_for_test(root.path().to_path_buf()).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/sub.yaml", listener.local_addr().unwrap());
@@ -881,14 +865,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!("clashtui-select-{}", fastrand::u64(..)));
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let root = crate::test_support::TempDir::new("clashtui-select");
 
         let mihomo_runtime = root.join("mihomo-runtime");
         let singbox_runtime = root.join("singbox-runtime");
@@ -1026,7 +1003,7 @@ esac
         )
         .unwrap();
 
-        let cfg = Config::load_for_test(root).unwrap();
+        let cfg = Config::load_for_test(root.path().to_path_buf()).unwrap();
         let mihomo_profiles = cfg.profiles_dir(CoreType::Mihomo);
         let singbox_profiles = cfg.profiles_dir(CoreType::Singbox);
         std::fs::create_dir_all(&mihomo_profiles).unwrap();

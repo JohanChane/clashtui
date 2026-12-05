@@ -578,10 +578,6 @@ mod tests {
 
     #[test]
     fn failed_terminal_output_never_reaches_terminal_and_silent_hides_it() {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
         let tx = UiTx::noop();
         let target = ScriptTarget {
             core: CoreType::Mihomo,
@@ -599,7 +595,7 @@ mod tests {
             let result = Ok(ActionResult::Completed {
                 display,
                 process: Ok(ProcessOutput {
-                    status: std::process::ExitStatus::from_raw(7 << 8),
+                    status: crate::test_support::exit_status(7),
                     captured: command::CapturedOutput {
                         stdout: b"\x1b]52;c;private\x07".to_vec(),
                         stderr: b"diagnostic".to_vec(),
@@ -616,10 +612,6 @@ mod tests {
 
     #[test]
     fn error_only_success_is_silent_in_tui() {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
         let tx = UiTx::noop();
         let target = ScriptTarget {
             core: CoreType::Singbox,
@@ -631,7 +623,7 @@ mod tests {
         let result = Ok(ActionResult::Completed {
             display: OutputMode::ErrorOnly,
             process: Ok(ProcessOutput {
-                status: std::process::ExitStatus::from_raw(0),
+                status: crate::test_support::exit_status(0),
                 captured: command::CapturedOutput {
                     stdout: b"reloaded".to_vec(),
                     stderr: b"info".to_vec(),

@@ -233,93 +233,82 @@ mod tests {
     }
 
     #[test]
-    fn extract_all_sections() {
+    fn extract_mihomo_sections_and_fields() {
         let yaml = load_test_yaml();
+
         let resources = yaml.extract(&[
             ResourceSection::ProxyProvider,
             ResourceSection::RuleProvider,
         ]);
         assert_eq!(resources.len(), 5, "should find 2 PP + 3 RP = 5 resources");
         assert!(resources.iter().all(|r| r.format == ResourceFormat::Yaml));
-        let pp_count = resources
-            .iter()
-            .filter(|r| r.section == ResourceSection::ProxyProvider)
-            .count();
-        assert_eq!(pp_count, 2);
+        assert_eq!(
+            resources
+                .iter()
+                .filter(|r| r.section == ResourceSection::ProxyProvider)
+                .count(),
+            2
+        );
+        assert_eq!(
+            resources
+                .iter()
+                .filter(|r| r.section == ResourceSection::RuleProvider)
+                .count(),
+            3
+        );
 
-        let rp_count = resources
-            .iter()
-            .filter(|r| r.section == ResourceSection::RuleProvider)
-            .count();
-        assert_eq!(rp_count, 3);
-    }
+        let pp_only = yaml.extract(&[ResourceSection::ProxyProvider]);
+        assert_eq!(pp_only.len(), 2);
+        assert!(
+            pp_only
+                .iter()
+                .all(|r| r.section == ResourceSection::ProxyProvider)
+        );
 
-    #[test]
-    fn filter_proxy_providers_only() {
-        let yaml = load_test_yaml();
-        let resources = yaml.extract(&[ResourceSection::ProxyProvider]);
-        assert_eq!(resources.len(), 2);
-        for r in &resources {
-            assert_eq!(r.section, ResourceSection::ProxyProvider);
+        let rp_only = yaml.extract(&[ResourceSection::RuleProvider]);
+        assert_eq!(rp_only.len(), 3);
+        assert!(
+            rp_only
+                .iter()
+                .all(|r| r.section == ResourceSection::RuleProvider)
+        );
+
+        assert!(yaml.extract(&[]).is_empty());
+
+        for (name, url, path, section) in [
+            (
+                "pp-dcdn",
+                "https://cdn.example.com/dcdn.yaml",
+                "./proxy-providers/dcdn.yaml",
+                ResourceSection::ProxyProvider,
+            ),
+            (
+                "pp-aws",
+                "https://s3.amazonaws.com/bucket/proxies.yaml",
+                "./proxy-providers/aws.yaml",
+                ResourceSection::ProxyProvider,
+            ),
+            (
+                "rp-reject",
+                "https://rules.example.org/reject.yaml",
+                "./rule-providers/reject.yaml",
+                ResourceSection::RuleProvider,
+            ),
+            (
+                "rp-ads",
+                "https://filters.example.net/ads.yaml",
+                "./rule-providers/ads.yaml",
+                ResourceSection::RuleProvider,
+            ),
+        ] {
+            let entry = resources
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("{name} should exist"));
+            assert_eq!(entry.url, url);
+            assert_eq!(entry.path, path);
+            assert_eq!(entry.section, section);
         }
-    }
-
-    #[test]
-    fn filter_rule_providers_only() {
-        let yaml = load_test_yaml();
-        let resources = yaml.extract(&[ResourceSection::RuleProvider]);
-        assert_eq!(resources.len(), 3);
-        for r in &resources {
-            assert_eq!(r.section, ResourceSection::RuleProvider);
-        }
-    }
-
-    #[test]
-    fn empty_filter() {
-        let yaml = load_test_yaml();
-        let resources = yaml.extract(&[]);
-        assert!(resources.is_empty());
-    }
-
-    #[test]
-    fn verify_extracted_fields() {
-        let yaml = load_test_yaml();
-        let resources = yaml.extract(&[
-            ResourceSection::ProxyProvider,
-            ResourceSection::RuleProvider,
-        ]);
-
-        let pp_dcdn = resources
-            .iter()
-            .find(|r| r.name == "pp-dcdn")
-            .expect("pp-dcdn should exist");
-        assert_eq!(pp_dcdn.url, "https://cdn.example.com/dcdn.yaml");
-        assert_eq!(pp_dcdn.path, "./proxy-providers/dcdn.yaml");
-        assert_eq!(pp_dcdn.section, ResourceSection::ProxyProvider);
-
-        let pp_aws = resources
-            .iter()
-            .find(|r| r.name == "pp-aws")
-            .expect("pp-aws should exist");
-        assert_eq!(pp_aws.url, "https://s3.amazonaws.com/bucket/proxies.yaml");
-        assert_eq!(pp_aws.path, "./proxy-providers/aws.yaml");
-        assert_eq!(pp_aws.section, ResourceSection::ProxyProvider);
-
-        let rp_reject = resources
-            .iter()
-            .find(|r| r.name == "rp-reject")
-            .expect("rp-reject should exist");
-        assert_eq!(rp_reject.url, "https://rules.example.org/reject.yaml");
-        assert_eq!(rp_reject.path, "./rule-providers/reject.yaml");
-        assert_eq!(rp_reject.section, ResourceSection::RuleProvider);
-
-        let rp_ads = resources
-            .iter()
-            .find(|r| r.name == "rp-ads")
-            .expect("rp-ads should exist");
-        assert_eq!(rp_ads.url, "https://filters.example.net/ads.yaml");
-        assert_eq!(rp_ads.path, "./rule-providers/ads.yaml");
-        assert_eq!(rp_ads.section, ResourceSection::RuleProvider);
     }
 
     #[test]
@@ -348,10 +337,24 @@ mod tests {
     }
 
     #[test]
-    fn extract_singbox_empty_json() {
-        let json: serde_json::Value = serde_json::json!({});
-        let resources = extract_singbox_net_resources(&json);
-        assert!(resources.is_empty());
+    fn extract_singbox_ignores_empty_and_local_entries() {
+        for json in [
+            serde_json::json!({}),
+            serde_json::json!({"log": {"level": "info"}}),
+            serde_json::json!({
+                "route": {
+                    "rule_set": [
+                        {
+                            "type": "local",
+                            "tag": "my-rules",
+                            "path": "./rules/local.json"
+                        }
+                    ]
+                }
+            }),
+        ] {
+            assert!(extract_singbox_net_resources(&json).is_empty(), "{json}");
+        }
     }
 
     #[test]
@@ -427,32 +430,6 @@ mod tests {
 
         assert!(validate_resource_bytes(ResourceFormat::Binary, b"\x00\x01\xff").is_ok());
         assert!(validate_resource_bytes(ResourceFormat::Binary, b"").is_err());
-    }
-
-    #[test]
-    fn extract_singbox_rule_set_local_ignored() {
-        let json: serde_json::Value = serde_json::json!({
-            "route": {
-                "rule_set": [
-                    {
-                        "type": "local",
-                        "tag": "my-rules",
-                        "path": "./rules/local.json"
-                    }
-                ]
-            }
-        });
-        let resources = extract_singbox_net_resources(&json);
-        assert!(resources.is_empty());
-    }
-
-    #[test]
-    fn extract_singbox_no_outbounds_no_route() {
-        let json: serde_json::Value = serde_json::json!({
-            "log": {"level": "info"}
-        });
-        let resources = extract_singbox_net_resources(&json);
-        assert!(resources.is_empty());
     }
 
     fn load_singbox_profile(name: &str) -> serde_json::Value {

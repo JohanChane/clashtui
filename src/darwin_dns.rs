@@ -863,14 +863,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn run_passes_through_child_exit_code_without_tun() {
-        let dir =
-            std::env::temp_dir().join(format!("clashtui-singbox-dns-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_support::TempDir::new("clashtui-singbox-dns-test");
         let cfg_path = dir.join("config.json");
         std::fs::write(&cfg_path, r#"{"inbounds":[{"type":"mixed"}]}"#).unwrap();
 
         let code = runtime::run_loop(&cfg_path, "/bin/sh", &["-c".into(), "exit 7".into()]);
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(code, 7);
     }
 }

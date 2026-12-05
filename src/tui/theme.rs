@@ -393,14 +393,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn style_def_default_is_empty() {
-        let def = StyleDef::default();
-        assert!(def.fg.is_none());
-        assert!(def.bg.is_none());
-        assert!(!def.bold);
-    }
-
-    #[test]
     fn style_def_to_style_converts() {
         let def = StyleDef {
             fg: Some(Color::Red),
@@ -507,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn theme_file_deserializes_minimal_yaml() {
+    fn theme_file_resolves_defaults_overrides_and_extras() {
         let yaml = r##"
 tabbar:
   text: { fg: "#009999" }
@@ -517,57 +509,23 @@ popup:
   text: { fg: "#2ecc71" }
 default:
   border: { fg: "#00cc99" }
-  highlight: { fg: "#ffffff", bg: "#404040", bold: true }
-"##;
-        let file: ThemeFile = serde_yml::from_str(yaml).unwrap();
-        let theme = Theme::try_from(file).unwrap();
-        let conn = theme.section("connections");
-        assert_eq!(conn.border.fg, Some(Color::Rgb(0, 204, 153)));
-        assert!(conn.highlight.add_modifier.contains(Modifier::BOLD));
-    }
-
-    #[test]
-    fn theme_file_section_overrides_default() {
-        let yaml = r##"
-tabbar:
-  text: {}
-  highlight: {}
-popup:
-  border: {}
-  text: {}
-default:
-  border: { fg: "#ff0000" }
-  highlight: { bg: "#0000ff" }
-  text: {}
+  highlight: { fg: "#ffffff", bg: "#123456", bold: true }
 connections:
   border: { fg: "#00ff00" }
-"##;
-        let file: ThemeFile = serde_yml::from_str(yaml).unwrap();
-        let theme = Theme::try_from(file).unwrap();
-        let conn = theme.section("connections");
-        assert_eq!(conn.border.fg, Some(Color::Rgb(0, 255, 0)));
-        let logs = theme.section("logs");
-        assert_eq!(logs.border.fg, Some(Color::Rgb(255, 0, 0)));
-    }
-
-    #[test]
-    fn theme_file_proxies_extra_fields() {
-        let yaml = r##"
-tabbar:
-  text: {}
-  highlight: {}
-popup:
-  border: {}
-  text: {}
-default:
-  border: {}
-  highlight: {}
 proxies:
   node_link: { fg: "#64b496" }
   node_file: { fg: "#dcdcdc" }
 "##;
         let file: ThemeFile = serde_yml::from_str(yaml).unwrap();
         let theme = Theme::try_from(file).unwrap();
+
+        let conn = theme.section("connections");
+        assert_eq!(conn.border.fg, Some(Color::Rgb(0, 255, 0)));
+        assert!(conn.highlight.add_modifier.contains(Modifier::BOLD));
+
+        let logs = theme.section("logs");
+        assert_eq!(logs.border.fg, Some(Color::Rgb(0, 204, 153)));
+
         let proxies = theme.section("proxies");
         assert_eq!(
             proxies.extra.get("node_link").unwrap().fg,
@@ -577,6 +535,10 @@ proxies:
             proxies.extra.get("node_file").unwrap().fg,
             Some(Color::Rgb(220, 220, 220))
         );
+
+        let file_sec = theme.section("file");
+        assert_eq!(file_sec.border.fg, Some(Color::Rgb(0, 204, 153)));
+        assert_eq!(file_sec.highlight.bg, Some(Color::Rgb(0x12, 0x34, 0x56)));
     }
 
     #[test]
@@ -584,26 +546,5 @@ proxies:
     fn unknown_section_panics() {
         let theme = build_default_theme();
         theme.section("nonexistent");
-    }
-
-    #[test]
-    fn file_section_always_uses_defaults() {
-        let yaml = r##"
-tabbar:
-  text: {}
-  highlight: {}
-popup:
-  border: {}
-  text: {}
-default:
-  border: { fg: "#abcdef" }
-  highlight: { bg: "#123456" }
-  text: {}
-"##;
-        let file: ThemeFile = serde_yml::from_str(yaml).unwrap();
-        let theme = Theme::try_from(file).unwrap();
-        let file_sec = theme.section("file");
-        assert_eq!(file_sec.border.fg, Some(Color::Rgb(0xab, 0xcd, 0xef)));
-        assert_eq!(file_sec.highlight.bg, Some(Color::Rgb(0x12, 0x34, 0x56)));
     }
 }

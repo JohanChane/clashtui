@@ -688,9 +688,7 @@ mod tests {
         Conn {
             id: id.into(),
             metadata: ConnMetaData {
-                network: "tcp".into(),
                 host: host.into(),
-                process_path: String::new(),
                 remote_destination: String::new(),
                 destination_port: "443".into(),
                 destination_ip: None,

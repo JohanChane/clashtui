@@ -409,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_key_returns_folder_identity() {
+    fn selection_key_roundtrips_and_handles_none() {
         let (content, mut state) = load_fixture();
         let folder_idx = content
             .tree
@@ -421,39 +421,13 @@ mod tests {
         let key = content.selection_key(&state).unwrap();
         assert_eq!(key.0, "Sl-hajimi");
         assert_eq!(key.2, NodeType::Folder);
-    }
 
-    #[test]
-    fn selection_key_none_when_no_selection() {
-        let (content, state) = load_fixture();
-        let mut s = state;
-        s.select(None);
-        assert!(content.selection_key(&s).is_none());
-    }
-
-    #[test]
-    fn restore_selection_finds_node() {
-        let (content, mut state) = load_fixture();
-        let folder_idx = content
-            .tree
-            .nodes
-            .iter()
-            .position(|n| n.node_type == NodeType::Folder && n.name == "Sl-hajimi")
-            .unwrap();
-        let node = content.tree.node_at(folder_idx).unwrap();
-        let key = (
-            node.name.clone(),
-            node.parent.clone(),
-            node.node_type.clone(),
-        );
         state.select(None);
+        assert!(content.selection_key(&state).is_none());
+
         content.restore_selection(Some(key), &mut state);
         assert_eq!(state.selected(), Some(folder_idx));
-    }
 
-    #[test]
-    fn restore_selection_none_clears_selection() {
-        let (content, mut state) = load_fixture();
         content.restore_selection(None, &mut state);
         assert!(state.selected().is_none());
     }
@@ -529,97 +503,68 @@ mod tests {
     }
 
     #[test]
-    fn resolve_group_for_sort_returns_folder_name() {
-        let (content, _) = load_fixture();
-        let folder_idx = content
-            .tree
-            .nodes
-            .iter()
-            .position(|n| n.node_type == NodeType::Folder && n.name == "Entry")
-            .unwrap();
-        let group = content.resolve_group_for_sort(folder_idx).unwrap();
-        assert_eq!(group, "Entry");
-    }
-
-    #[test]
-    fn resolve_group_for_sort_returns_parent_for_child() {
+    fn resolve_group_for_sort_handles_folder_and_child() {
         let (mut content, mut state) = load_fixture();
-
-        // Expand the first folder to reveal its children
         let folder_idx = content
             .tree
             .nodes
             .iter()
             .position(|n| n.node_type == NodeType::Folder && n.name == "Entry")
             .unwrap();
+        assert_eq!(
+            content.resolve_group_for_sort(folder_idx).as_deref(),
+            Some("Entry")
+        );
+
         state.select(Some(folder_idx));
         let key = content.selection_key(&state).unwrap();
         content.tree.expand_at("Entry", &content.proxies);
         content.tree.rebuild_from_proxies(&content.proxies);
         content.restore_selection(Some(key), &mut state);
 
-        // Now find a child under Entry
         let child_idx = content
             .tree
             .nodes
             .iter()
             .position(|n| n.name == "Sl-hajimi" && n.parent.as_deref() == Some("Entry"))
             .expect("Sl-hajimi should exist as child of Entry after expand");
-        let group = content.resolve_group_for_sort(child_idx).unwrap();
-        assert_eq!(group, "Entry");
+        assert_eq!(
+            content.resolve_group_for_sort(child_idx).as_deref(),
+            Some("Entry")
+        );
     }
 
     #[test]
-    fn fzf_display_includes_proxy_type() {
-        let node = NodeItem {
+    fn fzf_display_formats_type_protocols_and_omits_folder_flags() {
+        let leaf = NodeItem {
             name: "test-proxy".into(),
             node_type: NodeType::Link,
             parent: None,
             proxy_type: "vmess".into(),
             depth: 0,
-            delay: None,
-            ambiguous: false,
-            expanded: false,
-            is_now: false,
-            sort_mode: SortMode::None,
-            tcp: false,
-            udp: false,
-        };
-        let display = Proxies::fzf_display(&node);
-        assert!(display.contains("[vmess]"));
-        assert!(display.contains("test-proxy"));
-    }
-
-    #[test]
-    fn fzf_display_includes_tcp_udp() {
-        let node = NodeItem {
-            name: "test-proxy".into(),
-            node_type: NodeType::Link,
-            parent: None,
-            proxy_type: "".into(),
-            depth: 0,
-            delay: None,
-            ambiguous: false,
+            delay: Some(42),
+            ambiguous: true,
             expanded: false,
             is_now: false,
             sort_mode: SortMode::None,
             tcp: true,
             udp: true,
         };
-        let display = Proxies::fzf_display(&node);
-        assert!(display.contains("TCP"));
-        assert!(display.contains("UDP"));
-    }
+        let leaf_display = Proxies::fzf_display(&leaf);
+        assert!(leaf_display.contains("test-proxy"));
+        assert!(leaf_display.contains("[vmess]"));
+        assert!(leaf_display.contains("TCP"));
+        assert!(leaf_display.contains("UDP"));
+        assert!(leaf_display.contains("42ms"));
+        assert!(leaf_display.contains("(ambiguous name)"));
 
-    #[test]
-    fn fzf_display_folder_omits_tcp_udp() {
-        let node = NodeItem {
+        let failed_folder = NodeItem {
             name: "TestGroup".into(),
             node_type: NodeType::Folder,
             parent: None,
-            proxy_type: "".into(),
+            proxy_type: String::new(),
             depth: 0,
-            delay: None,
+            delay: Some(0),
             ambiguous: false,
             expanded: false,
             is_now: false,
@@ -627,8 +572,9 @@ mod tests {
             tcp: true,
             udp: false,
         };
-        let display = Proxies::fzf_display(&node);
-        assert!(!display.contains("TCP"));
-        assert!(!display.contains("UDP"));
+        let folder_display = Proxies::fzf_display(&failed_folder);
+        assert!(folder_display.contains("FAIL"));
+        assert!(!folder_display.contains("TCP"));
+        assert!(!folder_display.contains("UDP"));
     }
 }
