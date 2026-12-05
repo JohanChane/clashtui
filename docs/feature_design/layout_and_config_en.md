@@ -2,8 +2,9 @@
 
 ## Feature Classification
 
-- **Core API features**: Status, Proxies, Connections, and Settings tabs.
-- **Non-API-centric features** (may still call the API): Files tab (Profile panel, Template panel) and CoreSrvCtl tab.
+The 7 top-level tabs fall into two categories:
+- **Core API features**: `Status`, `Proxies`, `Connections`, `Logs`, and `Settings` tabs.
+- **File and service features** (may still call the API): `File` tab (`Profile` panel, `Template` panel) and `CoreSrvCtl` tab.
 
 ## Directory Layout
 
@@ -14,10 +15,16 @@ ClashTui config directory (e.g. `~/.config/clashtui`):
 ├── clashtui.db                     # Persistent state
 ├── clashtui.log                    # Application log
 ├── config.yaml                     # Main ClashTui config
+├── keymap.yaml                     # Optional: custom keybinding overrides
+├── theme.yaml                      # Optional: custom theme palette
 ├── scripts.json                    # External script actions (see script_en.md)
 ├── scripts                         # Bundled service, clipboard, and file scripts
+│   ├── lib/clashtui.sh             # Shared Unix POSIX shell library
+│   ├── coresrvctrl/                # Service scripts (systemd / openrc / launchd / windows)
+│   ├── clipboard/                  # Clipboard scripts (copy.sh / copy.ps1)
+│   └── files/                      # File/directory openers (open.sh / open.ps1)
 ├── mihomo
-│   ├── core_override_config.yaml   # Top-level keys override Profile top-level keys when generating config_path
+│   ├── core_override_config.yaml   # Recursively deep-merged over the selected Profile when generating config_path
 │   ├── profiles                    # Raw YAML profile files
 │   ├── template_proxy_providers.yaml # pvd_name-url pairs for generating template profiles
 │   └── templates                   # Templates directory
@@ -89,4 +96,4 @@ ClashTui uses Unix group permissions (`src/perms.rs`) across Linux and macOS: us
 
 Startup check and repair:
 1. Read the group of each Core config directory (e.g. `/opt/clashtui/mihomo/config`), recursively check group consistency and group write bits underneath, and verify the directory SGID bit (`g+s`).
-2. Skip if writable and consistent. Otherwise, prompt in CLI mode before starting the TUI and run `sudo` repairs (`chmod g+s` / `chown :<group>` / `chmod g+w`) so the user sees what is modified.
+2. Skip if writable and consistent. Otherwise, list the affected paths in CLI mode before starting the TUI, ask for confirmation, and batch the `sudo` repairs (`chmod g+s` / `chown :<group>` / `chmod g+w`) instead of invoking `sudo` per file.

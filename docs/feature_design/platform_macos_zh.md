@@ -25,7 +25,7 @@ launchd plist（独立存放）：
 ## `launchd` 服务与权限要点
 
 服务动作由 `scripts/coresrvctrl/launchd/service.sh` 驱动（脚本架构见 [script_zh.md](script_zh.md)），macOS 专属约束如下：
-- **加载即启动**：plist 均配置 `RunAtLoad=true` 与 `KeepAlive=true`。`launchctl load <plist>` 加载时立即启动服务，`load -w` 同时持久化开机自启；`unload` 停止并卸载服务，`unload -w` 同时标记开机禁用。状态通过 `launchctl print gui/$UID/<name>`（User）或 `launchctl print system/<name>`（System）只读查询，无需提权。
+- **启停与自启分离**：plist 配置 `RunAtLoad=true`、`KeepAlive=true` 与默认 `<key>Disabled</key><true/>`（安装后默认不开机自启）。手动启动/重启使用 `launchctl load -F <plist>`（即使服务处于 disabled 状态也能正常启动，且不改写开机自启开关），停止使用 `launchctl unload <plist>`；开关开机/登录自启则独立使用 `launchctl enable` / `launchctl disable`（不立即启停服务）。状态通过 `launchctl print gui/$UID/<name>`（User）或 `launchctl print system/<name>`（System）只读查询，无需提权。
 - **登出行为与 TUN 权限**：`LaunchAgents` 在用户登出时必然停止；`LaunchDaemons` 随系统启动且以 `root` 运行。macOS 没有 Linux `setcap` 机制，使用 TUN（`utun` 设备）必须采用 System 模式以 `root` 运行。
 - **Unix 组权限差异**：复用与 Linux 相同的 SGID 组权限与启动期修复机制（见 [layout_and_config_zh.md](layout_and_config_zh.md)），唯一差别在于用户组——Linux 使用专用组（`mihomo` / `sing-box`）需手动将用户加组；macOS System 模式 Core 目录归属 `root:admin`，而桌面用户默认已在 `admin` 组，无需额外加组即可读写配置。
 - **不落盘核心日志**：plist 不配置 `StandardOutPath` / `StandardErrorPath`，由 `launchd` 默认将标准输出/错误重定向至 `/dev/null`，避免日志文件长期无限增长；查看实时核心日志请使用 ClashTui 的 Logs 页。
@@ -69,6 +69,8 @@ System 模式的 `clashtui_singbox.plist` 通过隐藏子命令 `clashtui singbo
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
+    <true/>
+    <key>Disabled</key>
     <true/>
     <key>WorkingDirectory</key>
     <string>/usr/local/opt/clashtui/mihomo/config</string>

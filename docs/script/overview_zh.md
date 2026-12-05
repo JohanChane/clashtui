@@ -20,9 +20,11 @@ Clashtui 把核心服务启停、复制到剪贴板、编辑配置文件和打�
 
 ## 文件在哪里
 
-在 Clashtui 中按 `<C-g> c` 可直接打开配置目录（以下称 `CONFIG_ROOT`）：
+配置根目录（以下称 `CONFIG_ROOT`）默认位置如下：
 - **Linux / macOS**：默认在 `~/.config/clashtui`（也可通过 `--config-dir`、环境变量 `CLASHTUI_CONFIG_DIR` 或程序同级的便携目录 `data/` 指定）
 - **Windows**：默认在 `%APPDATA%\clashtui`
+
+在 Clashtui 中按 `<C-g> c` 会打开**当前核心的数据目录**（`CONFIG_ROOT/<core>`，即 `CONFIG_ROOT/mihomo` 或 `CONFIG_ROOT/singbox`），`CONFIG_ROOT` 就在其上一级目录。
 
 脚本相关的文件结构如下：
 
@@ -48,17 +50,14 @@ CONFIG_ROOT/
         └── open.ps1            # Windows
 ```
 
-> [!NOTE]
-> 出于安全限制，`scripts.json` 本身以及它所在路径的上级目录都不能是符号链接（软链接），否则 Clashtui 会拒绝读取。
-
 ## 修改后如何生效
 
 1. 编辑并保存 `CONFIG_ROOT/scripts.json`。
-2. **重启 Clashtui**：图形终端界面（TUI）只在启动时读取并检查一次 `scripts.json`，重启后新配置才会生效。（命令行 `clashtui service restart` / `stop` 每次执行时都会重新读取。）
+2. **重启 Clashtui**：图形终端界面（TUI）只在启动时读取并检查一次 `scripts.json`，重启后新配置才会生效。（命令行 `clashtui service {start,stop,restart,reload,status}` 每次执行时都会重新读取。）
 
 运行与容错规则：
 - Clashtui 只读取 `scripts.json` 和脚本，绝不会在运行时自动生成或覆盖你的修改。
-- 如果 `scripts.json` 被误删或格式写错，只会停用脚本相关功能并提示配置文件路径；其他页面、按 `c` 检查配置语法、以及 Linux 启动权限修复依然正常可用。
+- 如果 `scripts.json` 被误删或格式写错，只会停用依赖脚本的动作并在 `CoreSrvCtl` 展示报错详情；其他页面、按 `c` 检查配置语法、Linux 启动权限修复，以及源核未运行时的 `Switch Core` 切换核心依然正常可用。
 - 界面同一时间只运行一个脚本动作。非交互命令在后台运行时界面不会卡住；如果后台正在自动查服务状态时你触发了操作，Clashtui 会自动取消状态查询，优先执行你的操作。
 
 ## 安装、重装与手动部署
@@ -81,4 +80,4 @@ CONFIG_ROOT/
    - **Linux / macOS**：将 `contrib/scripts/unix.json` 复制为 `CONFIG_ROOT/scripts.json`，打开文件做两处文字替换：
      - 把所有的 `${backend}` 改成你的服务管理器名称（`systemd`、`openrc` 或 `launchd`）
      - 把所有的 `"${scope}"` 改成 `"system"`（系统级）或 `"user"`（用户级）
-     - 注意：`${backend}`、`${scope}`（以及旧版的 `${is_user}`）只是安装模板占位词，Clashtui 运行时不认识它们；文件里其余的 `${root}`、`${service_name}`、`${path}` 等请保持原样不要改动。
+     - 注意：`${backend}` 与 `${scope}` 只是安装模板占位词，Clashtui 运行时不认识它们；文件里其余的 `${root}`、`${service_name}`、`${path}` 等请保持原样不要改动。

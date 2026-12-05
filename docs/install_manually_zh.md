@@ -25,6 +25,12 @@
 
 ~/.config/clashtui/
 ├── config.yaml
+├── scripts.json
+├── scripts/
+│   ├── lib/clashtui.sh
+│   ├── coresrvctrl/systemd/service.sh
+│   ├── clipboard/copy.sh
+│   └── files/open.sh
 ├── default_keymap.yaml
 ├── default_theme.yaml
 ├── mihomo/
@@ -296,6 +302,12 @@ sudo userdel sing-box
 
 ~/.config/clashtui/
 ├── config.yaml
+├── scripts.json
+├── scripts/
+│   ├── lib/clashtui.sh
+│   ├── coresrvctrl/systemd/service.sh
+│   ├── clipboard/copy.sh
+│   └── files/open.sh
 ├── default_keymap.yaml
 ├── default_theme.yaml
 ├── mihomo/
@@ -391,20 +403,20 @@ mkdir -p ~/.config/clashtui/mihomo
 mkdir -p ~/.config/clashtui/sing-box
 ```
 
-从 GitHub 下载 core override 配置:
+从 GitHub 下载 User 模式（无 TUN）的 core override 配置:
 
 ```sh
 base="https://raw.githubusercontent.com/JohanChane/clashtui/main/contrib/default_configs"
 
-# Mihomo
-curl -o ~/.config/clashtui/mihomo/core_override_config.yaml \
-  "${base}/mihomo/core_override_config.yaml"
+# Mihomo (no TUN)
+curl -fL -o ~/.config/clashtui/mihomo/core_override_config.yaml \
+  "${base}/mihomo/core_override_config_no_tun.yaml"
 cp ~/.config/clashtui/mihomo/core_override_config.yaml \
   ~/.local/clashtui/mihomo/config/config.yaml
 
-# sing-box
-curl -o ~/.config/clashtui/sing-box/core_override_config.json \
-  "${base}/sing-box/core_override_config.json"
+# sing-box (no TUN)
+curl -fL -o ~/.config/clashtui/sing-box/core_override_config.json \
+  "${base}/sing-box/core_override_config_no_tun.json"
 cp ~/.config/clashtui/sing-box/core_override_config.json \
   ~/.local/clashtui/sing-box/config/config.json
 ```

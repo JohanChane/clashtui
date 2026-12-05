@@ -2,9 +2,9 @@
 
 ## Config Merge Design
 
-### Mihomo: Top-Level Key Override
+### Mihomo: Recursive Deep Merge Override
 
-Top-level keys in `basic_core_config` replace matching top-level keys in the profile. Because Mihomo's top-level sections have low coupling, top-level replacement avoids cross-section pollution.
+`mihomo/core_override_config.yaml` is recursively deep-merged into the selected profile (mappings merged recursively, sequences replaced as a whole, scalars overridden directly), allowing partial overrides inside nested sections like `tun` or `dns` without erasing unrelated keys. If the override file is absent, the profile is used as-is.
 
 ### sing-box: Recursive Deep Merge
 
@@ -99,19 +99,22 @@ mihomo:
     my:
       dtype: !Url https://example.com
       no_pp: false
+      update_with_proxy: false
     local_cfg:
       dtype: !File
       no_pp: false
+      update_with_proxy: false
     common_tpl.yaml.tpl:    # Template profile names end with `.tpl`
       dtype: !Template
         template: common_tpl.yaml
       no_pp: false
+      update_with_proxy: false
 ```
 
 Key rules and operations:
-- **File mapping and raw storage**: Each profile maps by name to `profiles/<profile_name>.{yaml | json}`. Renaming is unsupported (delete and re-import instead). Files under `profiles/` stay untouched by options such as `no_pp`.
+- **File mapping and raw storage**: Each profile maps by name to `profiles/<profile_name>.{yaml | json}`. Renaming is unsupported (delete and re-import instead). Files under `profiles/` stay untouched by options such as `no_pp` and `update_with_proxy`.
 - **Import (File / Url)**: Local paths become `File`; URLs become `Url`.
-- **Update (File / Url)**: `Url` profiles fetch fresh content first; ensure the file exists in `profiles/`, then download referenced network resources (`proxy-providers` and `rule-providers`) into the corresponding directories under Core Config Dir.
-- **Select (File / Url)**: Run the config merge flow above.
+- **Update (File / Url / Template)**: `Url` profiles fetch fresh content (routing through the active core's local proxy when `update_with_proxy` is enabled) and only overwrite the local file on HTTP 2xx; referenced network resources (Mihomo `proxy-providers`/`rule-providers`, or sing-box remote `rule_set` and subscription caches) are downloaded in parallel. Updating a sing-box `Template` profile parses fresh subscription nodes into cache and re-expands the template JSON.
+- **Select (File / Url / Template)**: Mihomo fetches only missing cached resources instead of re-downloading existing ones, validates the merged config, writes the output atomically, and reloads the core only when running.
 - **Why not update via Clash API**: The API update endpoint returns no result, leaving success status and dependent updates unknown; handling updates directly gives predictable feedback.
-- **Default Mihomo provider path**: When a Mihomo `proxy-provider` or `rule-provider` omits `path`, Mihomo defaults to `proxies/<md5 of url>`; ClashTui must support this convention.
+- **Default provider/rule-set paths**: Mihomo providers omitting `path` default to `proxies/<md5 of url>`; pathless sing-box remote `rule_set` entries map to unique format-aware hashed paths to prevent collisions.

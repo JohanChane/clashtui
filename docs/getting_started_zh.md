@@ -62,7 +62,7 @@ clashtui --config-dir /my/config/path
 
 > 其他页面内的快捷键在各标签页中按 `?` 查看。
 
-日志页的 `p` 用于暂停或恢复记录。暂停时 WebSocket 保持连接，但新日志会被丢弃，恢复后不会补发。暂停前已排队的消息仍可能显示。
+日志页的 `p` 用于暂停或恢复记录。暂停或切换到其他标签页时会自动断开空闲 WebSocket，恢复捕获后不会补发暂停期间的日志；按 `c` 清空缓冲时会保留当前生效的过滤词。
 
 ### 自定义按键
 
@@ -206,24 +206,37 @@ clashtui mode direct
 ### 控制服务
 
 ```sh
-# 硬重启（通过 systemd）
-clashtui service restart
-
-# 软重启（通过 API，不重启进程）
-clashtui service restart --soft
+# 启动服务
+clashtui service start
 
 # 停止服务
 clashtui service stop
+
+# 硬重启（通过 scripts.json 的 restart_core）
+clashtui service restart
+
+# 软重启（通过 API 重载当前配置，不重启进程）
+clashtui service restart --soft
+
+# 重载运行中的服务配置
+clashtui service reload
+
+# 查看当前核心服务状态
+clashtui service status
 ```
 
-### 检查更新
+### 升级二进制程序
+
+升级 ClashTui 与代理核心二进制文件请使用官方安装脚本的升级模式：
 
 ```sh
-# 检查 Clashtui 自身更新
-clashtui update clashtui
+# Linux / macOS
+bash installs/install --upgrade --yes
+```
 
-# 检查 Mihomo 核心更新
-clashtui update mihomo
+```powershell
+# Windows (PowerShell)
+.\installs\install.ps1 -Upgrade -NoPrompt
 ```
 
 ## 订阅（Profile）类型
@@ -277,7 +290,7 @@ timeout: null
 
 ### core_override_config.yaml
 
-该文件的**顶层字段**会在切换订阅时覆盖订阅配置的对应字段。
+切换 Mihomo 订阅时，该文件会与订阅配置进行**递归深合并**（Mapping 递归合并、Sequence 整体替换、标量直接覆盖）。
 
 ```yaml
 mixed-port: 7890
@@ -333,7 +346,7 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
     "args": [
       "${path}"
     ],
-    "interactive": true
+    "mode": "interactive"
   }
 },
 {
@@ -343,12 +356,12 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
     "args": [
       "${path}"
     ],
-    "interactive": true
+    "mode": "interactive"
   }
 }
 ```
 
-- 必须设置 `"interactive": true`，Clashtui 才会把当前终端交接给 `nvim` / `yazi`，退出后自动回到 TUI。
+- 必须设置 `"mode": "interactive"`，Clashtui 才会把当前终端交接给 `nvim` / `yazi`，退出后自动回到 TUI。
 - 确保 `nvim` 和 `yazi` 在 `PATH` 中，或在 `"program"` 中填写绝对路径。
 - `scripts.json` 仅在启动时读取一次，修改后需重启 Clashtui 生效。
 
@@ -412,7 +425,7 @@ clashtui -vv    # 显示调试信息
 说明正在运行的核心和 Clashtui 设置的不一致。到 CoreSrvCtl 标签页切换到要用的核心。Clashtui 会退出，再启动一次即可。
 
 **怎么添加订阅？**
-进入 Files 标签页（按 `2`），按 `?` 查看快捷键，通常用 `a` 添加新 Profile，输入订阅 URL 即可。Clashtui 会自动下载和更新。
+进入 Files 标签页（按 `2`），按 `?` 查看快捷键，默认按 `i` 导入新 Profile，输入名称与订阅 URL 或本地文件路径即可。Clashtui 会自动下载和更新。
 
 **怎么创建 sing-box 模板订阅？**
 1. 在 `sing-box/templates/` 下放一个 JSON 模板文件

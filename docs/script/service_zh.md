@@ -10,7 +10,7 @@
 
 - **写了 `label`（菜单名称）**：按文件里的先后顺序显示在菜单中。
 - **没写 `label`（或设为 `null`）**：不在菜单里显示，但仍然能被快捷键、命令行或后台自动调用（例如默认配置隐藏了 `restart_core`、`reload_core`、`status_core`）。
-- **专用动作除外**：`copy`、`edit_file`、`open_dir` 专供文件页和目录快捷键使用，即使写了 `label` 也不会出现在菜单里；`status_core` 不允许填写 `label`。
+- **保留动作除外**：`status_core`、`copy`、`edit_file`、`open_dir` 均属于内部保留动作，不允许填写 `label`，不会出现在菜单中。
 
 ## 内置服务动作说明
 
@@ -43,7 +43,7 @@ Windows 默认配置还额外提供 4 个菜单项：
   "cmd": {
     "program": "journalctl",
     "args": ["-u", "${service_name}", "-n", "100", "--no-pager"],
-    "interactive": true
+    "mode": "interactive"
   }
 }
 ```
@@ -60,9 +60,9 @@ Windows 默认配置还额外提供 4 个菜单项：
 ## 执行画面与管理员权限（`sudo` / UAC）
 
 ### 终端切换与按键
-- **Linux / macOS 默认服务动作（`"interactive": "auto"` + `"output": "error_only"`）**：优先留在 TUI 内后台执行。处于 `user` 模式、目标状态已满足、命中免密规则或在 `sudo` 凭据缓存有效期内时，会直接静默完成，不切出界面也不弹窗。仅在真正需要输入密码或 Touch ID 等交互认证时，才会暂时切出界面、先打印 `<core>: <id>` 提示来源再交给 `sudo`；认证并执行成功后自动回到 TUI，**无需多按一次回车**；若执行失败，则保留输出并等待按一次回车（Enter）再返回。
-- **Windows 默认服务与系统代理动作（`"interactive": false` + `"output": "error_only"`）**：直接在后台运行，不切出 TUI；需要提权时由系统弹出独立的 UAC 窗口，失败时以弹窗展示报错。
-- **显式交互动作（`"interactive": true`，如日志查看器、`nvim`）**：每次都会暂时让出终端屏幕，命令结束后按一次回车键（Enter）返回 Clashtui（命令行模式下不额外等待回车）。
+- **Linux / macOS 默认服务动作（`"mode": "auto"` + 默认 `"output": "error_only"`）**：优先留在 TUI 内后台执行。处于 `user` 模式、目标状态已满足、命中免密规则或在 `sudo` 凭据缓存有效期内时，会直接静默完成，不切出界面也不弹窗。仅在真正需要输入密码或 Touch ID 等交互认证时，才会暂时切出界面、先打印 `<core>: <id>` 提示来源再交给 `sudo`；认证并执行成功后自动回到 TUI，**无需多按一次回车**；若执行失败，则保留输出并等待按一次回车（Enter）再返回。
+- **Windows 默认服务与系统代理动作（默认 `"mode": "background"` + `"output": "error_only"`）**：直接在后台运行，不切出 TUI；需要提权时由系统弹出独立的 UAC 窗口，失败时以弹窗展示报错。
+- **显式交互动作（`"mode": "interactive"`，如日志查看器、`nvim`）**：每次都会暂时让出终端屏幕，命令结束后按一次回车键（Enter）返回 Clashtui（命令行模式下不额外等待回车）。
 - 命令运行过程中，按 **`Ctrl-C`** 可随时中断当前命令。
 
 ### Linux / macOS 的 `sudo` 权限规则

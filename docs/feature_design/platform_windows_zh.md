@@ -2,7 +2,7 @@
 
 ## 目录布局与路径约定
 
-Core 目录结构（System 模式默认 `D:\ClashTui`，User 模式默认 `%LOCALAPPDATA%\clashtui`）：
+Core 目录结构（默认安装路径 `%LOCALAPPDATA%\ClashTui`）：
 
 ```
 .
@@ -30,8 +30,9 @@ Windows 平台动作由 `scripts.json` 驱动 PowerShell 脚本完成（整体�
 
 普通控制台二进制无法直接响应 Windows SCM 事件，因此采用轻量服务包装器 [nssm](https://nssm.cc/)（通过 `scoop install nssm` 或 [nssm.cc/download](https://nssm.cc/download) 安装）将 `mihomo` / `sing-box` 注册为 Windows 服务，自带崩溃重启与日志管理。启动带 TUN 的服务需要管理员权限，由脚本封装按需提权与 `nssm` 调用：
 
-- **服务注册与卸载**：无静态 unit 文件，CoreSrvCtl 额外提供安装（`nssm install <name> <bin_path> <args...>`）与卸载（`nssm remove <name> confirm`，自动先停止运行中的服务）。
-- **状态映射**：解析 `nssm status <service_name>`——`SERVICE_RUNNING` 映射为 `active`，`SERVICE_STOPPED` / `SERVICE_PAUSED` 映射为 `inactive`，服务未注册映射为 `missing`（未安装）。
+- **服务注册与卸载**：无静态 unit 文件，CoreSrvCtl 额外提供安装（`nssm install <name> <bin_path> <args...>`，默认设为手动启动）与卸载（`nssm remove <name> confirm`，自动先停止运行中的服务）。
+- **状态映射（`.NET ServiceController`）**：通过 `System.ServiceProcess.ServiceController` 直接查询 Windows SCM（无需调用 `nssm` 或提权），区分 `Win32Exception(1060)` 为 `missing`（未安装），`Running` 映射为 `active`，`Stopped` / `Paused` / `*Pending` 映射为 `inactive`。
+- **UAC 提权错误回传与受管 Job**：非管理员进程触发写操作时，脚本通过 `Start-Process -Verb RunAs` 提权自调用，并传入 `-ManagedJob`（将提权子进程纳入调用方 Windows Job 以便超时/取消时统一回收）与临时 `-ErrorLog` 文件路径；提权进程异常退出时将完整报错写入该日志，外层非提权进程读回并写往 `stderr` 供 Clashtui 弹窗诊断后自动清理临时文件。
 
 ### 2. 注册表切换系统代理（`coresrvctrl/windows/sysproxy.ps1`）
 

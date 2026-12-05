@@ -14,10 +14,11 @@
       "id": "start_core",
       "label": "启动核心",
       "cores": ["mihomo", "singbox"],
+      "refresh_core": true,
       "cmd": {
         "program": "/bin/sh",
         "args": ["${root}/coresrvctrl/systemd/service.sh", "start", "system", "${service_name}"],
-        "interactive": "auto",
+        "mode": "auto",
         "output": "error_only",
         "keep_children_on_success": false,
         "timeout_secs": null
@@ -36,8 +37,9 @@
 | `root` | 必填 | 脚本根目录（不能为空）。写相对路径（如 `"scripts"`）时基于 `CONFIG_ROOT`，也支持绝对路径。所有命令运行时的工作目录都固定为 `root`。 |
 | `actions` | 必填 | 动作配置列表。 |
 | `actions[].id` | 必填 | 动作唯一标识，必须以小写英文字母开头，只能包含 `a-z`、`0-9`、`_`、`-`。 |
-| `actions[].label` | 可选 | 在 `CoreSrvCtl` 菜单里显示的名称（填写时不能是纯空白）。省略或设为 `null` 则隐藏；`status_core` 禁止填写 `label`，`copy` / `edit_file` / `open_dir` 即使填了也不会显示在菜单中。 |
+| `actions[].label` | 可选 | 在 `CoreSrvCtl` 菜单里显示的名称（填写时不能是纯空白）。省略或设为 `null` 则隐藏；保留动作 `status_core` / `copy` / `edit_file` / `open_dir` 均禁止填写 `label`。 |
 | `actions[].cores` | 可选 | 适用的核心列表，可选值为 `"mihomo"`、`"singbox"`。省略表示两核通用；填写时不能为空数组、不能重复、也不能填 `null`。同 `id` 多条配置的核心范围不能重叠。 |
+| `actions[].refresh_core` | 可选 | 动作完成后是否使目标核心的服务/API 状态缓存失效并立即重新探测。默认对核心生命周期动作（`start_core`、`stop_core`、`restart_core`、`reload_core`、`install_core`、`uninstall_core`）为 `true`，其余动作为 `false`。自定义动作如会改变核心运行状态可显式设为 `true`。 |
 | `actions[].cmd` | 必填 | 要执行的具体程序与运行方式（见下表）。 |
 
 ### 命令（`cmd`）字段与默认值
@@ -46,10 +48,10 @@
 | --- | --- | --- |
 | `program` | （必填） | 要运行的程序名或路径，不能为空。 |
 | `args` | （必填） | 传给程序的参数数组；没有参数时请写 `[]`。 |
-| `interactive` | `true` | 可选 `true`、`false` 或 `"auto"`（区分类型，不接受 `"true"` / `"false"` 字符串）：<br>• `true`：暂时切出 Clashtui 界面，把终端屏幕和键盘交给命令<br>• `false`：留在界面内后台执行并收集输出<br>• `"auto"`：先在后台以非交互模式运行；仅当子进程退出码为 `77` 且当前标准输入为终端时，才切出界面重跑一次（`status_core` 必须为 `false`，`copy` 禁止设为 `"auto"`） |
-| `output` | `"popup"` | 在非交互完成时生效（含 `interactive: false`，以及 `"auto"` 在第一阶段直接结束；真正切出终端的交互执行忽略此项）：<br>• `"popup"`：把命令输出作为文字弹窗显示<br>• `"error_only"`：退出码为 `0` 时静默不弹窗；失败或非 `0` 退出时展示捕获的输出诊断<br>• `"silent"`：隐藏输出，仅在命令失败时提示退出状态<br>• `"terminal"`：命令成功时把标准输出原样发给终端（如发送 OSC 52 控制序列），标准错误单独弹窗提示；失败时不向终端发送任何输出 |
+| `mode` | `"background"` | 执行模式，可选 `"background"`、`"interactive"` 或 `"auto"`：<br>• `"background"`：留在界面内后台执行并收集输出<br>• `"interactive"`：暂时切出 Clashtui 界面，把终端屏幕和键盘交给命令<br>• `"auto"`：先在后台以非交互模式运行；仅当子进程退出码为 `77` 且当前标准输入为终端时，才切出界面重跑一次（`status_core` 必须为 `"background"`，`copy` 禁止设为 `"auto"`） |
+| `output` | `"error_only"` | 在后台完成时生效（含 `"mode": "background"`，以及 `"auto"` 在第一阶段直接结束；`"mode": "interactive"` 禁止显式搭配 `"popup"` / `"raw_stdout"`）：<br>• `"error_only"`：退出码为 `0` 时静默不弹窗；失败或非 `0` 退出时展示捕获的输出诊断<br>• `"popup"`：无论成功失败均把命令输出作为文字弹窗显示<br>• `"silent"`：隐藏输出，仅在命令失败时提示退出状态<br>• `"raw_stdout"`：命令成功时把标准输出原样发给终端（如发送 OSC 52 控制序列），标准错误单独弹窗提示；失败时不向终端发送任何输出 |
 | `keep_children_on_success` | `false` | 默认命令一结束就清理它启动的全部子进程。设为 `true` 时，仅当命令**成功退出**才允许它拉起的后台进程继续运行（用于桌面编辑器窗口，或 Linux 下驻留后台提供剪贴板数据的 `wl-copy` / `xclip`）。命令失败、超时或取消时仍会清理所有受管子进程。 |
-| `timeout_secs` | `null` | 最长运行秒数（正整数，不能填 `0`，与 `config.yaml` 的网络超时无关）。省略或 `null` 表示不限时；无论交互还是非交互模式都生效（含写入输入数据的时间）。默认 `copy` 和 `status_core` 设为 `5`，文件打开动作不设超时。 |
+| `timeout_secs` | `null` | 最长运行秒数（正整数，不能填 `0`，与 `config.yaml` 的网络超时无关）。省略或 `null` 表示不限时；无论交互还是后台模式都生效（含写入输入数据的时间）。默认 `copy` 和 `status_core` 设为 `5`，文件打开动作不设超时。 |
 
 > [!NOTE]
 > 当 `keep_children_on_success: true` 命令成功后，Clashtui 收完主命令的输出就会关闭输出通道，不会傻等后台子进程退出；留存的后台进程应当与原输入输出通道断开并自行管理后续生命周期（退出 Clashtui 也不会再关闭它）。另外，该选项不会豁免 `timeout_secs` 超时，也不会保留尚未结束的主命令。子进程自动清理仅覆盖受管理的 Unix 进程组或 Windows Job（已自行脱离的进程不在清理范围内，Windows 下触发 UAC 提权的子进程依赖自带脚本配合加入受管 Job）。
@@ -96,25 +98,25 @@ Clashtui **直接启动目标程序，不会通过系统命令行（shell）二�
 
 ## 自写脚本的输入、输出与返回值约定
 
-### 1. 普通动作与按需交互（`interactive: "auto"`）
+### 1. 普通动作与按需交互（`mode: "auto"`）
 - **退出码**：返回 `0` 代表成功（Shell 脚本写 `exit 0`），返回非 `0` 代表失败。
-- **退出码 `77`（按需升级协议）**：当动作设为 `"interactive": "auto"` 时，第一阶段以关闭 `stdin` 的捕获模式运行。子进程返回退出码 `77` 表示需要交互式认证：若当前标准输入为终端，Clashtui 会切出界面并继承终端以相同参数重跑一次；若标准输入不是终端（如管道或无 TTY 自动化环境），则不再重跑并直接报错（保留第一阶段输出诊断）。
-- **幂等要求**：设为 `"interactive": "auto"` 的脚本，在可能返回 `77` 的提权点之前不得产生不可逆副作用，或在第二阶段重跑时须保持幂等。
+- **退出码 `77`（按需升级协议）**：当动作设为 `"mode": "auto"` 时，第一阶段以关闭 `stdin` 的后台捕获模式运行。子进程返回退出码 `77` 表示需要交互式认证：若当前标准输入为终端，Clashtui 会切出界面并继承终端以相同参数重跑一次；若标准输入不是终端（如管道或无 TTY 自动化环境），则不再重跑并直接报错（保留第一阶段输出诊断）。
+- **幂等要求**：设为 `"mode": "auto"` 的脚本，在可能返回 `77` 的提权点之前不得产生不可逆副作用，或在第二阶段重跑时须保持幂等。
 - **环境变量 `CLASHTUI_SCRIPT_DIR` 与公共库 `lib/clashtui.sh`**：Clashtui 执行所有脚本动作时都会注入环境变量 `CLASHTUI_SCRIPT_DIR`，其值与 `${root}` 完全一致。Unix 自定义脚本可直接加载内置 POSIX Shell 库复用提权逻辑：
   ```sh
   . "$CLASHTUI_SCRIPT_DIR/lib/clashtui.sh"
   run_privileged systemctl reload "$service"
   ```
   库中提供常量 `CLASHTUI_AUTH_REQUIRED_EXIT_CODE=77`、报错退出函数 `fail` 与 `run_privileged`：当前为 `root` 时直接执行；`stdin` 为终端时调用 `sudo --`；非交互阶段则运行 `LC_ALL=C sudo -n --`，遇到需要密码/交互认证的提示时在当前 Shell 进程内直接 `exit 77`（绝不触碰 `/dev/tty`，且不会被 `|| fail` 吞掉退出码），其余真实报错则原样写回 `stderr` 并返回原退出码。
-- **输出长度上限**：非交互模式下，标准输出（`stdout`）和标准错误（`stderr`）各自最多保留 `64 KiB`，超出部分会标记截断；当设为 `"output": "terminal"` 时，标准输出上限放宽到 `2 MiB`（用于容纳编码后的剪贴板序列），一旦超过 `2 MiB` 会直接判为失败且不向终端输出半截数据。
+- **输出长度上限**：后台模式下，标准输出（`stdout`）和标准错误（`stderr`）各自最多保留 `64 KiB`，超出部分会标记截断；当设为 `"output": "raw_stdout"` 时，标准输出上限放宽到 `2 MiB`（用于容纳编码后的剪贴板序列），一旦超过 `2 MiB` 会直接判为失败且不向终端输出半截数据。
 
 ### 2. 剪贴板脚本（`copy`）
-- **输入方式**：要复制的文本（最大 `1 MiB`，UTF-8 编码，保留原始换行）始终通过**标准输入（`stdin`）**完整传给脚本，不会拼在命令行参数里；脚本继承 Clashtui 当前环境变量并自动注入 `CLASHTUI_SCRIPT_DIR`，不会额外注入复制来源或格式信息。`copy` 禁止设为 `"interactive": "auto"`；即使设为 `"interactive": true`，`stdin` 依然只传待复制文本（若脚本还需要读取键盘输入，须自行读取控制终端）。
-- **输出约定**：调用本地剪贴板工具时保持标准输出为空；走终端控制序列（如 OSC 52）时将完整控制序列写到标准输出，配合 `"output": "terminal"` 由 Clashtui 原样转发给终端，报错信息写到标准错误。
+- **输入方式**：要复制的文本（最大 `1 MiB`，UTF-8 编码，保留原始换行）始终通过**标准输入（`stdin`）**完整传给脚本，不会拼在命令行参数里；脚本继承 Clashtui 当前环境变量并自动注入 `CLASHTUI_SCRIPT_DIR`，不会额外注入复制来源或格式信息。`copy` 禁止设为 `"mode": "auto"`；即使设为 `"mode": "interactive"`，`stdin` 依然只传待复制文本（若脚本还需要读取键盘输入，须自行读取控制终端）。
+- **输出约定**：调用本地剪贴板工具时保持标准输出为空；走终端控制序列（如 OSC 52）时将完整控制序列写到标准输出，配合 `"output": "raw_stdout"` 由 Clashtui 原样转发给终端，报错信息写到标准错误。
 - **Shell 编写提示**：自定义脚本请直接用管道把标准输入传给剪贴板工具（如 `exec pbcopy`），避免写 `text=$(cat)`——命令替换会自动吞掉文本末尾的换行符。
 
 ### 3. 服务状态查询脚本（`status_core`）
-- **配置要求**：`status_core` 在 `scripts.json` 中必须设置 `"interactive": false`，不能写 `label`，`"keep_children_on_success"` 必须为 `false`，并建议设置 `"timeout_secs": 5` 和 `"output": "silent"`。
+- **配置要求**：`status_core` 在 `scripts.json` 中必须设置 `"mode": "background"`（可省略使用默认值），不能写 `label`，`"keep_children_on_success"` 必须为 `false`，并建议设置 `"timeout_secs": 5`。
 - **禁止交互弹窗**：状态脚本在后台定时运行，绝不能弹出密码输入或 UAC 窗口（若确实需要 `sudo`，必须加 `-n` 参数即 `sudo -n`，无免密权限时直接失败返回），也不要自行脱离 Clashtui 的进程管理（由系统服务管理器真正启动的核心服务本身不受脚本清理影响）。
 - **严格输出格式**：查询成功时退出码必须为 `0`，且标准输出**只能有一行纯文本**（UTF-8 无 BOM，允许末尾带一个 `\n` 或 `\r\n`）：
   - `active`：服务正在运行（不代表是否开启了开机自启）

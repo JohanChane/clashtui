@@ -24,7 +24,7 @@ ClashTui 是一个终端用户界面（TUI）代理管理工具，支持 **Mihom
 - **RESTful 面板功能** — 支持代理组/节点切换与延迟测试、活动连接实时监控与断开、核心日志实时查看、流量状态监控与运行模式切换
 - **订阅与服务管理** — 支持 File、URL、Template 三类订阅导入更新与 `core_override_config` 配置覆盖；管理跨平台核心服务启停与自启，支持通过 `scripts.json` 自定义脚本动作
 - **Template 模板** — 用模板 + 节点分组自动生成配置文件，支持变量展开 (对 singbox 建议使用该功能, 能解决烦人的配置的版本问题)
-- **命令行模式** — 支持 `profile`、`mode`、`service`、`update` 等子命令，适合脚本和自动化
+- **命令行模式** — 支持 `profile`、`mode`、`service`（`start` / `stop` / `restart` / `reload` / `status`）等子命令，适合脚本和自动化
 - **SSH 友好** — 纯终端运行无需桌面环境，适合通过 SSH 管理无 GUI 服务器/软路由（配合 `scripts.json` 支持 `nvim`、`yazi` 与 OSC 52 剪贴板）
 - **自定义按键** — 每个标签页的快捷键都可以通过 `keymap.yaml` 自行定义
 - **自定义主题** — 通过 `theme.yaml` 自行定义
@@ -62,7 +62,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 
 脚本资源、默认配置和模板按以下顺序选择：`--contrib-dir PATH`、安装脚本同级或上一级的 `contrib/`、release 的 `contrib.tar.gz`。`PATH` 支持相对或绝对路径，目录内须包含 `scripts/`、`default_configs/` 和 `templates/`。显式指定的目录缺失或不完整时直接报错，不回退。此参数只选择资源目录，缺失的程序和已启用的规则数据仍可能需要下载。
 
-脚本优先复用安装目录中的程序，再查找 `PATH`，只下载缺失的程序。下载的 clashtui 程序和 contrib 使用同一 release。`--version <tag>` 固定这两者的下载版本（默认 `latest`），本地 contrib 仍优先。缺失的核心始终下载各自的最新 release。用 `--repo <owner/repo>` 指定 ClashTui 下载仓库。
+脚本优先复用安装目录中的程序，再查找 `PATH`，只下载缺失的程序；传入 `--upgrade`（Windows 为 `-Upgrade`）可覆盖升级已安装的 ClashTui 与核心二进制。下载的 clashtui 程序和 contrib 使用同一 release。`--version <tag>` 固定这两者的下载版本（默认 `latest`），本地 contrib 仍优先。缺失的核心始终下载各自的最新 release。用 `--repo <owner/repo>` 指定 ClashTui 下载仓库。
 
 重装会用安装默认值覆盖 `config.yaml`、`scripts.json`、核心配置和 override，以及安装资源。原内容保存为 `<文件名>.bak.N`；内容相同的文件不重复备份。安装后不会自动启动服务或开启自启动。
 
@@ -110,12 +110,12 @@ brew install mihomo sing-box # 目前 clashtui 还没有上传, 请手动安装 
 
 和 Linux 一样
 
-3. \[可选\] 将 `clashtui_mihomo.service/clashtui_singbox.service` 设置为开机启动
+3. \[可选\] 将 `clashtui_mihomo` / `clashtui_singbox` 设置为开机启动
 
 ```sh
-sudo launchctl load -w /Library/LaunchDaemons/clashtui_mihomo.plist
+sudo launchctl enable system/clashtui_mihomo
 # 或
-sudo launchctl load -w /Library/LaunchDaemons/clashtui_singbox.plist
+sudo launchctl enable system/clashtui_singbox
 ```
 
 #### Windows
@@ -131,8 +131,11 @@ Get-Command mihomo sing-box clashtui
 2. 运行安装脚本
 
 ```powershell
-# 默认安装到 D:\ClashTui
+# 默认安装到 %LOCALAPPDATA%\ClashTui
 irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1 | iex
+
+# 升级已有二进制程序
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoPrompt"
 
 # 安装到自定义目录 (路径不能有空格)
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core all -InstallDir 'D:\MyTools\ClashTui'"
@@ -171,9 +174,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 开机启动:
 
 ```sh
-launchctl load -w ~/Library/LaunchAgents/clashtui_mihomo.plist
+launchctl enable gui/$(id -u)/clashtui_mihomo
 # 或
-launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
+launchctl enable gui/$(id -u)/clashtui_singbox
 ```
 
 ## FAQ

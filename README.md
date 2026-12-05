@@ -24,7 +24,7 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 - **RESTful Dashboard** — Group/node switching with latency testing, real-time connection monitoring and closing, live core logs, traffic stats, and mode settings
 - **Subscription & Service Management** — Import and update File, URL, and Template profiles with non-destructive `core_override_config` overrides; control cross-platform core services and customize actions via `scripts.json`
 - **Template System** — Auto-generate config files using templates + proxy node groups, with variable expansion (recommended for sing-box to avoid configuration version issues)
-- **CLI Mode** — Supports `profile`, `mode`, `service`, `update` subcommands for scripting and automation
+- **CLI Mode** — Supports `profile`, `mode`, and `service` (`start` / `stop` / `restart` / `reload` / `status`) subcommands for scripting and automation
 - **SSH Friendly** — Runs purely in the terminal with no desktop environment required, ideal for headless servers or routers over SSH (supports `nvim`, `yazi`, and OSC 52 clipboard via `scripts.json`)
 - **Custom Key Bindings** — Customize shortcuts for each tab via `keymap.yaml`
 - **Custom Themes** — User-definable via `theme.yaml`
@@ -62,7 +62,7 @@ Use `--core mihomo` or `--core sing-box` to select one core. `--templates no` sk
 
 Scripts, default configs, and templates are selected in this order: `--contrib-dir PATH`, `contrib/` beside the installer or in its parent directory, then the release's `contrib.tar.gz`. `PATH` can be relative or absolute and must contain `scripts/`, `default_configs/`, and `templates/`. An explicit directory that is missing or incomplete causes an error without falling back. This option only selects resources; missing binaries and enabled rules data may still be downloaded.
 
-The installer reuses existing installed binaries, then checks `PATH`, and downloads only missing binaries. Downloaded clashtui and contrib use the same selected release. `--version <tag>` pins those downloads (default: `latest`); local contrib still takes precedence. Missing cores always use their latest releases. `--repo <owner/repo>` changes the ClashTui download repository.
+The installer reuses existing installed binaries, then checks `PATH`, and downloads only missing binaries. Pass `--upgrade` (`-Upgrade` on Windows) to overwrite existing ClashTui and core binaries with newer releases. Downloaded clashtui and contrib use the same selected release. `--version <tag>` pins those downloads (default: `latest`); local contrib still takes precedence. Missing cores always use their latest releases. `--repo <owner/repo>` changes the ClashTui download repository.
 
 Reinstalling replaces `config.yaml`, `scripts.json`, core configs and overrides, and installed resources with the installer defaults. Previous contents are saved as `<filename>.bak.N`; identical files are not backed up again. The installer does not start services or enable autostart.
 
@@ -115,9 +115,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 3. \[Optional\] Enable `clashtui_mihomo` / `clashtui_singbox` launchd plists on boot:
 
 ```sh
-sudo launchctl load -w /Library/LaunchDaemons/clashtui_mihomo.plist
+sudo launchctl enable system/clashtui_mihomo
 # OR
-sudo launchctl load -w /Library/LaunchDaemons/clashtui_singbox.plist
+sudo launchctl enable system/clashtui_singbox
 ```
 
 #### Windows
@@ -132,11 +132,14 @@ Get-Command mihomo sing-box clashtui
 
 This step ensures mihomo, sing-box, and clashtui are in PATH so the install script will skip downloading them.
 
-2. Run the install script (as Administrator):
+2. Run the install script:
 
 ```powershell
-# Default install to D:\ClashTui
+# Default install to %LOCALAPPDATA%\ClashTui
 irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1 | iex
+
+# Upgrade existing binaries
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoPrompt"
 
 # Custom directory (no spaces allowed)
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core all -InstallDir 'D:\MyTools\ClashTui'"
@@ -176,9 +179,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 Enable on boot:
 
 ```sh
-launchctl load -w ~/Library/LaunchAgents/clashtui_mihomo.plist
+launchctl enable gui/$(id -u)/clashtui_mihomo
 # OR
-launchctl load -w ~/Library/LaunchAgents/clashtui_singbox.plist
+launchctl enable gui/$(id -u)/clashtui_singbox
 ```
 
 ## FAQ

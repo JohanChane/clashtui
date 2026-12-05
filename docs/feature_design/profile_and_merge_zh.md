@@ -2,9 +2,9 @@
 
 ## 配置合并设计
 
-### Mihomo：顶层 key 覆盖
+### Mihomo：递归深合并覆盖
 
-用 `basic_core_config` 的顶层 key 直接替换 Profile 的同名顶层 key。Mihomo 顶层字段耦合度低，按顶层替换不易互相污染。
+使用 `mihomo/core_override_config.yaml` 与 Profile 做递归深合并（Mapping 递归合并、Sequence 整体替换、标量直接覆盖），既可局部覆盖 `tun` / `dns` 等嵌套段，又不会误删 Profile 其余字段；文件不存在时跳过合并直接使用 Profile 原文。
 
 ### sing-box：递归深合并
 
@@ -99,19 +99,22 @@ mihomo:
     my:
       dtype: !Url https://example.com
       no_pp: false
+      update_with_proxy: false
     local_cfg:
       dtype: !File
       no_pp: false
+      update_with_proxy: false
     common_tpl.yaml.tpl:    # Template Profile 名称以 `.tpl` 结尾
       dtype: !Template
         template: common_tpl.yaml
       no_pp: false
+      update_with_proxy: false
 ```
 
 关键约定与操作：
-- **文件映射与原始性**：按名称对应 `profiles/<profile_name>.{yaml | json}`。Profile 不支持重命名（改名需删除后重新导入）。`profiles/` 下始终保存原始文件，不受 `no_pp` 等选项影响。
+- **文件映射与原始性**：按名称对应 `profiles/<profile_name>.{yaml | json}`。Profile 不支持重命名（改名需删除后重新导入）。`profiles/` 下始终保存原始文件，不受 `no_pp`、`update_with_proxy` 等选项影响。
 - **导入（File / Url）**：输入文件路径记为 `File`，输入 URL 记为 `Url`。
-- **更新（File / Url）**：`Url` 类型先拉取最新内容，确保文件存入 `profiles/`，再解析其中的网络资源（`proxy-providers`、`rule-providers`）下载到 Core 配置目录对应路径。
-- **选择（File / Url）**：按上方配置合并流程写入目标配置并重载服务。
+- **更新（File / Url / Template）**：`Url` 类型按 `update_with_proxy` 决定是否走当前核心本地代理拉取最新内容，仅 HTTP 2xx 才覆盖本地文件；随后并行下载其中引用的网络资源（Mihomo 的 `proxy-providers`/`rule-providers`，或 sing-box 的远程 `rule_set` 及订阅节点缓存）到 Core 配置目录对应路径。sing-box 的 `Template` Profile 更新时会重新拉取并解析代理订阅节点写入缓存，再基于最新缓存重展开模板 JSON。
+- **选择（File / Url / Template）**：Mihomo 仅补齐缺失的网络资源缓存（不重复全量下载已有缓存），再按上方配置合并流程先校验配置、原子写入目标配置并仅在服务在线时重载核心。
 - **不走 API 更新的原因**：Clash API 的 Profile 更新接口无返回值，无法获知更新结果及需同步的资源，由 ClashTui 自行更新体验更可控。
-- **Mihomo 默认路径兼容**：Mihomo 的 `proxy-providers` 和 `rule-providers` 未指定 `path` 时，默认路径为 `proxies/<url 的 md5 的值>`，ClashTui 需兼容该规则。
+- **默认资源路径兼容**：Mihomo 的 `proxy-providers` 和 `rule-providers` 未指定 `path` 时默认路径为 `proxies/<url 的 md5>`；sing-box 无 `path` 的远程 `rule_set` 按格式与哈希映射到独立缓存路径，避免同名覆盖。

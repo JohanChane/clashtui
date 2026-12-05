@@ -10,23 +10,24 @@ Maintaining cross-platform external integrations directly in Rust (`systemd`/`op
 
 ## Core Mechanisms
 
-- **Built-in protocol IDs + custom menu actions**: Fixed IDs (`stop_core`, `restart_core`, `reload_core`, `status_core`, `copy`, `edit_file`, `open_dir`) back internal workflows by contract (e.g. `status_core` parses status keywords from stdout). Any action with a `label` (built-in or user-defined) is filtered by active `core` and rendered in the `CoreSrvCtl` menu.
-- **`program` + argument array (no shell string concatenation)**: Actions specify an executable and discrete `args` entries. Rust expands variables (`${root}`, `${service_name}`, `${target_path}`, etc.) per argument, eliminating space-splitting and quote double-escaping bugs from `%s` command string templates.
-- **Three interactive modes, error-only output, and single-slot preemption**:
-  - `false` (`Capture`): runs in the background with `stdin` nullified (piped for `copy`) and output captured (status probes, clipboard, file openers, Windows service/system proxy) without blocking the UI.
-  - `true` (`Interactive`): suspends the TUI and hands over the terminal (`vim`, `yazi`, interactive logs), waiting for Enter before restoring the TUI.
-  - `"auto"` (on-demand interactive): runs in `Capture` mode first; only if the child exits with code `77` (interactive authentication required) and stdin is a terminal does it hand over the terminal and re-run in `Interactive` mode, returning straight to the TUI on exit `0` without waiting for Enter (non-zero exits still wait for Enter to keep diagnostics visible). Paired with `"output": "error_only"`, successful runs stay silent while failures display escaped captured diagnostics.
+- **Built-in protocol IDs + custom menu actions**: Fixed IDs (`start_core`, `stop_core`, `restart_core`, `reload_core`, `status_core`, `copy`, `edit_file`, `open_dir`) back internal workflows by contract (e.g. `status_core` parses status keywords from stdout). Any action with a `label` (built-in or user-defined) is filtered by active `core` and rendered in the `CoreSrvCtl` menu. Each action also accepts an optional `refresh_core` boolean (defaulting to `true` for core lifecycle actions and `false` otherwise) controlling whether completion invalidates cached core/service status.
+- **`program` + argument array (no shell string concatenation)**: Actions specify an executable and discrete `args` entries. Rust expands variables (`${root}`, `${service_name}`, `${path}`, etc.) per argument, eliminating space-splitting and quote double-escaping bugs from `%s` command string templates.
+- **Orthogonal `mode` / `output` contract and single-slot preemption**:
+  - `mode: "background"` (default): runs in the background with `stdin` nullified (piped for `copy`) and output captured (status probes, clipboard, file openers, Windows service/system proxy) without blocking the UI.
+  - `mode: "interactive"`: suspends the TUI and hands over the terminal (`vim`, `yazi`, interactive logs), waiting for Enter before restoring the TUI.
+  - `mode: "auto"` (on-demand interactive): runs in `background` mode first; only if the child exits with code `77` (interactive authentication required) and stdin is a terminal does it hand over the terminal and re-run in `interactive` mode, returning straight to the TUI on exit `0` without waiting for Enter (non-zero exits still wait for Enter to keep diagnostics visible).
+  - `output` defaults to `"error_only"` (silent on exit `0`, escaped captured diagnostics on failure), with `"popup"`, `"silent"`, and `"raw_stdout"` (for raw terminal sequences such as OSC 52) also available.
   - The TUI uses a single task slot: user-triggered actions automatically preempt in-flight background status polls.
 - **Shared POSIX shell library and env injection**: Every script action receives `CLASHTUI_SCRIPT_DIR` (matching `${root}`). Unix ships `scripts/lib/clashtui.sh` (`run_privileged`, `fail`, exit code `77`) sourced in-process; when stdin is not a terminal, `run_privileged` runs `LC_ALL=C sudo -n` and exits `77` immediately on auth prompts without touching `/dev/tty`.
-- **Safety and fault isolation**: Clashtui refuses to load `scripts.json` if any path component is a symlink. Missing or invalid `scripts.json` disables only script-backed actions without breaking other tabs or config validation, and Clashtui never overwrites user edits at runtime.
+- **Fault isolation and read-only loading**: Supports symlinked dotfiles setups. Missing or invalid `scripts.json` disables only script-backed actions without breaking other tabs, config validation, or offline `Switch Core`, and Clashtui never overwrites user edits at runtime.
 
 ## Default Platform Script Responsibilities
 
 | Platform / Backend | Service Control Script | System Proxy / Open / Clipboard |
 |---|---|---|
-| Linux (`systemd` / `openrc`) | `coresrvctrl/{systemd,openrc}/service.sh` + `lib/clashtui.sh` (`"interactive": "auto"`, `"output": "error_only"`; elevates writes via `sudo` as needed, never elevates status queries) | `files/open.sh`, `clipboard/copy.sh` |
-| macOS (`launchd`) | `coresrvctrl/launchd/service.sh` + `lib/clashtui.sh` (`LaunchDaemons` / `LaunchAgents`, `"interactive": "auto"`, `"output": "error_only"`) | `files/open.sh`, `clipboard/copy.sh` |
-| Windows (PowerShell + `nssm`) | `coresrvctrl/windows/service.ps1` (`"interactive": false`, `"output": "error_only"`; elevates via system UAC dialog) | `coresrvctrl/windows/sysproxy.ps1` (`false`, `error_only`), `files/open.ps1` (`Invoke-Item -LiteralPath`), `clipboard/copy.ps1` |
+| Linux (`systemd` / `openrc`) | `coresrvctrl/{systemd,openrc}/service.sh` + `lib/clashtui.sh` (`"mode": "auto"`, default `"output": "error_only"`; elevates writes via `sudo` as needed, never elevates status queries) | `files/open.sh`, `clipboard/copy.sh` (`"output": "raw_stdout"`) |
+| macOS (`launchd`) | `coresrvctrl/launchd/service.sh` + `lib/clashtui.sh` (`LaunchDaemons` / `LaunchAgents`, `"mode": "auto"`, default `"output": "error_only"`) | `files/open.sh`, `clipboard/copy.sh` (`"output": "raw_stdout"`) |
+| Windows (PowerShell + `nssm`) | `coresrvctrl/windows/service.ps1` (default `"mode": "background"`, `"output": "error_only"`; elevates via system UAC dialog) | `coresrvctrl/windows/sysproxy.ps1` (`background`, `error_only`), `files/open.ps1` (`Invoke-Item -LiteralPath`), `clipboard/copy.ps1` (`"output": "raw_stdout"`) |
 
 ## Two Exceptions Kept in Rust
 

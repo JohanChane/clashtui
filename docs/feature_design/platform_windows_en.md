@@ -2,7 +2,7 @@
 
 ## Directory Layout and Path Conventions
 
-Core directory layout (System mode defaults to `D:\ClashTui`; User mode defaults to `%LOCALAPPDATA%\clashtui`):
+Core directory layout (default install path `%LOCALAPPDATA%\ClashTui`):
 
 ```
 .
@@ -30,8 +30,9 @@ Windows platform actions run through PowerShell scripts configured in `scripts.j
 
 Plain console binaries cannot respond to Windows SCM events directly, so ClashTui uses [nssm](https://nssm.cc/) (installed via `scoop install nssm` or [nssm.cc/download](https://nssm.cc/download)) to wrap `mihomo` and `sing-box` as Windows services with built-in crash restart and log rotation. Starting a TUN-enabled service requires Administrator privileges, so `service.ps1` handles on-demand elevation and `nssm` calls:
 
-- **Install and uninstall**: Because `nssm` has no static unit file, CoreSrvCtl exposes explicit install (`nssm install <name> <bin_path> <args...>`) and uninstall (`nssm remove <name> confirm`, stopping running services automatically first) actions.
-- **Status mapping**: Parses `nssm status <service_name>` — `SERVICE_RUNNING` maps to `active`, `SERVICE_STOPPED` / `SERVICE_PAUSED` maps to `inactive`, and an unregistered service maps to `missing`.
+- **Install and uninstall**: Because `nssm` has no static unit file, CoreSrvCtl exposes explicit install (`nssm install <name> <bin_path> <args...>`, configured as manual startup by default) and uninstall (`nssm remove <name> confirm`, stopping running services automatically first) actions.
+- **Status mapping (`.NET ServiceController`)**: Queries Windows SCM directly via `System.ServiceProcess.ServiceController` without invoking `nssm` or elevating — Win32 error `1060` maps to `missing`, `Running` maps to `active`, and `Stopped` / `Paused` / `*Pending` map to `inactive`.
+- **UAC error log forwarding and managed Job**: When a non-admin process triggers a mutating action, `service.ps1` self-elevates via `Start-Process -Verb RunAs` with `-ManagedJob` (attaching the elevated child to the caller's Windows Job for timeout/cancel cleanup) and a temporary `-ErrorLog` path. Any error thrown inside the elevated process is written to that UTF-8 log, echoed back to the caller's `stderr` for Clashtui diagnostics, and cleaned up afterward.
 
 ### 2. Registry System Proxy (`coresrvctrl/windows/sysproxy.ps1`)
 

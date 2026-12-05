@@ -62,7 +62,7 @@ After entering the TUI, a row of tabs appears at the top, with a hint bar at the
 
 > For page-specific shortcuts, press `?` in each tab.
 
-In Logs, `p` pauses or resumes log capture. The WebSocket stays connected while paused, but new messages are discarded and are not replayed on resume. Messages queued before pausing may still appear.
+In Logs, `p` pauses or resumes log capture. Idle WebSocket streams disconnect automatically while paused or when you switch to another tab, and missed messages are not replayed on resume. Pressing `c` clears the log buffer while keeping any active filter.
 
 ### Custom Key Bindings
 
@@ -206,24 +206,37 @@ clashtui mode direct
 ### Controlling Services
 
 ```sh
-# Hard restart (via systemd)
-clashtui service restart
-
-# Soft restart (via API, without restarting the process)
-clashtui service restart --soft
+# Start service
+clashtui service start
 
 # Stop service
 clashtui service stop
+
+# Hard restart (via restart_core in scripts.json)
+clashtui service restart
+
+# Soft restart (reload via API without restarting the process)
+clashtui service restart --soft
+
+# Reload running service configuration
+clashtui service reload
+
+# Check active core service status
+clashtui service status
 ```
 
-### Checking for Updates
+### Upgrading Binaries
+
+Use the installer upgrade flags to update ClashTui and proxy core binaries:
 
 ```sh
-# Check Clashtui updates
-clashtui update clashtui
+# Linux / macOS
+bash installs/install --upgrade --yes
+```
 
-# Check Mihomo core updates
-clashtui update mihomo
+```powershell
+# Windows (PowerShell)
+.\installs\install.ps1 -Upgrade -NoPrompt
 ```
 
 ## Profile (Subscription) Types
@@ -277,7 +290,7 @@ timeout: null
 
 ### core_override_config.yaml
 
-The **top-level keys** of this file will override the corresponding keys of the subscription config when switching profiles.
+When switching Mihomo profiles, this file is **recursively deep-merged** into the subscription config (mappings merged recursively, sequences replaced as a whole, scalars overridden directly).
 
 ```yaml
 mixed-port: 7890
@@ -333,7 +346,7 @@ To use terminal tools such as `nvim` and `yazi` instead (also works over SSH wit
     "args": [
       "${path}"
     ],
-    "interactive": true
+    "mode": "interactive"
   }
 },
 {
@@ -343,12 +356,12 @@ To use terminal tools such as `nvim` and `yazi` instead (also works over SSH wit
     "args": [
       "${path}"
     ],
-    "interactive": true
+    "mode": "interactive"
   }
 }
 ```
 
-- Set `"interactive": true` so Clashtui hands over the current terminal and returns to the TUI after `nvim` or `yazi` exits.
+- Set `"mode": "interactive"` so Clashtui hands over the current terminal and returns to the TUI after `nvim` or `yazi` exits.
 - Make sure `nvim` and `yazi` are in `PATH`, or specify absolute paths in `"program"`.
 - Restart Clashtui after editing `scripts.json` (it is loaded once at startup).
 
@@ -412,7 +425,7 @@ Make sure the Mihomo or sing-box core has been started. Go to the CoreSrvCtl tab
 This means the running core does not match the core Clashtui is configured to use. Open the CoreSrvCtl tab, switch to the core you want, and start Clashtui again after it exits.
 
 **How do I add a subscription?**
-Go to the Files tab (press `2`), press `?` to see shortcuts. Typically press `a` to add a new Profile, then enter the subscription URL. Clashtui will automatically download and update.
+Go to the Files tab (press `2`), press `?` to see shortcuts, and press `i` by default to import a new Profile by entering its name and subscription URL or local file path. Clashtui will automatically download and update.
 
 **How do I create a sing-box template subscription?**
 1. Place a JSON template file in `sing-box/templates/`
