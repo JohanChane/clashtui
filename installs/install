@@ -35,6 +35,7 @@ Without options, ask for choices using the defaults below.
   -y, --yes, --no-prompt      Use defaults without asking; sudo must already work
   -u, --uninstall            Stop and remove the selected cores and ClashTui
   --upgrade                  Overwrite existing ClashTui and core binaries
+  --no-core-upgrade          Keep existing core binaries when using --upgrade
   --prerelease               Install latest ClashTui release including pre-releases
   --service-controller TYPE  auto-detect, systemd, openrc, launchd (default: auto-detect)
   --contrib-dir PATH         Use this contrib directory (relative or absolute)
@@ -52,6 +53,7 @@ Examples:
   bash installs/install                              # Interactive install
   bash installs/install --yes                        # Install with defaults
   bash installs/install --upgrade --yes              # Upgrade existing binaries
+  bash installs/install --upgrade --no-core-upgrade  # Upgrade ClashTui only
   bash installs/install --prerelease --yes           # Install latest release (incl. pre-release)
   bash installs/install --is-user --core sing-box     # User install, sing-box only
   bash installs/install --version TAG                # Download from release TAG
@@ -71,6 +73,7 @@ parse_options() {
       -y|--yes|--no-prompt) no_prompt=true ;;
       -u|--uninstall) action=uninstall ;;
       --upgrade) upgrade=true ;;
+      --no-core-upgrade) no_core_upgrade=true ;;
       --prerelease) prerelease=true ;;
       --is-user) scope=user; scope_set=true ;;
       --core|--service-controller|--templates|--rules-dat|--contrib-dir|--repo|--version)
@@ -97,6 +100,9 @@ parse_options() {
   [[ "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || die 'Invalid --version: expected a release tag or latest'
   if [ "$prerelease" = true ] && [ "$version" != latest ]; then
     die 'Cannot combine --prerelease with --version'
+  fi
+  if [ "$no_core_upgrade" = true ] && [ "$upgrade" != true ]; then
+    die '--no-core-upgrade requires --upgrade'
   fi
 }
 
@@ -772,8 +778,9 @@ reload_services() {
 
 install_project() {
   local selection="$1" scope="$2" backend="$3" repo="$4" version="$5" templates="$6" rules_dat="$7" work="$8"
-  local contrib_path="$9" upgrade="${10:-false}" prerelease="${11:-false}"
-  local contrib directory core binary file
+  local contrib_path="$9" upgrade="${10:-false}" prerelease="${11:-false}" no_core_upgrade="${12:-false}"
+  local contrib directory core binary file upgrade_core=false
+  if [ "$upgrade" = true ] && [ "$no_core_upgrade" != true ]; then upgrade_core=true; fi
   contrib=$(prepare_contrib "$repo" "$version" "$work" "$contrib_path" "$prerelease")
   validate_contrib "$contrib" "$selection" "$scope" "$backend" "$templates"
   directory=$(installation_dir "$scope" "$backend")
@@ -781,7 +788,7 @@ install_project() {
   # Finish downloads before changing the installed tree.
   prepare_binary clashtui "$directory/bin/clashtui" "$repo" "$version" "$work" "$upgrade" "$prerelease" > "$work/clashtui.source"
   for core in $(selected_cores "$selection"); do
-    prepare_binary "$core" "$directory/$core/$core" "$repo" "$version" "$work" "$upgrade" false > "$work/$core.source"
+    prepare_binary "$core" "$directory/$core/$core" "$repo" "$version" "$work" "$upgrade_core" false > "$work/$core.source"
   done
   if [ "$selection" != sing-box ] && [ "$rules_dat" = yes ]; then
     fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb' "$work/geoip.metadb"
@@ -851,13 +858,13 @@ main() (
   trap 'die "Installer failed at line $LINENO"' ERR
   export LC_ALL=C
   local action=install scope=system selection=all backend=auto-detect
-  local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes no_prompt=false upgrade=false prerelease=false
+  local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes no_prompt=false upgrade=false no_core_upgrade=false prerelease=false
   local contrib_path=
   local scope_set=false core_set=false templates_set=false rules_set=false work
   parse_options "$@"
   resolve_choices
   backend=$(resolve_backend "$backend")
-  readonly action scope selection backend repo version templates rules_dat no_prompt upgrade prerelease contrib_path
+  readonly action scope selection backend repo version templates rules_dat no_prompt upgrade no_core_upgrade prerelease contrib_path
   preflight "$scope" "$backend" "$no_prompt" "$action"
   if [ "$action" = uninstall ]; then
     uninstall_project "$selection" "$scope" "$backend"
@@ -866,7 +873,7 @@ main() (
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    install_project "$selection" "$scope" "$backend" "$repo" "$version" "$templates" "$rules_dat" "$work" "$contrib_path" "$upgrade" "$prerelease"
+    install_project "$selection" "$scope" "$backend" "$repo" "$version" "$templates" "$rules_dat" "$work" "$contrib_path" "$upgrade" "$prerelease" "$no_core_upgrade"
   fi
 )
 
