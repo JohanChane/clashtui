@@ -17,6 +17,7 @@ param(
     [string]$Version = "latest",
     [switch]$Prerelease,
     [switch]$Upgrade,
+    [switch]$NoCoreUpgrade,
     [Alias("u")][switch]$Uninstall,
     [Alias("Yes", "y")][switch]$NoPrompt,
     [Alias("h")][switch]$Help,
@@ -42,6 +43,7 @@ Without options, ask for choices using the defaults below.
   -NoPrompt, -Yes, -y        Use defaults without asking
   -Uninstall, -u             Stop/remove selected core services and binaries
   -Upgrade                   Overwrite existing ClashTui and core binaries
+  -NoCoreUpgrade             Keep existing core binaries when using -Upgrade
   -Prerelease                Install latest ClashTui release including pre-releases
   -ContribDir PATH           Use this contrib directory (relative or absolute)
   -Repo OWNER/REPO           Download repository (default: JohanChane/clashtui)
@@ -63,6 +65,7 @@ Examples:
   .\installs\install.ps1                                     # Interactive install
   .\installs\install.ps1 -NoPrompt                           # Install with defaults
   .\installs\install.ps1 -Upgrade -NoPrompt                  # Upgrade existing binaries
+  .\installs\install.ps1 -Upgrade -NoCoreUpgrade -NoPrompt   # Upgrade ClashTui only
   .\installs\install.ps1 -Prerelease -NoPrompt               # Install latest (incl. pre-release)
   .\installs\install.ps1 -Version v0.4.0 -NoPrompt           # Install specific release tag
   .\installs\install.ps1 -InstallDir "C:\My Tools\ClashTui"  # Custom install directory
@@ -294,7 +297,7 @@ function Invoke-Preflight([pscustomobject]$Opts) {
     if ($Opts.Upgrade -or ($Opts.Version -ne "latest") -or $Opts.Prerelease) {
         Test-ExecutableWritable (Join-Path $Opts.InstallDir "bin\clashtui.exe")
     }
-    if ($Opts.Upgrade) {
+    if ($Opts.Upgrade -and -not $Opts.NoCoreUpgrade) {
         foreach ($core in @(Get-SelectedCores $Opts.Core)) {
             Test-ExecutableWritable (Join-Path $Opts.InstallDir "$core\${core}.exe") (Get-ServiceName $core)
         }
@@ -362,7 +365,7 @@ function Prepare-Contrib([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
 }
 
 function Prepare-Binary([string]$Name, [string]$DestExe, [pscustomobject]$Opts, [string]$Arch, [string]$WorkDir, [hashtable]$TagCache) {
-    $forceDownload = if ($Name -eq "clashtui") { $Opts.Upgrade -or ($Opts.Version -ne "latest") -or $Opts.Prerelease } else { $Opts.Upgrade }
+    $forceDownload = if ($Name -eq "clashtui") { $Opts.Upgrade -or ($Opts.Version -ne "latest") -or $Opts.Prerelease } else { $Opts.Upgrade -and -not $Opts.NoCoreUpgrade }
     if (-not $forceDownload) {
         if (Test-Path -LiteralPath $DestExe -PathType Leaf) { return $DestExe }
         $existing = Resolve-BinaryPath $Name
@@ -597,6 +600,7 @@ function Main([pscustomobject]$Opts, [hashtable]$BoundParams, [bool]$HelpFlag, [
         if ($Opts.Repo -notmatch '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$') { throw "Invalid -Repo: expected OWNER/REPO" }
         if ($Opts.Version -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') { throw "Invalid -Version: expected a release tag or latest" }
         if ($Opts.Prerelease -and $Opts.Version -ne "latest") { throw "Cannot combine -Prerelease with -Version" }
+        if ($Opts.NoCoreUpgrade -and -not $Opts.Upgrade) { throw "-NoCoreUpgrade requires -Upgrade" }
         if ($BoundParams.ContainsKey('InstallDir')) {
             $err = Get-InstallDirError $Opts.InstallDir
             if ($err) { throw $err }
@@ -633,6 +637,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         Version         = $Version
         Prerelease      = $Prerelease.IsPresent
         Upgrade         = $Upgrade.IsPresent
+        NoCoreUpgrade   = $NoCoreUpgrade.IsPresent
         NoPrompt        = $NoPrompt.IsPresent
         ContribDir      = $ContribDir
         ContribDirBound = $PSBoundParameters.ContainsKey('ContribDir')
