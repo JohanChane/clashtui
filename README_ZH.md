@@ -8,7 +8,7 @@
   <a href="https://github.com/JohanChane/clashtui/actions/workflows/release.yml"><img src="https://github.com/JohanChane/clashtui/actions/workflows/release.yml/badge.svg" alt="Release CI"></a>
 </p>
 
-<video src="https://github.com/user-attachments/assets/7808534a-84bc-4967-a024-534487ab7aaf" controls width="100%"></video>
+https://github.com/user-attachments/assets/7808534a-84bc-4967-a024-534487ab7aaf
 
 Language: [English](./README.md) | [中文](./README_ZH.md)
 
