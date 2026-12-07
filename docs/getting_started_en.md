@@ -227,7 +227,7 @@ clashtui service status
 
 ### Upgrading Binaries
 
-Use the installer upgrade flags to update ClashTui and proxy core binaries:
+Use the installer upgrade flags to update ClashTui and proxy core binaries (add `--no-core-upgrade` / `-NoCoreUpgrade` to keep existing core binaries):
 
 ```sh
 # Linux / macOS

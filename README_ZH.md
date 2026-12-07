@@ -62,7 +62,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 
 脚本资源、默认配置和模板按以下顺序选择：`--contrib-dir PATH`、安装脚本同级或上一级的 `contrib/`（仅默认 `latest` 且未指定 `--version <tag>` / `--prerelease` 时生效）、release 的 `contrib.tar.gz`。`PATH` 支持相对或绝对路径，目录内须包含 `scripts/`、`default_configs/` 和 `templates/`。显式指定的目录缺失或不完整时直接报错，不回退。此参数只选择资源目录，缺失的程序和已启用的规则数据仍可能需要下载。
 
-脚本优先复用安装目录中的程序，再查找 `PATH`，只下载缺失的程序；传入 `--upgrade`（Windows 为 `-Upgrade`）可覆盖升级已安装的 ClashTui 与核心二进制。下载的 `clashtui` 与 `contrib.tar.gz` 使用同一 release：`--version <tag>`（`-Version <tag>`）固定指定版本，`--prerelease`（`-Prerelease`）自动安装含预发布版在内的最新 release（与 `--version <tag>` 互斥）；未显式传 `--contrib-dir`（`-ContribDir`）时两者均下载同版本 `contrib.tar.gz`。缺失的核心始终下载各自的最新正式版。用 `--repo <owner/repo>` 指定 ClashTui 下载仓库。
+脚本优先复用安装目录中的程序，再查找 `PATH`，只下载缺失的程序；传入 `--upgrade`（Windows 为 `-Upgrade`）可覆盖升级已安装的 ClashTui 与核心二进制，配合 `--no-core-upgrade`（Windows 为 `-NoCoreUpgrade`）可保留现有核心二进制、仅升级 ClashTui。下载的 `clashtui` 与 `contrib.tar.gz` 使用同一 release：`--version <tag>`（`-Version <tag>`）固定指定版本，`--prerelease`（`-Prerelease`）自动安装含预发布版在内的最新 release（与 `--version <tag>` 互斥）；未显式传 `--contrib-dir`（`-ContribDir`）时两者均下载同版本 `contrib.tar.gz`。缺失的核心始终下载各自的最新正式版。用 `--repo <owner/repo>` 指定 ClashTui 下载仓库。
 
 重装会用安装默认值覆盖 `config.yaml`、`scripts.json`、核心配置和 override，以及安装资源。原内容保存为 `<文件名>.bak.N`；内容相同的文件不重复备份。安装后不会自动启动服务或开启自启动。
 
