@@ -137,7 +137,8 @@ fn early_stdin_close_preserves_nonzero_exit() {
 #[cfg(unix)]
 #[test]
 fn cancellation_retains_diagnostics_and_reaps_managed_children() {
-    let marker = std::env::temp_dir().join(format!("clashtui-cancel-{}", fastrand::u64(..)));
+    let dir = crate::test_support::TempDir::new("clashtui-cancel");
+    let marker = dir.join("marker");
     let mut spec = command("printf ready; (sleep 0.6; printf escaped > \"$1\") & wait");
     spec.args.extend(["test".into(), marker.as_os_str().into()]);
     let cancel = AtomicBool::new(false);
@@ -159,7 +160,8 @@ fn cancellation_retains_diagnostics_and_reaps_managed_children() {
 fn retained_children_do_not_extend_output_collection() {
     for keep in [false, true] {
         for exit in [0, 7] {
-            let marker = std::env::temp_dir().join(format!("clashtui-owner-{}", fastrand::u64(..)));
+            let dir = crate::test_support::TempDir::new("clashtui-owner");
+            let marker = dir.join("marker");
             let mut spec = command(
                 "cat >/dev/null; (sleep 0.5; printf alive > \"$1\") & printf parent; exit \"$2\"",
             );
@@ -175,9 +177,7 @@ fn retained_children_do_not_extend_output_collection() {
             assert!(start.elapsed() < Duration::from_millis(450));
             assert_eq!(output.captured.stdout, b"parent");
             thread::sleep(Duration::from_millis(600));
-            let survived = marker.exists();
-            let _ = std::fs::remove_file(marker);
-            assert_eq!(survived, keep && exit == 0);
+            assert_eq!(marker.exists(), keep && exit == 0);
         }
     }
 }
@@ -203,30 +203,24 @@ fn large_output_is_captured_without_truncation() {
 fn output_overflow_cleans_children() {
     use std::{io::Read, os::unix::fs::OpenOptionsExt};
 
-    struct CleanupFifo(PathBuf);
-    impl Drop for CleanupFifo {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    let fifo = std::env::temp_dir().join(format!("clashtui-overflow-{}", fastrand::u64(..)));
+    let dir = crate::test_support::TempDir::new("clashtui-overflow");
+    let fifo = dir.join("fifo");
     nix::unistd::mkfifo(
         &fifo,
         nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
     )
     .unwrap();
-    let fifo = CleanupFifo(fifo);
     let mut reader = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(&fifo.0)
+        .open(&fifo)
         .unwrap();
     // Open before forking so the background child holds the FIFO throughout
     // output collection. EOF then proves cleanup without racing a timer
     // against the time needed to transfer more than 2 MiB on a busy runner.
     let mut spec =
         command("exec 3>\"$1\"; printf ready >&3; sleep 30 & head -c 2200000 /dev/zero; wait");
-    spec.args.extend(["test".into(), fifo.0.as_os_str().into()]);
+    spec.args.extend(["test".into(), fifo.as_os_str().into()]);
     spec.keep_children_on_success = true;
     spec.output = ProcessOutputMode::Capture {
         stdout_limit: 2 * 1024 * 1024,

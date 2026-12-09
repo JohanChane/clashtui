@@ -316,7 +316,7 @@ impl Theme {
     }
 
     pub fn load() -> anyhow::Result<()> {
-        let path = crate::config::theme_path();
+        let path = crate::config::CONFIG.theme_path();
         if !path.exists() {
             return Ok(());
         }

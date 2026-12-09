@@ -7,8 +7,8 @@ newtype_tab!(@no_action StatusTab(Status));
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::api::{self, types::ClashConfig};
 use crate::config::{CONFIG, CoreType, singbox::SingboxInbound};
-use crate::functions::restful::{self, types::ClashConfig};
 
 type InboundStamp = (PathBuf, SystemTime, u64);
 
@@ -162,7 +162,7 @@ impl Status {
         let core = CONFIG.current_core();
         let singbox_config_path = (core == CoreType::Singbox)
             .then(|| CONFIG.cfg_file.singbox.core.config_path.clone())
-            .filter(|path| !path.is_empty());
+            .filter(|path| !path.as_os_str().is_empty());
         let cached_stamp = self
             .singbox_inbounds
             .is_some()
@@ -171,9 +171,9 @@ impl Status {
         async move {
             let (config, refresh) = tri!(
                 tokio::task::spawn_blocking(move || {
-                    let config = restful::config::fetch()?;
+                    let config = api::config::fetch()?;
                     let refresh = match singbox_config_path.as_deref() {
-                        Some(path) => read_inbounds_cached(Path::new(path), cached_stamp.as_ref()),
+                        Some(path) => read_inbounds_cached(path, cached_stamp.as_ref()),
                         None => InboundRefresh::NotSingbox,
                     };
                     Ok::<_, anyhow::Error>((config, refresh))

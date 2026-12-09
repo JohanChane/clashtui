@@ -153,56 +153,59 @@ mod tests {
         tab::TuiTab,
     };
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn switching_focus_selects_the_other_panes_bindings_and_help() {
-        let maps = Keymaps::from_config(serde_yml::from_str(
-            "file:\n  profile: [{on: x, action: Preview, desc: Preview profile}]\n  template: [{on: x, action: Generate, desc: Generate profile}]",
-        ).unwrap(), "mihomo").unwrap();
-        // No await: background file loading is cancelled when this tab is dropped.
-        let mut tab = FileTab::with_ctx(UiTx::noop(), MonitorView::default());
-        assert_eq!(tab.poll_scope(), PollScope::None);
-        let (tx, _rx) = crate::tui::bus::UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            crate::scripts::ScriptConfig::test_config(),
-            tx,
-            client,
-        );
-        let mut input = Matcher::new(&maps);
-        assert_eq!(tab.input_scope(), Scope::Profile);
-        for scope in [Scope::Template, Scope::Profile] {
-            let current = tab.input_scope();
-            let Match::Execute(action) = input.feed(&"l".parse().unwrap(), current, current) else {
-                panic!("the pane switch must resolve to an action");
-            };
-            tab.handle_action(action, &mut commands);
-            assert_eq!(tab.input_scope(), scope);
-            let result = input.feed(&"x".parse().unwrap(), scope, scope);
-            if scope == Scope::Template {
-                assert!(matches!(
-                    result,
-                    Match::Execute(Action::Template(template::Action::Operation(
-                        template::Operation::Generate
-                    )))
-                ));
-                assert!(
-                    maps.page_bindings(scope)
-                        .iter()
-                        .any(|b| b.key_text == "x" && b.desc == "Generate profile")
-                );
-            } else {
-                assert!(matches!(
-                    result,
-                    Match::Execute(Action::Profile(profile::Action::Operation(
-                        profile::Operation::Preview
-                    )))
-                ));
-                assert!(
-                    maps.page_bindings(scope)
-                        .iter()
-                        .any(|b| b.key_text == "x" && b.desc == "Preview profile")
-                );
+    #[test]
+    fn switching_focus_selects_the_other_panes_bindings_and_help() {
+        crate::test_support::block_on(async {
+            let maps = Keymaps::from_config(serde_yml::from_str(
+                "file:\n  profile: [{on: x, action: Preview, desc: Preview profile}]\n  template: [{on: x, action: Generate, desc: Generate profile}]",
+            ).unwrap(), "mihomo").unwrap();
+            // No await: background file loading is cancelled when this tab is dropped.
+            let mut tab = FileTab::with_ctx(UiTx::noop(), MonitorView::default());
+            assert_eq!(tab.poll_scope(), PollScope::None);
+            let (tx, _rx) = crate::tui::bus::UiBus::channel();
+            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+            let mut commands = crate::tui::commands::Commands::new_for_test(
+                crate::scripts::ScriptConfig::test_config(),
+                tx,
+                client,
+            );
+            let mut input = Matcher::new(&maps);
+            assert_eq!(tab.input_scope(), Scope::Profile);
+            for scope in [Scope::Template, Scope::Profile] {
+                let current = tab.input_scope();
+                let Match::Execute(action) = input.feed(&"l".parse().unwrap(), current, current)
+                else {
+                    panic!("the pane switch must resolve to an action");
+                };
+                tab.handle_action(action, &mut commands);
+                assert_eq!(tab.input_scope(), scope);
+                let result = input.feed(&"x".parse().unwrap(), scope, scope);
+                if scope == Scope::Template {
+                    assert!(matches!(
+                        result,
+                        Match::Execute(Action::Template(template::Action::Operation(
+                            template::Operation::Generate
+                        )))
+                    ));
+                    assert!(
+                        maps.page_bindings(scope)
+                            .iter()
+                            .any(|b| b.key_text == "x" && b.desc == "Generate profile")
+                    );
+                } else {
+                    assert!(matches!(
+                        result,
+                        Match::Execute(Action::Profile(profile::Action::Operation(
+                            profile::Operation::Preview
+                        )))
+                    ));
+                    assert!(
+                        maps.page_bindings(scope)
+                            .iter()
+                            .any(|b| b.key_text == "x" && b.desc == "Preview profile")
+                    );
+                }
             }
-        }
+        });
     }
 }

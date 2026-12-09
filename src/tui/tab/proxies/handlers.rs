@@ -1,5 +1,5 @@
 use super::super::dev::*;
-use crate::functions::restful::proxies::{self};
+use crate::api::proxies::{self};
 use std::time::{Duration, Instant};
 
 use super::content::Proxies;

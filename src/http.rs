@@ -88,7 +88,7 @@ fn send_get_with_config(
 ) -> Result<minreq::Response> {
     let core = cfg.current_core();
     let proxy_addr = if with_proxy {
-        Some(crate::functions::service::resolve_proxy_addr(cfg, core)?)
+        Some(crate::service::resolve_proxy_addr(cfg, core)?)
     } else {
         None
     };

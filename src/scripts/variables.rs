@@ -67,51 +67,31 @@ impl<F: FnOnce() -> Result<u16>> ScriptContext<'_, F> {
         }
         let paths = &self.env.section.core;
         let service = &self.env.section.core_service;
-        let raw = match name {
-            "service_name" => &service.service_name,
+        if name == "service_name" {
+            ensure!(
+                !service.service_name.is_empty(),
+                "{}: missing ${{service_name}}",
+                self.env.core
+            );
+            return Ok(service.service_name.clone());
+        }
+        let path: &Path = match name {
             "core_bin" => &paths.bin_path,
             "core_config_dir" => &paths.config_dir,
             "core_config_path" => &paths.config_path,
             _ => bail!("Unknown script variable: {name}"),
         };
-        ensure!(!raw.is_empty(), "{}: missing ${{{name}}}", self.env.core);
-        if name == "service_name" {
-            return Ok(raw.clone());
-        }
-        let path = Path::new(raw);
+        ensure!(
+            !path.as_os_str().is_empty(),
+            "{}: missing ${{{name}}}",
+            self.env.core
+        );
         if name == "core_bin" && !path.is_absolute() && path.components().count() == 1 {
-            let search = std::env::var_os("PATH").context("PATH is missing for core_bin lookup")?;
-            let mut names = vec![raw.clone()];
-            #[cfg(windows)]
-            if path.extension().is_none() {
-                for extension in [".exe", ".com"] {
-                    names.push(format!("{raw}{extension}"));
-                }
-            }
-            #[cfg(not(windows))]
-            let _ = &mut names;
-            for directory in std::env::split_paths(&search) {
-                for name in &names {
-                    let candidate = directory.join(name);
-                    if candidate.is_file() {
-                        return Ok(std::path::absolute(candidate)?
-                            .to_str()
-                            .context("Core path is not UTF-8")?
-                            .to_owned());
-                    }
-                }
-            }
-            bail!("core_bin {raw:?} was not found in PATH");
+            let resolved = crate::command::resolve_in_path(path.as_os_str())
+                .with_context(|| format!("core_bin {path:?} was not found in PATH"))?;
+            return path_text(&resolved);
         }
-        let path = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.config.config_root.join(path)
-        };
-        Ok(std::path::absolute(path)?
-            .to_str()
-            .context("Core path is not UTF-8")?
-            .to_owned())
+        path_text(path)
     }
 }
 
@@ -193,7 +173,7 @@ mod tests {
 
     #[test]
     fn context_paths_are_lazy_and_cache_proxy_port() {
-        let root = std::env::temp_dir();
+        let root = crate::test_support::TempDir::new("clashtui-var-ctx");
         let config = super::super::config::parse(&root, r#"{"root":".","actions":[]}"#).unwrap();
         let section = CoreSection::default();
         let path = root.join("中文 'quote' ${root}");

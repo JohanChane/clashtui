@@ -1,5 +1,5 @@
 use super::super::dev::*;
-use crate::functions::restful::proxies::{self};
+use crate::api::proxies::{self};
 use std::time::{Duration, Instant};
 
 use super::tree::{NodeItem, NodeType, ProxyTree, SortMode};
@@ -388,7 +388,7 @@ impl Page for Proxies {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::functions::restful::proxies::ProxyCatalog;
+    use crate::api::proxies::ProxyCatalog;
     use ratatui::widgets::ListState;
 
     fn load_fixture() -> (Proxies, ListState) {

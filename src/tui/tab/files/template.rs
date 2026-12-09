@@ -1,5 +1,6 @@
 use super::*;
-use crate::functions::file::template::*;
+use crate::config::CONFIG;
+use crate::profile::template::*;
 use ratatui::style::Style;
 
 key_map!(
@@ -31,7 +32,7 @@ key_map!(
         .with_chords(KeyCode::Char('y'), [(KeyCode::Char('p'), Action::CopyPath)])
 );
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
     CopyPath,
     Switch,
@@ -66,7 +67,7 @@ impl Document for Action {
     }
 }
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Operation {
     Generate,
     Delete,
@@ -123,12 +124,14 @@ impl Page for Template {
                 let selected = self.selected_name(state).map(str::to_owned);
                 let commands = cx.commands();
                 let result = (|| -> anyhow::Result<()> {
-                    let core = crate::config::CONFIG.current_core();
+                    let core = CONFIG.current_core();
                     let path = if matches!(action, Action::Operation(Operation::EditProviders)) {
-                        crate::config::core_data_dir(core).join("template_proxy_providers.yaml")
+                        CONFIG
+                            .core_data_dir(core)
+                            .join("template_proxy_providers.yaml")
                     } else {
                         let name = selected.ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
-                        crate::config::templates_dir(core).join(name)
+                        CONFIG.templates_dir(core).join(name)
                     };
                     commands.submit(
                         core,
@@ -282,7 +285,7 @@ mod actions {
             return do_nothing();
         }
 
-        let path = crate::config::templates_dir(crate::config::CONFIG.current_core()).join(&name);
+        let path = CONFIG.templates_dir(CONFIG.current_core()).join(&name);
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -299,7 +302,7 @@ mod actions {
     }
 
     pub(super) async fn preview(name: String, ui: UiTx) -> CB {
-        let path = crate::config::templates_dir(crate::config::CONFIG.current_core()).join(&name);
+        let path = CONFIG.templates_dir(CONFIG.current_core()).join(&name);
         let content = tri!(&ui, std::fs::read_to_string(&path));
         let prompt = if content.is_empty() {
             "Template file is empty.".to_owned()
@@ -416,7 +419,7 @@ mod tests {
             .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        let bottom = crate::tui::buffer_row(&terminal, 9);
         assert!(bottom.ends_with("─  /  tpl  ┘"), "bottom: {bottom:?}");
         let start = bottom[..bottom.find(" /  tpl ").unwrap()].chars().count();
         let end = start + " /  tpl ".chars().count();

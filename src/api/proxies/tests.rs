@@ -3,14 +3,14 @@ use serde_json::{Value, json};
 
 fn primary() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../tests/apidata/mihomo/provider-groups.json"
+        "../../../tests/apidata/mihomo/provider-groups.json"
     ))
     .unwrap()
 }
 
 fn providers() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../tests/apidata/mihomo/provider-nodes.json"
+        "../../../tests/apidata/mihomo/provider-nodes.json"
     ))
     .unwrap()
 }

@@ -140,7 +140,7 @@ pub(super) fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::functions::restful::proxies::ProxyCatalog;
+    use crate::api::proxies::ProxyCatalog;
     use crate::tui::tab::proxies::tree::ProxyTree;
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -169,7 +169,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let screen = crate::test_support::buffer_text(&terminal);
+        let screen = crate::tui::buffer_text(&terminal);
         assert!(screen.contains("test the parent group instead"));
         assert!(screen.contains("Select"));
     }
@@ -203,7 +203,7 @@ mod tests {
             .draw(|frame| render(&content, frame, frame.area(), &mut state, false))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let row = crate::test_support::buffer_row(&terminal, 11);
+        let row = crate::tui::buffer_row(&terminal, 11);
         assert!(
             row.starts_with("└ Multiple proxies named node; test the parent group instead ─"),
             "row: {row:?}"
@@ -226,7 +226,7 @@ mod tests {
                 render_notice(frame, frame.area(), "Copied");
             })
             .unwrap();
-        let row = crate::test_support::buffer_row(&terminal, 11);
+        let row = crate::tui::buffer_row(&terminal, 11);
         assert!(row.starts_with("└ Copied ─"), "row: {row:?}");
         assert!(!row.contains("Multiple proxies"), "row: {row:?}");
         assert!(row.ends_with("─  / select  sort: delay ┘"), "row: {row:?}");

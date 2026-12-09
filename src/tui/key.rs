@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent as _KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent as _KeyEvent, KeyModifiers};
 
 pub(super) mod config;
 mod defaults;
@@ -136,7 +136,7 @@ pub(in crate::tui) fn default_keymaps() -> &'static Keymaps {
 
 pub fn load() -> anyhow::Result<()> {
     use anyhow::Context;
-    let path = crate::config::keymap_path();
+    let path = crate::config::CONFIG.keymap_path();
     let core = crate::config::CONFIG.current_core().as_str();
     let maps = Keymaps::from_config(read_keymap(&path)?, core)
         .with_context(|| format!("failed to load keymap at {}", path.display()))?;

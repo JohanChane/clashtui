@@ -222,6 +222,23 @@ fn probe_executable_candidates(base: &Path) -> Option<PathBuf> {
     if base.extension().is_some() {
         return is_executable_file(base).then(|| base.to_path_buf());
     }
+    if let Some(pathext) = std::env::var_os("PATHEXT") {
+        let pathext = pathext.to_string_lossy();
+        let exts: Vec<&str> = pathext
+            .split(';')
+            .map(|e| e.trim().trim_start_matches('.'))
+            .filter(|e| !e.is_empty())
+            .collect();
+        if !exts.is_empty() {
+            for ext in exts {
+                let with_ext = base.with_extension(ext);
+                if is_executable_file(&with_ext) {
+                    return Some(with_ext);
+                }
+            }
+            return is_executable_file(base).then(|| base.to_path_buf());
+        }
+    }
     for ext in ["exe", "com"] {
         let with_ext = base.with_extension(ext);
         if is_executable_file(&with_ext) {
@@ -229,6 +246,11 @@ fn probe_executable_candidates(base: &Path) -> Option<PathBuf> {
         }
     }
     is_executable_file(base).then(|| base.to_path_buf())
+}
+
+pub(super) fn resolve_in_path(program: &OsStr) -> Result<PathBuf> {
+    let resolved = resolve_program(&CommandSpec::new(program, std::iter::empty::<&OsStr>()))?;
+    Ok(std::path::absolute(resolved)?)
 }
 
 fn resolve_program(spec: &CommandSpec) -> Result<PathBuf> {

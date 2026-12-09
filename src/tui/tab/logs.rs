@@ -13,46 +13,8 @@ struct LogEntry {
 }
 
 fn timestamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let days = secs / 86400;
-    let time_of_day = secs % 86400;
-    let hh = time_of_day / 3600;
-    let mm = (time_of_day % 3600) / 60;
-    let ss = time_of_day % 60;
-
-    let mut y: i64 = 1970;
-    let mut remaining_days = days;
-    loop {
-        let days_in_year = if is_leap(y) { 366 } else { 365 };
-        if remaining_days < days_in_year {
-            break;
-        }
-        remaining_days -= days_in_year;
-        y += 1;
-    }
-    let dims: &[i64] = if is_leap(y) {
-        &[31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    } else {
-        &[31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    };
-    let mut mo = 1;
-    for dim in dims {
-        if remaining_days < *dim {
-            break;
-        }
-        remaining_days -= dim;
-        mo += 1;
-    }
-    let yy = y % 100;
-    let dd = remaining_days + 1;
-    format!("{yy:02}-{mo:02}-{dd:02} {hh:02}:{mm:02}:{ss:02}")
-}
-
-fn is_leap(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+    let (y, mo, dd, hh, mm, ss) = crate::utc_now_parts();
+    format!("{:02}-{mo:02}-{dd:02} {hh:02}:{mm:02}:{ss:02}", y % 100)
 }
 
 newtype_tab!(LogsTab(Logs), Logs);
@@ -84,7 +46,7 @@ key_map!(
         )
 );
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
     MoveUp,
     MoveDown,
@@ -343,8 +305,8 @@ fn build_ws_logs_request(
     controller: &str,
     secret: Option<&str>,
     level: &str,
-) -> Result<tungstenite::http::Request<()>, String> {
-    use tungstenite::client::IntoClientRequest;
+) -> Result<(String, tungstenite::handshake::client::Request), String> {
+    use tungstenite::handshake::client::{Request, generate_key};
     use tungstenite::http::header::{AUTHORIZATION, HeaderValue};
 
     if controller.starts_with("https://") {
@@ -356,22 +318,78 @@ fn build_ws_logs_request(
         .strip_prefix("http://")
         .unwrap_or(controller)
         .trim_end_matches('/');
+    if addr.is_empty() || addr.contains('/') {
+        return Err(format!("Invalid WebSocket log controller '{controller}'"));
+    }
+    let socket_target = if addr.starts_with('[') {
+        if addr.contains("]:") {
+            addr.to_owned()
+        } else {
+            format!("{addr}:80")
+        }
+    } else if addr.contains(':') {
+        addr.to_owned()
+    } else {
+        format!("{addr}:80")
+    };
+
     let url_str = format!("ws://{addr}/logs?level={level}");
-    let mut request = url_str
-        .as_str()
-        .into_client_request()
+    let mut request = Request::builder()
+        .method("GET")
+        .uri(&url_str)
+        .header("Host", addr)
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", generate_key())
+        .body(())
         .map_err(|e| format!("Invalid WebSocket log URL '{url_str}': {e}"))?;
     if let Some(s) = secret.filter(|s| !s.is_empty()) {
         let value = HeaderValue::from_str(&format!("Bearer {s}"))
             .map_err(|e| format!("Invalid secret for Authorization header: {e}"))?;
         request.headers_mut().insert(AUTHORIZATION, value);
     }
-    Ok(request)
+    Ok((socket_target, request))
+}
+
+fn connect_ws_logs(
+    socket_target: &str,
+    request: tungstenite::handshake::client::Request,
+    connect_timeout: Duration,
+) -> Result<tungstenite::WebSocket<std::net::TcpStream>, String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let addrs = socket_target
+        .to_socket_addrs()
+        .map_err(|e| format!("Failed to resolve '{socket_target}': {e}"))?;
+    let mut last_err = None;
+    let mut stream_opt = None;
+    for sock_addr in addrs {
+        match TcpStream::connect_timeout(&sock_addr, connect_timeout) {
+            Ok(s) => {
+                stream_opt = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let stream = stream_opt.ok_or_else(|| {
+        last_err
+            .map(|e| format!("TCP connect to '{socket_target}' failed: {e}"))
+            .unwrap_or_else(|| format!("No socket addresses resolved for '{socket_target}'"))
+    })?;
+    // Short read timeout keeps pause/hide/level/shutdown transitions responsive.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_write_timeout(Some(connect_timeout));
+    tungstenite::client(request, stream)
+        .map(|(ws, _)| ws)
+        .map_err(|e| e.to_string())
 }
 
 fn spawn_ws_logs(
     controller: String,
     secret: Option<String>,
+    connect_timeout: Duration,
     pending: Arc<Mutex<Vec<LogEntry>>>,
     control: Arc<(Mutex<LogControl>, Condvar)>,
     monitor: MonitorView,
@@ -397,22 +415,17 @@ fn spawn_ws_logs(
                 continue;
             }
 
-            let request =
+            let (socket_target, request) =
                 match build_ws_logs_request(&controller, secret.as_deref(), &current_level) {
-                    Ok(req) => req,
+                    Ok(pair) => pair,
                     Err(msg) => {
                         log::error!("{msg}");
                         return;
                     }
                 };
 
-            match tungstenite::connect(request) {
-                Ok((mut ws, _)) => {
-                    // Short read timeout keeps pause/hide/level/shutdown transitions responsive.
-                    if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_mut() {
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                    }
-
+            match connect_ws_logs(&socket_target, request, connect_timeout) {
+                Ok(mut ws) => {
                     read_log_messages(|| ws.read(), lock, &current_level, &pending, &ui);
                     let _ = ws.close(None);
                 }
@@ -639,10 +652,17 @@ impl Logs {
             return;
         }
         let secret = CONFIG.secret_for_core().map(|s| s.to_owned());
+        let connect_timeout = Duration::from_secs(CONFIG.http_timeout().max(1));
         self.control.0.lock().unwrap().ready = monitor.status().ready().is_ok();
         let control = Arc::clone(&self.control);
         self.worker = Some(spawn_ws_logs(
-            controller, secret, pending, control, monitor, ui,
+            controller,
+            secret,
+            connect_timeout,
+            pending,
+            control,
+            monitor,
+            ui,
         ));
         self.error = Some("Log capture is paused".to_owned());
     }
@@ -791,79 +811,84 @@ mod tests {
         assert_eq!(logs.control.0.lock().unwrap().level, "debug");
     }
 
-    #[tokio::test]
-    async fn hidden_and_background_status_updates_disconnect_without_mutating_pause() {
-        let monitor = MonitorView::default();
-        monitor.set_status(CoreStatus::Ready {
-            version: "1.0".into(),
+    #[test]
+    fn hidden_and_background_status_updates_disconnect_without_mutating_pause() {
+        crate::test_support::block_on(async {
+            let monitor = MonitorView::default();
+            monitor.set_status(CoreStatus::Ready {
+                version: "1.0".into(),
+            });
+            let mut host =
+                crate::tui::page::Host::<Logs>::default_with(UiTx::noop(), monitor.clone());
+            let (tx, _rx) = crate::tui::bus::UiBus::channel();
+            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+            let mut commands = crate::tui::commands::Commands::new_for_test(
+                crate::scripts::ScriptConfig::test_config(),
+                tx,
+                client,
+            );
+
+            host.deliver(&Event::Shown);
+            host.handle_action(Action::TogglePause, &mut commands);
+            assert!(!host.page().is_paused());
+            assert!(host.page().control.0.lock().unwrap().can_connect());
+
+            // Switching away disables streaming via `visible = false`, preserving user `paused`.
+            host.deliver(&Event::Hidden);
+            assert!(!host.page().is_paused());
+            assert!(!host.page().control.0.lock().unwrap().can_connect());
+
+            // Core going offline while hidden updates `ready = false` via background delivery.
+            monitor.set_status(CoreStatus::Stopped);
+            host.deliver_background(&Event::Core(CoreEvent::StatusChanged(CoreStatus::Stopped)));
+            assert!(!host.page().is_paused());
+            assert!(!host.page().control.0.lock().unwrap().ready);
         });
-        let mut host = crate::tui::page::Host::<Logs>::default_with(UiTx::noop(), monitor.clone());
-        let (tx, _rx) = crate::tui::bus::UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            crate::scripts::ScriptConfig::test_config(),
-            tx,
-            client,
-        );
-
-        host.deliver(&Event::Shown);
-        host.handle_action(Action::TogglePause, &mut commands);
-        assert!(!host.page().is_paused());
-        assert!(host.page().control.0.lock().unwrap().can_connect());
-
-        // Switching away disables streaming via `visible = false`, preserving user `paused`.
-        host.deliver(&Event::Hidden);
-        assert!(!host.page().is_paused());
-        assert!(!host.page().control.0.lock().unwrap().can_connect());
-
-        // Core going offline while hidden updates `ready = false` via background delivery.
-        monitor.set_status(CoreStatus::Stopped);
-        host.deliver_background(&Event::Core(CoreEvent::StatusChanged(CoreStatus::Stopped)));
-        assert!(!host.page().is_paused());
-        assert!(!host.page().control.0.lock().unwrap().ready);
     }
 
-    #[tokio::test]
-    async fn subscription_level_survives_tab_and_core_config_events() {
-        let mut host =
-            crate::tui::page::Host::<Logs>::default_with(UiTx::noop(), MonitorView::default());
-        let (tx, _rx) = crate::tui::bus::UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            crate::scripts::ScriptConfig::test_config(),
-            tx,
-            client,
-        );
-        assert_eq!(host.page().control.0.lock().unwrap().level, "info");
-        host.handle_action(Action::ToggleDebug, &mut commands);
-        for event in [
-            Event::Hidden,
-            Event::Shown,
-            Event::Core(CoreEvent::ConfigChanged),
-        ] {
-            host.deliver(&event);
-            assert_eq!(host.page().control.0.lock().unwrap().level, "debug");
-        }
+    #[test]
+    fn subscription_level_survives_tab_and_core_config_events() {
+        crate::test_support::block_on(async {
+            let mut host =
+                crate::tui::page::Host::<Logs>::default_with(UiTx::noop(), MonitorView::default());
+            let (tx, _rx) = crate::tui::bus::UiBus::channel();
+            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+            let mut commands = crate::tui::commands::Commands::new_for_test(
+                crate::scripts::ScriptConfig::test_config(),
+                tx,
+                client,
+            );
+            assert_eq!(host.page().control.0.lock().unwrap().level, "info");
+            host.handle_action(Action::ToggleDebug, &mut commands);
+            for event in [
+                Event::Hidden,
+                Event::Shown,
+                Event::Core(CoreEvent::ConfigChanged),
+            ] {
+                host.deliver(&event);
+                assert_eq!(host.page().control.0.lock().unwrap().level, "debug");
+            }
 
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
-        terminal
-            .draw(|frame| host.render(frame, frame.area(), true, false))
-            .unwrap();
-        let footer = crate::test_support::buffer_row(&terminal, 9);
-        assert!(footer.ends_with("─  PAUSED  debug ┘"), "footer: {footer:?}");
-        assert!(!footer.contains("silent"));
-        let col = |needle: &str| footer[..footer.find(needle).unwrap()].chars().count() as u16;
-        assert!(
-            !terminal.backend().buffer()[(col("debug"), 9)]
-                .modifier
-                .contains(ratatui::style::Modifier::REVERSED)
-        );
-        assert!(
-            terminal.backend().buffer()[(col(" PAUSED "), 9)]
-                .modifier
-                .contains(ratatui::style::Modifier::REVERSED)
-        );
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+            terminal
+                .draw(|frame| host.render(frame, frame.area(), true, false))
+                .unwrap();
+            let footer = crate::tui::buffer_row(&terminal, 9);
+            assert!(footer.ends_with("─  PAUSED  debug ┘"), "footer: {footer:?}");
+            assert!(!footer.contains("silent"));
+            let col = |needle: &str| footer[..footer.find(needle).unwrap()].chars().count() as u16;
+            assert!(
+                !terminal.backend().buffer()[(col("debug"), 9)]
+                    .modifier
+                    .contains(ratatui::style::Modifier::REVERSED)
+            );
+            assert!(
+                terminal.backend().buffer()[(col(" PAUSED "), 9)]
+                    .modifier
+                    .contains(ratatui::style::Modifier::REVERSED)
+            );
+        });
     }
 
     #[test]
@@ -884,7 +909,7 @@ mod tests {
             .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        let bottom = crate::tui::buffer_row(&terminal, 9);
         assert!(
             bottom.ends_with("─  / tun   PAUSED  info ┘"),
             "bottom: {bottom:?}"
@@ -908,7 +933,7 @@ mod tests {
             .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        let bottom = crate::tui::buffer_row(&terminal, 9);
         assert!(bottom.ends_with("─ info ┘"), "bottom: {bottom:?}");
         let info_x = bottom[..bottom.find("info").unwrap()].chars().count() as u16;
         assert!(!buf[(info_x, 9)].modifier.contains(Modifier::REVERSED));
@@ -1020,6 +1045,7 @@ mod tests {
         let worker = spawn_ws_logs(
             format!("http://{addr}"),
             None,
+            Duration::from_secs(1),
             Arc::clone(&pending),
             Arc::clone(&control),
             MonitorView::default(),
@@ -1295,20 +1321,23 @@ mod tests {
     }
 
     #[test]
-    fn ws_request_rejects_https_and_passes_secret_via_authorization_header() {
+    #[allow(clippy::result_large_err)]
+    fn ws_request_rejects_https_and_handshakes_over_tcp_with_bearer_header() {
         let err = build_ws_logs_request("https://127.0.0.1:9090", None, "info").unwrap_err();
         assert!(err.contains("plain http://"));
 
-        let req = build_ws_logs_request(
+        let (target, req) = build_ws_logs_request(
             "http://127.0.0.1:9090/",
             Some("sec&ret=1?#/token"),
             "warning",
         )
         .unwrap();
+        assert_eq!(target, "127.0.0.1:9090");
         assert_eq!(
             req.uri().to_string(),
             "ws://127.0.0.1:9090/logs?level=warning"
         );
+        assert_eq!(req.headers()["Host"], "127.0.0.1:9090");
         assert_eq!(
             req.headers()
                 .get(tungstenite::http::header::AUTHORIZATION)
@@ -1317,5 +1346,42 @@ mod tests {
                 .unwrap(),
             "Bearer sec&ret=1?#/token"
         );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept_hdr(
+                stream,
+                |req: &tungstenite::handshake::server::Request, resp| {
+                    assert_eq!(
+                        req.uri().path_and_query().unwrap().as_str(),
+                        "/logs?level=debug"
+                    );
+                    assert_eq!(
+                        req.headers()[tungstenite::http::header::AUTHORIZATION],
+                        "Bearer top-secret"
+                    );
+                    Ok(resp)
+                },
+            )
+            .unwrap();
+            ws.send(tungstenite::Message::Text(
+                r#"{"type":"debug","payload":"ok"}"#.into(),
+            ))
+            .unwrap();
+            let _ = ws.close(None);
+        });
+
+        let (sock_target, client_req) =
+            build_ws_logs_request(&format!("http://{addr}"), Some("top-secret"), "debug").unwrap();
+        let mut client_ws =
+            connect_ws_logs(&sock_target, client_req, Duration::from_secs(2)).unwrap();
+        let msg = client_ws.read().unwrap();
+        assert_eq!(
+            msg,
+            tungstenite::Message::Text(r#"{"type":"debug","payload":"ok"}"#.into())
+        );
+        server.join().unwrap();
     }
 }

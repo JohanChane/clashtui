@@ -1,6 +1,6 @@
 //! Under the data folder:
 //! * [`MihomoOverride`] `mihomo/core_override_config.yaml`
-//! * `sing-box/core_override_config.json`
+//! * [`singbox::SingboxOverride`] `sing-box/core_override_config.json`
 //! * [`ProfileManager`] `clashtui.db`
 //! * `clashtui.log`
 //! * [`ConfigFile`] `config.yaml`
@@ -20,7 +20,7 @@ mod core;
 mod fs;
 
 pub use core::{CoreSection, CoreType};
-pub use fs::atomic_write;
+pub use fs::{atomic_write, create_unique_temp_file};
 pub mod database;
 pub mod singbox;
 
@@ -88,44 +88,20 @@ impl Config {
             proxy_addr: mihomo_override.proxy_addr(),
         };
 
-        let singbox_endpoint = {
-            let override_path =
-                core_subdir(&root, CoreType::Singbox).join(defs::CORE_OVERRIDE_SINGBOX_FILE);
-            let override_text = std::fs::read_to_string(&override_path).ok();
-            let override_json: Option<serde_json::Value> = override_text
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok());
-            let mut secret = None;
-            let raw_controller = override_json.as_ref().and_then(|v| {
-                let clash_api = v.get("experimental")?.get("clash_api")?;
-                secret = clash_api
-                    .get("secret")
-                    .and_then(|s| s.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned);
-                clash_api
-                    .get("external_controller")?
-                    .as_str()
-                    .map(ToOwned::to_owned)
-            });
-            let controller =
-                normalize_controller_url(raw_controller.as_deref().unwrap_or(DEFAULT_CONTROLLER));
-            let proxy_addr = override_text
-                .as_deref()
-                .and_then(|s| singbox::parse_inbounds_str(s).ok())
-                .and_then(|inbounds| singbox::proxy_addr(&inbounds))
-                .or_else(|| {
-                    let path = &cfg_file.singbox.core.config_path;
-                    (!path.is_empty())
-                        .then(|| singbox::load_inbounds(Path::new(path)).ok())
-                        .flatten()
-                        .and_then(|inbounds| singbox::proxy_addr(&inbounds))
-                });
-            CoreEndpoint {
-                controller,
-                secret,
-                proxy_addr,
-            }
+        let singbox_override_path =
+            core_subdir(&root, CoreType::Singbox).join(defs::CORE_OVERRIDE_SINGBOX_FILE);
+        let (controller, secret, override_proxy) =
+            singbox::SingboxOverride::load(&singbox_override_path)?.into_endpoints();
+        let singbox_endpoint = CoreEndpoint {
+            controller,
+            secret,
+            proxy_addr: override_proxy.or_else(|| {
+                let path = &cfg_file.singbox.core.config_path;
+                (!path.as_os_str().is_empty())
+                    .then(|| singbox::load_inbounds(path).ok())
+                    .flatten()
+                    .and_then(|inbounds| singbox::proxy_addr(&inbounds))
+            }),
         };
 
         Ok(Self {
@@ -150,12 +126,24 @@ impl Config {
         self.data.lock().unwrap().all_for_core(core)
     }
 
+    pub fn profiles_for_core(&self) -> Vec<Profile> {
+        self.profiles(self.current_core())
+    }
+
     pub fn profile(&self, core: CoreType, name: &str) -> Option<Profile> {
         self.data.lock().unwrap().get(core, name)
     }
 
+    pub fn profile_for_core(&self, name: &str) -> Option<Profile> {
+        self.profile(self.current_core(), name)
+    }
+
     pub fn current_profile(&self, core: CoreType) -> Option<Profile> {
         self.data.lock().unwrap().get_current(core)
+    }
+
+    pub fn current_profile_for_core(&self) -> Option<Profile> {
+        self.current_profile(self.current_core())
     }
 
     pub fn current_profile_name(&self, core: CoreType) -> Option<String> {
@@ -242,12 +230,29 @@ impl Config {
         &self.root
     }
 
+    pub fn theme_path(&self) -> PathBuf {
+        self.root.join(defs::THEME_FILE)
+    }
+
+    pub fn keymap_path(&self) -> PathBuf {
+        self.root.join(defs::KEYMAP_FILE)
+    }
+
     pub fn core_data_dir(&self, core: CoreType) -> PathBuf {
         core_subdir(&self.root, core)
     }
 
+    pub fn templates_dir(&self, core: CoreType) -> PathBuf {
+        self.core_data_dir(core).join(defs::TEMPLATE_DIR)
+    }
+
     pub fn profiles_dir(&self, core: CoreType) -> PathBuf {
         self.core_data_dir(core).join(defs::PROFILES_DIR)
+    }
+
+    pub fn singbox_proxy_providers_path(&self) -> PathBuf {
+        self.core_data_dir(CoreType::Singbox)
+            .join(defs::PROXY_PROVIDERS_DIR)
     }
 
     pub fn core_override_path(&self, core: CoreType) -> PathBuf {
@@ -264,6 +269,22 @@ impl Config {
         Ok(read_yaml::<Option<serde_yml::Mapping>>(&path)?.unwrap_or_default())
     }
 
+    pub fn load_singbox_override(&self) -> Result<serde_json::Value> {
+        let path = self.core_override_path(CoreType::Singbox);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        if text.trim().is_empty() {
+            return Ok(serde_json::Value::Object(serde_json::Map::new()));
+        }
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .with_context(|| format!("Failed to parse {}", path.display()))?;
+        if value.is_null() {
+            Ok(serde_json::Value::Object(serde_json::Map::new()))
+        } else {
+            Ok(value)
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn load_for_test(root: PathBuf) -> Result<Self> {
         let root = normalize_dir(&root)?;
@@ -275,12 +296,8 @@ impl Config {
 #[cfg(test)]
 pub(crate) fn ensure_test_init() {
     let _ = _CONFIG.get_or_init(|| {
-        let root = std::env::temp_dir().join(format!(
-            "clashtui-shared-test-cfg-{}-{}",
-            std::process::id(),
-            fastrand::u64(..)
-        ));
-        Config::load_for_test(root).expect("test config init failed")
+        let dir = crate::test_support::TempDir::new("clashtui-shared-test-cfg");
+        Config::load_for_test(dir.path().to_path_buf()).expect("test config init failed")
     });
 }
 
@@ -339,7 +356,7 @@ fn ensure_initialized(root: &Path) -> Result<()> {
         ),
         (
             singbox.join(defs::CORE_OVERRIDE_SINGBOX_FILE),
-            DEFAULT_SINGBOX_OVERRIDE_CONFIG.as_bytes(),
+            singbox::SingboxOverride::DEFAULT.as_bytes(),
         ),
         (
             mihomo.join(defs::TEMPLATE_PPG_FILE),
@@ -362,37 +379,6 @@ fn ensure_initialized(root: &Path) -> Result<()> {
 
 fn core_subdir(base: &Path, core_type: CoreType) -> PathBuf {
     base.join(core_type.as_str())
-}
-
-pub fn root() -> &'static Path {
-    &_CONFIG.get().expect("uninited").root
-}
-
-pub fn theme_path() -> PathBuf {
-    root().join(defs::THEME_FILE)
-}
-
-pub fn core_data_dir(core: CoreType) -> PathBuf {
-    core_subdir(root(), core)
-}
-
-pub fn templates_dir(core: CoreType) -> PathBuf {
-    core_data_dir(core).join(defs::TEMPLATE_DIR)
-}
-
-pub fn profiles_dir(core: CoreType) -> PathBuf {
-    core_data_dir(core).join(defs::PROFILES_DIR)
-}
-
-pub fn singbox_proxy_providers_path() -> PathBuf {
-    core_data_dir(CoreType::Singbox).join(defs::PROXY_PROVIDERS_DIR)
-}
-
-pub const DEFAULT_SINGBOX_OVERRIDE_CONFIG: &str =
-    include_str!("../contrib/default_configs/sing-box/core_override_config_no_tun.json");
-
-pub fn keymap_path() -> PathBuf {
-    root().join(defs::KEYMAP_FILE)
 }
 
 #[cfg(test)]
@@ -445,18 +431,18 @@ mod tests {
         );
         assert_eq!(cfg.user_agent(CoreType::Mihomo), "clash.meta");
         assert_eq!(cfg.user_agent(CoreType::Singbox), "sing-box");
+        assert_eq!(cfg.cfg_file.mihomo.core.bin_path, root.join("bin/mihomo"));
         assert_eq!(
-            PathBuf::from(&cfg.cfg_file.mihomo.core.bin_path),
-            root.join("bin/mihomo")
-        );
-        assert_eq!(
-            PathBuf::from(&cfg.cfg_file.mihomo.core.config_dir),
+            cfg.cfg_file.mihomo.core.config_dir,
             root.join("runtime/mihomo")
         );
         assert_eq!(
-            PathBuf::from(&cfg.cfg_file.mihomo.core.config_path),
+            cfg.cfg_file.mihomo.core.config_path,
             root.join("runtime/mihomo/config.yaml")
         );
-        assert_eq!(cfg.cfg_file.singbox.core.bin_path, "sing-box");
+        assert_eq!(
+            cfg.cfg_file.singbox.core.bin_path,
+            PathBuf::from("sing-box")
+        );
     }
 }

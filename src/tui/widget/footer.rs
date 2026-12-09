@@ -246,7 +246,7 @@ mod tests {
             })
             .unwrap();
 
-        let bottom = crate::test_support::buffer_row(&terminal, 4);
+        let bottom = crate::tui::buffer_row(&terminal, 4);
         assert!(bottom.starts_with("└ Copied ─"));
         assert!(bottom.ends_with("─  / hk   PAUSED  3/10 conns ┘"));
         assert!(!bottom.contains("Testing all"));

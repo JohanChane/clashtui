@@ -54,7 +54,7 @@ key_map!(
         )
 );
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
     MoveUp,
     MoveDown,
@@ -75,7 +75,7 @@ pub(in crate::tui) enum Action {
     Sort(Sort),
 }
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Sort {
     #[serde(rename = "ResetSort")]
     Reset,

@@ -65,8 +65,14 @@ impl App {
         }
     }
 
-    #[tokio::main]
-    pub async fn serve(scripts: Arc<crate::scripts::ScriptConfig>) -> anyhow::Result<()> {
+    pub fn serve(scripts: Arc<crate::scripts::ScriptConfig>) -> anyhow::Result<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()?
+            .block_on(Self::serve_async(scripts))
+    }
+
+    async fn serve_async(scripts: Arc<crate::scripts::ScriptConfig>) -> anyhow::Result<()> {
         let (tx, mut rx) = UiBus::channel();
         let (mut coordinator, term_client) = term::Coordinator::new(tx.clone());
         let cancel = term::CancelToken::new()?;
@@ -101,16 +107,44 @@ impl App {
                     dirty = false;
                 }
 
+                enum LoopWake {
+                    Input(Option<std::io::Result<crossterm::event::Event>>),
+                    Msg(UiMsg),
+                    Tick,
+                }
+
                 let next_wake = app.next_wakeup(std::time::Instant::now());
-                let sleep_until = async move {
-                    match next_wake {
-                        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
-                        None => std::future::pending().await,
-                    }
+                let wake = {
+                    use std::future::Future;
+                    use std::task::Poll;
+
+                    let mut ev_fut = std::pin::pin!(events.next_event());
+                    let mut msg_fut = std::pin::pin!(rx.recv());
+                    let mut sleep_fut = std::pin::pin!(async move {
+                        match next_wake {
+                            Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                            None => std::future::pending().await,
+                        }
+                    });
+                    std::future::poll_fn(|cx| {
+                        if let Poll::Ready(ev) = ev_fut.as_mut().poll(cx) {
+                            return Poll::Ready(LoopWake::Input(ev));
+                        }
+                        if let Poll::Ready(Some(msg)) = msg_fut.as_mut().poll(cx) {
+                            return Poll::Ready(LoopWake::Msg(msg));
+                        }
+                        if sleep_fut.as_mut().poll(cx).is_ready()
+                            || app.hub.poll_tasks(cx).is_ready()
+                        {
+                            return Poll::Ready(LoopWake::Tick);
+                        }
+                        Poll::Pending
+                    })
+                    .await
                 };
 
-                tokio::select! {
-                    ev = events.next_event() => match ev {
+                match wake {
+                    LoopWake::Input(ev) => match ev {
                         Some(ev) => {
                             let mut current = ev?;
                             let mut resized = false;
@@ -134,7 +168,7 @@ impl App {
                         }
                         None => anyhow::bail!("Terminal input reader stopped"),
                     },
-                    Some(msg) = rx.recv() => {
+                    LoopWake::Msg(msg) => {
                         #[cfg(unix)]
                         let mut full_redraw = false;
                         let mut lease_req = None;
@@ -163,13 +197,10 @@ impl App {
                             }
                         }
                         dirty = true;
-                    },
-                    _ = sleep_until => {
+                    }
+                    LoopWake::Tick => {
                         dirty = true;
-                    },
-                    _ = std::future::poll_fn(|cx| app.hub.poll_tasks(cx)) => {
-                        dirty = true;
-                    },
+                    }
                 }
             }
 
@@ -476,19 +507,19 @@ impl App {
         &mut self,
         core: crate::config::CoreType,
         saved: bool,
-        result: anyhow::Result<crate::functions::service::CoreReloadOutcome>,
+        result: anyhow::Result<crate::service::CoreReloadOutcome>,
     ) {
         if saved {
             self.tx.emit(event::FileEvent::ProfilesChanged);
         }
         match result {
-            Ok(crate::functions::service::CoreReloadOutcome::Saved) => {
+            Ok(crate::service::CoreReloadOutcome::Saved) => {
                 self.show_notice(format!("Profile saved ({core} service is not running)"));
             }
-            Ok(crate::functions::service::CoreReloadOutcome::ReloadedApi) => {
+            Ok(crate::service::CoreReloadOutcome::ReloadedApi) => {
                 self.tx.emit(event::CoreEvent::ConfigChanged);
             }
-            Ok(crate::functions::service::CoreReloadOutcome::ReloadedScript(action_result)) => {
+            Ok(crate::service::CoreReloadOutcome::ReloadedScript(action_result)) => {
                 self.invalidate_monitor(core);
                 let target = commands::ScriptTarget {
                     core,

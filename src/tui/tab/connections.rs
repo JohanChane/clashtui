@@ -1,5 +1,5 @@
 use super::dev::*;
-use crate::functions::restful::connection::{self, Conn};
+use crate::api::connection::{self, Conn};
 use ratatui::widgets::{Cell, Row, Table, TableState};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -44,7 +44,7 @@ key_map!(
         )
 );
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
     MoveUp,
     MoveDown,
@@ -87,7 +87,7 @@ impl Document for Action {
     }
 }
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum SortColumn {
     #[serde(rename = "SortByHost")]
     Host,
@@ -284,7 +284,7 @@ impl Page for Connections {
                 let id = display_row.id.clone();
                 async move {
                     let result = tokio::task::spawn_blocking(move || {
-                        let _ = connection::terminate_connection(Some(id));
+                        let _ = connection::terminate_connection(&id);
                         connection::get_connections()
                     })
                     .await
@@ -324,7 +324,7 @@ impl Page for Connections {
                     async move {
                         let result = tokio::task::spawn_blocking(move || {
                             for id in &ids {
-                                let _ = connection::terminate_connection(Some(id.clone()));
+                                let _ = connection::terminate_connection(id);
                             }
                             connection::get_connections()
                         })
@@ -670,7 +670,7 @@ impl Connections {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::functions::restful::connection::ConnMetaData;
+    use crate::api::connection::ConnMetaData;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn row(id: &str) -> DisplayRow {
@@ -879,7 +879,7 @@ mod tests {
             .draw(|f| content.render(f, f.area(), &mut state, true, &cx))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        let bottom = crate::tui::buffer_row(&terminal, 9);
         assert!(
             bottom.ends_with("─  / same   PAUSED  2/2 conns (DL ▼) ┘"),
             "bottom: {bottom:?}"
@@ -912,7 +912,7 @@ mod tests {
         terminal
             .draw(|f| err_content.render(f, f.area(), &mut state, true, &cx))
             .unwrap();
-        let bottom = crate::test_support::buffer_row(&terminal, 9);
+        let bottom = crate::tui::buffer_row(&terminal, 9);
         assert!(
             bottom.ends_with("─  / api   PAUSED  ┘"),
             "bottom: {bottom:?}"

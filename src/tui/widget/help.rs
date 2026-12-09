@@ -1,5 +1,5 @@
 use crate::tui::key::{BindingView, Key, Keymaps, Scope};
-use crossterm::event::KeyCode;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};

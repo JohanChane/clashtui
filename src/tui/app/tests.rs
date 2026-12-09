@@ -1,10 +1,13 @@
 use super::*;
 use crate::config::{CoreSection, CoreType};
-use crate::test_support::{TempDir, buffer_row, buffer_text};
-use crate::tui::bus::{UiBus, UiMsg, UiRx};
+use crate::test_support::{TempDir, block_on};
 use crate::tui::key::{self, Keymaps, Match, Matcher, Scope};
 use crate::tui::monitor::{CoreMonitor, MonitorView};
 use crate::tui::term::{CancelToken, Coordinator};
+use crate::tui::{
+    buffer_row, buffer_text,
+    bus::{UiBus, UiMsg, UiRx},
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -128,7 +131,7 @@ fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
 
 #[test]
 fn offline_profile_apply_shows_bottom_notice_without_popup() {
-    use crate::functions::service::CoreReloadOutcome;
+    use crate::service::CoreReloadOutcome;
     let mut h = TestHarness::idle(
         CoreType::Singbox,
         crate::scripts::ScriptConfig::test_config(),
@@ -251,8 +254,14 @@ fn tabbar_uses_indices_with_rebound_and_unbound_shortcuts() {
     assert!(!screen.contains("z f File"));
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline() {
+#[test]
+fn status_polling_is_on_demand_and_truly_zero_hz_while_offline() {
+    block_on(async {
+        status_polling_is_on_demand_and_truly_zero_hz_while_offline_async().await;
+    });
+}
+
+async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     use crate::scripts::ServiceState;
 
     crate::config::ensure_test_init();
@@ -431,8 +440,14 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline() {
     assert!(matches!(msg, UiMsg::Popup(_)));
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() {
+#[test]
+fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() {
+    block_on(async {
+        monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_async().await;
+    });
+}
+
+async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_async() {
     use crate::scripts::ServiceState;
     use crate::tui::event::{CoreEvent, CoreStatus, Event};
     use std::io::{Read, Write};
@@ -505,7 +520,7 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() 
     let cancel = CancelToken::new().unwrap();
     let probe_url = url.clone();
     let monitor = CoreMonitor::start_with(CoreType::Mihomo, tx.clone(), move || {
-        crate::functions::restful::core_detect::probe_from(&probe_url, None, 2)
+        crate::api::core_detect::probe_from(&probe_url, None, 2)
     });
     let view = monitor.view();
     let commands = commands::Commands::new(
@@ -633,7 +648,7 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() 
 
 #[test]
 fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_key() {
-    use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
     let mut h = TestHarness::idle(
         CoreType::Mihomo,

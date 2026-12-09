@@ -4,22 +4,29 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::resolve_template_placeholder;
-use crate::config::database::ProxyProviderGroups;
-use crate::functions::http::{self, DEFAULT_CONCURRENCY};
+use crate::config::{Config, database::ProxyProviderGroups};
+use crate::http::{self, DEFAULT_CONCURRENCY};
+use crate::profile::net_resource::{
+    NetResourceUpdate, ResourceSection, singbox_provider_cache_filename,
+};
 
-pub(crate) fn proxy_provider_cache_path(url: &str) -> PathBuf {
-    let hash = format!("{:x}", md5::compute(url.as_bytes()));
-    crate::config::singbox_proxy_providers_path().join(format!("{hash}.json"))
+pub(crate) fn proxy_provider_cache_path_in(cfg: &Config, url: &str) -> PathBuf {
+    cfg.singbox_proxy_providers_path()
+        .join(singbox_provider_cache_filename(url))
 }
 
-pub(crate) fn load_cached_proxies(url: &str) -> Option<Vec<JsonValue>> {
-    let path = proxy_provider_cache_path(url);
+fn load_cached_proxies_in(cfg: &Config, url: &str) -> Option<Vec<JsonValue>> {
+    let path = proxy_provider_cache_path_in(cfg, url);
     let file = std::fs::File::open(&path).ok()?;
     serde_json::from_reader(file).ok()
 }
 
-pub(crate) fn save_cached_proxies(url: &str, proxies: &[JsonValue]) -> anyhow::Result<PathBuf> {
-    let path = proxy_provider_cache_path(url);
+fn save_cached_proxies_in(
+    cfg: &Config,
+    url: &str,
+    proxies: &[JsonValue],
+) -> anyhow::Result<PathBuf> {
+    let path = proxy_provider_cache_path_in(cfg, url);
     let bytes = serde_json::to_vec(proxies).context("Failed to serialize cached proxies")?;
     crate::config::atomic_write(&path, &bytes)?;
     Ok(path)
@@ -41,11 +48,6 @@ pub fn parse_subscription_outbounds(bytes: &[u8]) -> anyhow::Result<Vec<JsonValu
         }
         _ => bail!("Subscription JSON must be an outbound array or object"),
     }
-}
-
-fn download_subscription(url: &str, with_proxy: bool) -> anyhow::Result<Vec<JsonValue>> {
-    let bytes = http::download_profile(url, with_proxy)?;
-    parse_subscription_outbounds(&bytes)
 }
 
 /// Deduplicate proxy tags across proxy-providers for sing-box in deterministic provider order.
@@ -108,64 +110,93 @@ fn resolve_default_placeholder(
     Ok(name)
 }
 
-/// Expand a sing-box JSON template into a complete sing-box JSON config.
-pub fn gen_template_singbox(
+/// Fetch (or load from local cache) sing-box proxy providers and expand `tpl`.
+///
+/// When `prefer_cache` is `true` (initial template generation), valid cached entries are
+/// reused without network I/O and any uncached download failure aborts generation.
+/// When `prefer_cache` is `false` (profile update), all providers are refreshed over HTTP,
+/// falling back to cached entries on partial download failures while returning per-provider
+/// update statuses.
+pub(crate) fn render_singbox_template_in(
+    cfg: &Config,
     tpl: &JsonValue,
-    _template_name: &str,
     groups: &ProxyProviderGroups,
     with_proxy: bool,
-    force_refresh: bool,
-) -> anyhow::Result<JsonValue> {
+    prefer_cache: bool,
+) -> anyhow::Result<(JsonValue, Vec<NetResourceUpdate>)> {
     let items: Vec<(String, String)> = groups
         .values()
         .flat_map(|providers| providers.iter().map(|(n, u)| (n.clone(), u.clone())))
         .collect();
 
-    let results = http::parallel_map(items, DEFAULT_CONCURRENCY, |(pp_name, url)| {
-        if !force_refresh && let Some(cached) = load_cached_proxies(&url) {
+    let fetched = http::parallel_map(items, DEFAULT_CONCURRENCY, |(pp_name, url)| {
+        if prefer_cache && let Some(cached) = load_cached_proxies_in(cfg, &url) {
             log::info!("Using cached proxies for {pp_name} ({})", cached.len());
-            return (pp_name, Ok(cached));
+            return (pp_name, url, Some(cached), None);
         }
-        match download_subscription(&url, with_proxy) {
+        let downloaded = http::download_profile_with(cfg, &url, with_proxy)
+            .and_then(|bytes| parse_subscription_outbounds(&bytes));
+        match downloaded {
             Ok(proxies) => {
-                if let Err(err) = save_cached_proxies(&url, &proxies) {
+                if let Err(err) = save_cached_proxies_in(cfg, &url, &proxies) {
                     log::warn!("Failed to cache proxies for {pp_name}: {err:#}");
                 }
-                (pp_name, Ok(proxies))
+                (pp_name, url, Some(proxies), None)
             }
             Err(e) => {
-                if !force_refresh && let Some(cached) = load_cached_proxies(&url) {
-                    log::warn!("Failed to download subscription for {pp_name}: {e}, using cache");
-                    (pp_name, Ok(cached))
+                let err_msg = format!("{e:#}");
+                let fallback = if prefer_cache {
+                    None
                 } else {
-                    (pp_name, Err(e))
-                }
+                    load_cached_proxies_in(cfg, &url)
+                };
+                (pp_name, url, fallback, Some(err_msg))
             }
         }
     });
 
+    let mut statuses = Vec::with_capacity(fetched.len());
     let mut provider_proxies: HashMap<String, Vec<JsonValue>> = HashMap::new();
-    let mut download_errors: Vec<String> = Vec::new();
-    for (pp_name, result) in results {
-        match result {
-            Ok(proxies) => {
-                log::info!("Downloaded {} proxies for {pp_name}", proxies.len());
-                provider_proxies.insert(pp_name, proxies);
-            }
-            Err(e) => {
-                download_errors.push(format!("{pp_name}: {e}"));
-                log::warn!("Failed to download subscription for {pp_name}: {e}");
-            }
+
+    for (name, url, proxies_opt, err_opt) in fetched {
+        if let Some(proxies) = proxies_opt {
+            provider_proxies.insert(name.clone(), proxies);
         }
+        statuses.push(NetResourceUpdate {
+            name,
+            url,
+            section: ResourceSection::ProxyProvider,
+            ok: err_opt.is_none(),
+            error: err_opt,
+        });
     }
-    if !download_errors.is_empty() {
+
+    let should_fail = if prefer_cache {
+        statuses.iter().any(|s| !s.ok)
+    } else {
+        !statuses.is_empty() && statuses.iter().all(|s| !s.ok)
+    };
+    if should_fail {
+        let failures: Vec<String> = statuses
+            .iter()
+            .filter(|s| !s.ok)
+            .map(|s| {
+                format!(
+                    "  {}: {} — {}",
+                    s.name,
+                    http::extract_domain(&s.url).unwrap_or(&s.url),
+                    s.error.as_deref().unwrap_or("unknown error")
+                )
+            })
+            .collect();
         bail!(
-            "Failed to download proxy providers — profile not generated:\n{}",
-            download_errors.join("\n")
+            "Failed to download proxy providers:\n{}",
+            failures.join("\n")
         );
     }
 
-    expand_singbox_template(tpl, provider_proxies, groups)
+    let expanded = expand_singbox_template(tpl, provider_proxies, groups)?;
+    Ok((expanded, statuses))
 }
 
 pub fn expand_singbox_template(
