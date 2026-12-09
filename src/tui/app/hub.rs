@@ -16,12 +16,7 @@ pub(in crate::tui::app) struct Hub {
 }
 
 impl Hub {
-    pub fn new(
-        core: CoreType,
-        scripts: Arc<Result<ScriptConfig, String>>,
-        ui: UiTx,
-        monitor: MonitorView,
-    ) -> Self {
+    pub fn new(core: CoreType, scripts: Arc<ScriptConfig>, ui: UiTx, monitor: MonitorView) -> Self {
         Self {
             tabs: vec![
                 StatusTab::with_ctx(ui.clone(), monitor.clone()).into(),

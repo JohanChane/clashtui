@@ -3,11 +3,7 @@ use crate::{
     config::CoreType,
     scripts::{ActionDefinition, ActionRequest, ScriptConfig, ServiceState},
 };
-use ratatui::{
-    layout::{Constraint, Layout},
-    text::Span,
-    widgets::{ListItem, Paragraph, Wrap},
-};
+use ratatui::{text::Span, widgets::ListItem};
 use std::sync::Arc;
 
 newtype_tab!(CoreSrvCtlTab(SrvCtlContent), Srvctl, custom);
@@ -15,7 +11,7 @@ newtype_tab!(CoreSrvCtlTab(SrvCtlContent), Srvctl, custom);
 impl CoreSrvCtlTab {
     pub(in crate::tui) fn new(
         core: CoreType,
-        scripts: Arc<Result<ScriptConfig, String>>,
+        scripts: Arc<ScriptConfig>,
         ui: UiTx,
         monitor: MonitorView,
     ) -> Self {
@@ -58,28 +54,17 @@ impl Document for Action {
 }
 
 struct SrvCtlContent {
-    scripts: Arc<Result<ScriptConfig, String>>,
+    scripts: Arc<ScriptConfig>,
     entries: Vec<ActionDefinition>,
     core: CoreType,
-    error: Option<String>,
-}
-
-impl Default for SrvCtlContent {
-    fn default() -> Self {
-        Self::new(
-            CoreType::default(),
-            Arc::new(Err("Scripts have not been initialized".into())),
-        )
-    }
 }
 
 impl SrvCtlContent {
-    fn new(core: CoreType, scripts: Arc<Result<ScriptConfig, String>>) -> Self {
+    fn new(core: CoreType, scripts: Arc<ScriptConfig>) -> Self {
         Self {
             scripts,
             entries: Vec::new(),
             core,
-            error: None,
         }
     }
 }
@@ -94,12 +79,8 @@ impl Page for SrvCtlContent {
     }
 
     fn on_event(&mut self, event: &Event, _: &mut EventCx<'_, Self>) {
-        if *event != Event::Init {
-            return;
-        }
-        match self.scripts.as_ref() {
-            Ok(config) => self.entries = config.menu(self.core).cloned().collect(),
-            Err(error) => self.error = Some(error.clone()),
+        if *event == Event::Init {
+            self.entries = self.scripts.menu(self.core).cloned().collect();
         }
     }
 
@@ -139,8 +120,7 @@ impl Page for SrvCtlContent {
         let item_count = self.entries.len() + 1;
         filter::clamp_list_state(state, item_count);
 
-        let theme = Theme::get();
-        let section = theme.section("srvctl");
+        let section = &Theme::get().srvctl;
         let mut status = Vec::new();
         for core in CoreType::ALL {
             if !status.is_empty() {
@@ -181,23 +161,6 @@ impl Page for SrvCtlContent {
             .chain(std::iter::once(ListItem::new("  Switch Core")))
             .collect();
         let list = List::new(items).highlight_style(section.highlight);
-
-        if let Some(error) = &self.error {
-            if inner.height <= 1 {
-                frame.render_stateful_widget(list, inner, state);
-                return;
-            }
-            let max_err_height = inner.height.saturating_sub(1);
-            let err_lines = (error.lines().count() as u16 + 1).min(max_err_height);
-            let [err_area, list_area] =
-                Layout::vertical([Constraint::Length(err_lines), Constraint::Min(1)]).areas(inner);
-            frame.render_widget(
-                Paragraph::new(error.as_str()).wrap(Wrap { trim: false }),
-                err_area,
-            );
-            frame.render_stateful_widget(list, list_area, state);
-            return;
-        }
         frame.render_stateful_widget(list, inner, state);
     }
 }
@@ -208,11 +171,19 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
-    fn scripts_load_error_still_renders_and_allows_switch_core() {
+    fn renders_menu_entries_and_submits_switch_core() {
         let (tx, _rx) = crate::tui::bus::UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let scripts: Arc<Result<ScriptConfig, String>> =
-            Arc::new(Err("broken scripts.json".into()));
+        let scripts = Arc::new(
+            crate::scripts::config::parse(
+                &std::env::temp_dir(),
+                r#"{"root":".","actions":[
+                    {"id":"start_core","label":"Start Core","cmd":{"program":"tool","args":[]}},
+                    {"id":"status_core","cmd":{"program":"tool","args":[]}}
+                ]}"#,
+            )
+            .unwrap(),
+        );
         let mut commands =
             crate::tui::commands::Commands::new_for_test(Arc::clone(&scripts), tx.clone(), client);
         let mut host = crate::tui::page::Host::new(
@@ -228,10 +199,10 @@ mod tests {
             .draw(|frame| host.render(frame, frame.area(), true, false))
             .unwrap();
         let screen = crate::test_support::buffer_text(&terminal);
-        assert!(screen.contains("broken scripts.json"));
+        assert!(screen.contains("Start Core"));
         assert!(screen.contains("Switch Core"));
 
-        // Pressing Enter submits SwitchCore despite scripts.json failing to load.
+        host.handle_action(Action::MoveDown, &mut commands);
         host.handle_action(Action::Execute, &mut commands);
         assert!(commands.is_busy());
     }
@@ -240,7 +211,7 @@ mod tests {
     fn footer_pads_dual_core_status_between_border_and_corner() {
         use ratatui::style::Modifier;
 
-        let mut content = SrvCtlContent::default();
+        let mut content = SrvCtlContent::new(CoreType::Mihomo, ScriptConfig::test_config());
         let mut state = ListState::default();
         let monitor = MonitorView::default();
         let cx = RenderCx {

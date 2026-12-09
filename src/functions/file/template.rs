@@ -86,42 +86,31 @@ pub fn resolve_template_placeholder(
 mod mihomo;
 pub mod singbox;
 
-/// Records a proxy name rename applied during deduplication.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RenameEntry {
-    pub origin_name: String,
-    pub new_name: String,
-}
-
-/// Per-provider rename record: provider_name -> list of renames applied.
-pub type RenameRecord = HashMap<String, Vec<RenameEntry>>;
-
-/// Deduplicate proxy names across proxy-providers.
+/// Deduplicate proxy names across proxy-providers in deterministic provider order.
 ///
-/// Proxies are processed in iteration order (determined by the providers HashMap).
-/// First occurrence of a name wins; subsequent collisions are renamed to
-/// `<origin_name>-<provider_name>`. Returns the deduplicated proxy map and
-/// a rename record grouped by provider.
+/// Providers are processed in lexicographical order by provider name; the first
+/// occurrence of a proxy name wins and subsequent collisions are renamed to
+/// `<origin_name>-<provider_name>`.
 pub(super) fn dedup_mihomo_proxy_names(
-    providers: HashMap<String, Vec<serde_yml::Value>>,
-) -> (HashMap<String, Vec<serde_yml::Value>>, RenameRecord) {
+    mut providers: HashMap<String, Vec<serde_yml::Value>>,
+) -> HashMap<String, Vec<serde_yml::Value>> {
+    let mut keys: Vec<String> = providers.keys().cloned().collect();
+    keys.sort();
+
     let mut seen: HashSet<String> = HashSet::new();
-    let mut rename_record: RenameRecord = HashMap::new();
-    let mut result: HashMap<String, Vec<serde_yml::Value>> = HashMap::new();
+    let mut result: HashMap<String, Vec<serde_yml::Value>> =
+        HashMap::with_capacity(providers.len());
 
-    for (pp_name, proxies) in providers {
-        let mut renamed_proxies = Vec::new();
-        let mut pp_renames: Vec<RenameEntry> = Vec::new();
-
+    for pp_name in keys {
+        let Some(proxies) = providers.remove(&pp_name) else {
+            continue;
+        };
+        let mut renamed_proxies = Vec::with_capacity(proxies.len());
         for mut proxy in proxies {
             if let Some(serde_yml::Value::String(name)) = proxy.get("name") {
                 let name_str = name.clone();
                 if seen.contains(&name_str) {
-                    let new_name = format!("{}-{}", name_str, pp_name);
-                    pp_renames.push(RenameEntry {
-                        origin_name: name_str,
-                        new_name: new_name.clone(),
-                    });
+                    let new_name = format!("{name_str}-{pp_name}");
                     seen.insert(new_name.clone());
                     proxy["name"] = serde_yml::Value::String(new_name);
                 } else {
@@ -130,14 +119,10 @@ pub(super) fn dedup_mihomo_proxy_names(
             }
             renamed_proxies.push(proxy);
         }
-
-        if !pp_renames.is_empty() {
-            rename_record.insert(pp_name.clone(), pp_renames);
-        }
         result.insert(pp_name, renamed_proxies);
     }
 
-    (result, rename_record)
+    result
 }
 
 pub fn get_all_templates() -> std::io::Result<Vec<String>> {
@@ -258,7 +243,7 @@ pub fn read_profile_ppg_for_core(
 pub fn check_template_ppg_availability(
     profile: &crate::config::database::Profile,
 ) -> anyhow::Result<()> {
-    if !matches!(profile.dtype, ProfileType::Template { .. }) {
+    if !matches!(profile.kind, ProfileType::Template { .. }) {
         return Ok(());
     }
 
@@ -309,13 +294,7 @@ pub fn apply_template(
     match core {
         CoreType::Mihomo => {
             let map: serde_yml::Mapping = serde_yml::from_reader(file)?;
-            let gened = match map
-                .get("clashtui_template_version")
-                .and_then(|v| v.as_u64())
-            {
-                None | Some(1) => mihomo::gen_template(map, tpl_name, &groups)?,
-                Some(v) => bail!("Unsupported clashtui_template_version: {v}"),
-            };
+            let gened = mihomo::gen_template(map, tpl_name, &groups)?;
             let output_path =
                 crate::config::profiles_dir(CoreType::Mihomo).join(format!("{profile_name}.yaml"));
             let yaml = serde_yml::to_string(&gened)?;
@@ -344,20 +323,16 @@ pub fn apply_template(
 const PROXY_PROVIDERS: &str = "proxy-providers";
 const PROXY_GROUPS: &str = "proxy-groups";
 const PROXIES: &str = "proxies";
-const RULE_PROVIDERS: &str = "rule-providers";
-const RULES: &str = "rules";
 
-/// Remove net resource sections (`proxy-providers`, `rule-providers`) and embed
-/// their remote content into the profile YAML. Uses local provider cache when valid,
-/// otherwise downloads concurrently and caches via atomic write.
+/// Remove `proxy-providers` and embed their remote proxy nodes directly into `proxies`
+/// and `proxy-groups` (leaving `rule-providers` and `RULE-SET` untouched).
+/// Uses local provider cache when valid, otherwise downloads concurrently and caches via atomic write.
 pub fn update_profile_without_pp(
     mut tpl: serde_yml::Mapping,
     with_proxy: bool,
-) -> anyhow::Result<(serde_yml::Mapping, Vec<NetResourceUpdate>)> {
-    let mut statuses: Vec<NetResourceUpdate> = Vec::new();
+) -> anyhow::Result<serde_yml::Mapping> {
     let cfg_dir = PathBuf::from(&CONFIG.cfg_file.mihomo.core.config_dir);
 
-    // --- Proxy-Providers ---
     #[derive(serde::Deserialize, Debug)]
     struct PPitem {
         url: Option<String>,
@@ -392,7 +367,7 @@ pub fn update_profile_without_pp(
                 if let Ok(buf) = std::fs::read(&dest)
                     && let Ok(yaml) = serde_yml::from_slice::<serde_yml::Mapping>(&buf)
                 {
-                    return (pp_name, url, Ok(yaml));
+                    return (pp_name, Ok(yaml));
                 }
             }
             match http::download_profile(&url, with_proxy) {
@@ -404,44 +379,25 @@ pub fn update_profile_without_pp(
                             fallback_path.as_str()
                         };
                         let _ = crate::config::atomic_write(&cfg_dir.join(cache_rel), &buf);
-                        (pp_name, url, Ok(yaml))
+                        (pp_name, Ok(yaml))
                     }
-                    Err(e) => (pp_name, url, Err(e.to_string())),
+                    Err(e) => (pp_name, Err(e.to_string())),
                 },
-                Err(e) => (pp_name, url, Err(e.to_string())),
+                Err(e) => (pp_name, Err(e.to_string())),
             }
         });
 
         let mut pp_proxies: HashMap<String, Vec<serde_yml::Value>> = HashMap::new();
-        for (pp_name, url, result) in fetched {
-            match result {
-                Ok(mut loaded) => {
-                    let loaded_proxies: Vec<serde_yml::Value> = loaded
-                        .remove(PROXIES)
-                        .and_then(|v| serde_yml::from_value(v).ok())
-                        .unwrap_or_default();
-                    pp_proxies.insert(pp_name.clone(), loaded_proxies);
-                    statuses.push(NetResourceUpdate {
-                        name: pp_name,
-                        url,
-                        section: ResourceSection::ProxyProvider,
-                        ok: true,
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    statuses.push(NetResourceUpdate {
-                        name: pp_name,
-                        url,
-                        section: ResourceSection::ProxyProvider,
-                        ok: false,
-                        error: Some(e),
-                    });
-                }
+        for (pp_name, result) in fetched {
+            if let Ok(mut loaded) = result {
+                let loaded_proxies: Vec<serde_yml::Value> = loaded
+                    .remove(PROXIES)
+                    .and_then(|v| serde_yml::from_value(v).ok())
+                    .unwrap_or_default();
+                pp_proxies.insert(pp_name, loaded_proxies);
             }
         }
-        let (pp_proxies, _rename_record) = dedup_mihomo_proxy_names(pp_proxies);
-        pp_proxies
+        dedup_mihomo_proxy_names(pp_proxies)
     } else {
         HashMap::new()
     };
@@ -450,86 +406,7 @@ pub fn update_profile_without_pp(
         tpl = inline_proxy_providers(tpl, pp_proxies)?;
     }
 
-    // --- Rule-Providers ---
-    #[derive(serde::Deserialize, Debug)]
-    struct RPitem {
-        url: Option<String>,
-        #[serde(flatten)]
-        __others: serde_yml::Value,
-    }
-
-    if let Some(rps) = tpl.remove(RULE_PROVIDERS) {
-        let rps: HashMap<String, RPitem> = serde_yml::from_value(rps)?;
-        let items: Vec<(String, String, String)> = rps
-            .into_iter()
-            .filter_map(|(rp_name, rp)| {
-                let url = rp.url?;
-                let rp_path = rp
-                    .__others
-                    .get("path")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                Some((rp_name, url, rp_path))
-            })
-            .collect();
-
-        let fetched = http::parallel_map(items, DEFAULT_CONCURRENCY, |(rp_name, url, rp_path)| {
-            if !rp_path.is_empty() {
-                let dest = cfg_dir.join(&rp_path);
-                if let Ok(buf) = std::fs::read(&dest)
-                    && let Ok(yaml) = serde_yml::from_slice::<serde_yml::Mapping>(&buf)
-                {
-                    return (rp_name, url, Ok(yaml));
-                }
-            }
-            match http::download_profile(&url, with_proxy) {
-                Ok(buf) => match serde_yml::from_slice::<serde_yml::Mapping>(&buf) {
-                    Ok(yaml) => {
-                        if !rp_path.is_empty() {
-                            let _ = crate::config::atomic_write(&cfg_dir.join(&rp_path), &buf);
-                        }
-                        (rp_name, url, Ok(yaml))
-                    }
-                    Err(e) => (rp_name, url, Err(e.to_string())),
-                },
-                Err(e) => (rp_name, url, Err(e.to_string())),
-            }
-        });
-
-        let mut all_rules: Vec<serde_yml::Value> = Vec::new();
-        for (rp_name, url, result) in fetched {
-            match result {
-                Ok(mut loaded) => {
-                    let rules: Vec<serde_yml::Value> = loaded
-                        .remove("payload")
-                        .or_else(|| loaded.remove(RULES))
-                        .and_then(|v| serde_yml::from_value(v).ok())
-                        .unwrap_or_default();
-                    all_rules.extend(rules);
-                    statuses.push(NetResourceUpdate {
-                        name: rp_name,
-                        url,
-                        section: ResourceSection::RuleProvider,
-                        ok: true,
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    statuses.push(NetResourceUpdate {
-                        name: rp_name,
-                        url,
-                        section: ResourceSection::RuleProvider,
-                        ok: false,
-                        error: Some(e),
-                    });
-                }
-            }
-        }
-        tpl = inline_rule_providers(tpl, &all_rules);
-    }
-
-    Ok((tpl, statuses))
+    Ok(tpl)
 }
 
 pub fn inline_proxy_providers(
@@ -585,22 +462,6 @@ pub fn inline_proxy_providers(
     tpl.insert(PROXIES.into(), tpl_proxies.into());
 
     Ok(tpl)
-}
-
-pub fn inline_rule_providers(
-    mut tpl: serde_yml::Mapping,
-    all_rules: &[serde_yml::Value],
-) -> serde_yml::Mapping {
-    if all_rules.is_empty() {
-        return tpl;
-    }
-    let mut existing_rules: Vec<serde_yml::Value> = tpl
-        .remove(RULES)
-        .and_then(|v| serde_yml::from_value(v).ok())
-        .unwrap_or_default();
-    existing_rules.extend(all_rules.iter().cloned());
-    tpl.insert(RULES.into(), existing_rules.into());
-    tpl
 }
 
 /// Download only net resources whose local cache files are currently missing on disk.
@@ -865,44 +726,19 @@ mod tests {
     }
 
     #[test]
-    fn inline_rule_providers_handles_existing_empty_and_missing_rules() {
-        let mut existing = serde_yml::Mapping::new();
-        existing.insert(
-            "rules".into(),
-            serde_yml::to_value(vec!["MATCH,DIRECT"]).unwrap(),
+    fn dedup_mihomo_proxy_names_orders_providers_deterministically() {
+        let mut providers = HashMap::new();
+        providers.insert(
+            "z_pvd".to_owned(),
+            vec![serde_yml::from_str("name: HK-01\ntype: ss").unwrap()],
         );
-        let existing_clone = existing.clone();
-        assert_eq!(inline_rule_providers(existing_clone, &[]), existing);
-
-        let rules = vec![
-            serde_yml::Value::String("DOMAIN-SUFFIX,google.com,Proxy".into()),
-            serde_yml::Value::String("IP-CIDR,10.0.0.0/8,DIRECT".into()),
-        ];
-        let extended = inline_rule_providers(existing, &rules);
-        let extended_rules: Vec<String> = extended
-            .get("rules")
-            .and_then(|v| serde_yml::from_value(v.clone()).ok())
-            .unwrap();
-        assert_eq!(
-            extended_rules,
-            vec![
-                "MATCH,DIRECT",
-                "DOMAIN-SUFFIX,google.com,Proxy",
-                "IP-CIDR,10.0.0.0/8,DIRECT",
-            ]
+        providers.insert(
+            "a_pvd".to_owned(),
+            vec![serde_yml::from_str("name: HK-01\ntype: vmess").unwrap()],
         );
-
-        let created = inline_rule_providers(
-            serde_yml::Mapping::new(),
-            &[serde_yml::Value::String(
-                "DOMAIN-SUFFIX,ads.example.com,REJECT".into(),
-            )],
-        );
-        let created_rules: Vec<String> = created
-            .get("rules")
-            .and_then(|v| serde_yml::from_value(v.clone()).ok())
-            .unwrap();
-        assert_eq!(created_rules, vec!["DOMAIN-SUFFIX,ads.example.com,REJECT"]);
+        let deduped = dedup_mihomo_proxy_names(providers);
+        assert_eq!(deduped["a_pvd"][0]["name"].as_str(), Some("HK-01"));
+        assert_eq!(deduped["z_pvd"][0]["name"].as_str(), Some("HK-01-z_pvd"));
     }
 
     #[test]

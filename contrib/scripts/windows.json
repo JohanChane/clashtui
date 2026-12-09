@@ -60,7 +60,7 @@
     {
       "id": "reload_core",
       "cores": [
-        "singbox"
+        "sing-box"
       ],
       "cmd": {
         "program": "powershell.exe",

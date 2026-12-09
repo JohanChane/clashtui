@@ -193,7 +193,7 @@ fn update_profile_files_with(
     profile: &Profile,
     with_proxy: bool,
 ) -> Result<Vec<NetResourceUpdate>> {
-    if matches!(profile.dtype, ProfileType::Template { .. }) {
+    if matches!(profile.kind, ProfileType::Template { .. }) {
         return update_template_profile(profile, with_proxy);
     }
     if profile.core == CoreType::Singbox {
@@ -201,7 +201,7 @@ fn update_profile_files_with(
     }
 
     let path = profile.local_path_in(cfg);
-    if let ProfileType::Url(ref url) = profile.dtype {
+    if let ProfileType::Url(ref url) = profile.kind {
         let bytes = http::download_profile_with(cfg, url, with_proxy)?;
         let content: serde_yml::Mapping = serde_yml::from_slice(&bytes)
             .map_err(|e| anyhow::anyhow!("Failed to parse downloaded profile YAML: {e}"))?;
@@ -242,9 +242,17 @@ fn update_profile_with(
     with_proxy: bool,
     no_pp_override: Option<bool>,
 ) -> Result<UpdateResult> {
+    let is_active =
+        cfg.current_profile_name(profile.core).as_deref() == Some(profile.name.as_str());
+    if no_pp_override.is_some() && !is_active {
+        bail!(
+            "--without-proxyprovider only applies to the active profile; select '{}' first or toggle no_pp in TUI",
+            profile.name
+        );
+    }
     let net_updates = update_profile_files_with(cfg, &profile, with_proxy)?;
     let name = profile.name.clone();
-    let selection = if cfg.current_profile_name(profile.core).as_deref() == Some(name.as_str()) {
+    let selection = if is_active {
         Some(select_profile_with(cfg, profile, no_pp_override))
     } else {
         None
@@ -263,7 +271,7 @@ fn update_singbox_profile(
 ) -> Result<Vec<NetResourceUpdate>> {
     let path = profile.local_path_in(cfg);
 
-    if let ProfileType::Url(ref url) = profile.dtype {
+    if let ProfileType::Url(ref url) = profile.kind {
         let bytes = http::download_profile_with(cfg, url, with_proxy)?;
         let content: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|e| anyhow::anyhow!("Failed to parse downloaded profile JSON: {e}"))?;
@@ -290,15 +298,12 @@ fn update_singbox_profile(
 }
 
 fn update_template_profile(profile: &Profile, with_proxy: bool) -> Result<Vec<NetResourceUpdate>> {
-    let ProfileType::Template { ref template } = profile.dtype else {
+    let ProfileType::Template { ref template } = profile.kind else {
         bail!("update_template_profile called on non-Template profile");
     };
 
-    let mut groups =
+    let groups =
         super::template::read_profile_ppg_for_core(profile.core, &profile.name).unwrap_or_default();
-    if groups.is_empty() {
-        groups = super::template::read_template_ppg(profile.core, template).unwrap_or_default();
-    }
 
     if profile.core == CoreType::Singbox {
         return update_singbox_template_profile(profile, template, &groups, with_proxy);
@@ -403,7 +408,7 @@ fn update_singbox_template_profile(
     for (name, url, outcome) in fetched {
         match outcome {
             Ok(proxies) => {
-                provider_proxies.insert(name.clone(), singbox::tag_nodes(&name, proxies));
+                provider_proxies.insert(name.clone(), proxies);
                 statuses.push(NetResourceUpdate {
                     name,
                     url,
@@ -414,7 +419,7 @@ fn update_singbox_template_profile(
             }
             Err(e) => {
                 if let Some(cached) = singbox::load_cached_proxies(&url) {
-                    provider_proxies.insert(name.clone(), singbox::tag_nodes(&name, cached));
+                    provider_proxies.insert(name.clone(), cached);
                 }
                 statuses.push(NetResourceUpdate {
                     name,
@@ -525,9 +530,9 @@ fn render_mihomo_config_with(
 
     let no_pp = no_pp_override.unwrap_or(profile.no_pp);
     if no_pp {
-        let (new_content, _) = update_profile_without_pp(content, profile.update_with_proxy)?;
-        content = new_content;
-    } else if fetch_missing_resources {
+        content = update_profile_without_pp(content, profile.update_with_proxy)?;
+    }
+    if fetch_missing_resources {
         let base_dir = Path::new(&cfg.cfg_file.mihomo.core.config_dir);
         fetch_missing_net_resources(&content, base_dir, profile.update_with_proxy);
     }
@@ -636,7 +641,7 @@ fn save_profile_selection_with(
     cancel: &AtomicBool,
 ) -> Result<(CoreType, PathBuf)> {
     let core = profile.core;
-    if matches!(profile.dtype, ProfileType::Template { .. }) {
+    if matches!(profile.kind, ProfileType::Template { .. }) {
         super::template::check_template_ppg_availability(&profile)?;
     }
 
@@ -745,7 +750,7 @@ mod tests {
         let config = serde_json::json!({
             "mihomo": {"core": {"config_dir": root.join("mihomo-runtime"),
                 "config_path": root.join("mihomo-runtime/config.yaml")}},
-            "singbox": {"core": {"config_dir": root.join("singbox-runtime"),
+            "sing-box": {"core": {"config_dir": root.join("singbox-runtime"),
                 "config_path": root.join("singbox-runtime/config.json")}}
         });
         std::fs::write(root.join("config.yaml"), config.to_string()).unwrap();
@@ -964,7 +969,7 @@ esac
                 },
                 "core_service": { "service_name": "clashtui_mihomo" }
             },
-            "singbox": {
+            "sing-box": {
                 "core": {
                     "bin_path": fake_checker,
                     "config_dir": singbox_runtime,
@@ -986,7 +991,7 @@ esac
                 },
                 {
                     "id": "reload_core",
-                    "cores": ["singbox"],
+                    "cores": ["sing-box"],
                     "cmd": {
                         "program": "/bin/sh",
                         "args": ["service.sh", "reload"],
@@ -1078,5 +1083,22 @@ esac
                 expected_reload
             );
         }
+    }
+
+    #[test]
+    fn inactive_profile_rejects_no_pp_override() {
+        let root = crate::test_support::TempDir::new("clashtui-nopp-inactive");
+        let cfg = Config::load_for_test(root.path().to_path_buf()).unwrap();
+        let profile = cfg
+            .upsert_profile(CoreType::Mihomo, "inactive", ProfileType::File)
+            .unwrap();
+        std::fs::write(profile.local_path_in(&cfg), "rules:\n  - MATCH,DIRECT\n").unwrap();
+        let err = update_profile_with(&cfg, profile, false, Some(true))
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string()
+                .contains("--without-proxyprovider only applies to the active profile")
+        );
     }
 }

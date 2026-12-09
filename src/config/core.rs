@@ -3,29 +3,27 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum CoreType {
-    #[serde(rename = "mihomo")]
     #[default]
     Mihomo,
-    #[serde(rename = "singbox")]
+    #[serde(rename = "sing-box")]
     Singbox,
 }
 
 impl CoreType {
     pub const ALL: [Self; 2] = [Self::Mihomo, Self::Singbox];
 
-    /// Stable configuration and script identifier (`mihomo` / `singbox`).
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Mihomo => "mihomo",
-            Self::Singbox => "singbox",
-        }
-    }
-
-    /// Subdirectory and display name (`mihomo` / `sing-box`).
-    pub const fn dir_name(self) -> &'static str {
+    /// Unified configuration, script, subdirectory, and display identifier (`mihomo` / `sing-box`).
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Mihomo => "mihomo",
             Self::Singbox => "sing-box",
+        }
+    }
+
+    pub const fn default_service_name(self) -> &'static str {
+        match self {
+            Self::Mihomo => "clashtui_mihomo",
+            Self::Singbox => "clashtui_singbox",
         }
     }
 
@@ -46,7 +44,7 @@ impl CoreType {
 
 impl std::fmt::Display for CoreType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.dir_name())
+        f.write_str(self.as_str())
     }
 }
 
@@ -77,6 +75,7 @@ pub struct CoreSection {
 #[serde(default)]
 pub struct ConfigFile {
     pub mihomo: CoreSection,
+    #[serde(rename = "sing-box")]
     pub singbox: CoreSection,
     pub timeout: Option<u64>,
 }
@@ -113,7 +112,7 @@ impl Default for ConfigFile {
         let (base, ext) = ("/opt/clashtui".to_owned(), "");
 
         let build = |core: CoreType, cfg_ext: &str| {
-            let dir = core.dir_name();
+            let dir = core.as_str();
             CoreSection {
                 core: CoreConfig {
                     config_dir: format!("{base}/{dir}/config"),
@@ -121,7 +120,7 @@ impl Default for ConfigFile {
                     config_path: format!("{base}/{dir}/config/config.{cfg_ext}"),
                 },
                 core_service: CoreServiceConfig {
-                    service_name: format!("clashtui_{}", core.id()),
+                    service_name: core.default_service_name().to_owned(),
                 },
             }
         };
@@ -263,7 +262,7 @@ mod tests {
     config_path: /opt/clashtui/mihomo/config/config.yaml
   core_service:
     service_name: clashtui_mihomo
-singbox:
+sing-box:
   core:
     bin_path: /opt/clashtui/sing-box/sing-box
     config_dir: /opt/clashtui/sing-box/config
@@ -287,7 +286,7 @@ timeout: 5
             serde_yml::from_str(&serde_yml::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(roundtrip, cfg);
 
-        let empty: ConfigFile = serde_yml::from_str("mihomo: {}\nsingbox: {}\n").unwrap();
+        let empty: ConfigFile = serde_yml::from_str("mihomo: {}\nsing-box: {}\n").unwrap();
         assert_eq!(empty.mihomo, CoreSection::default());
         assert_eq!(empty.singbox, CoreSection::default());
         assert_eq!(empty.timeout, None);

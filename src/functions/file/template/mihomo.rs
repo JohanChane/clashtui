@@ -243,7 +243,6 @@ pub(super) fn gen_template_with_urls(
 
     // Remove template-internal sections that should not appear in generated output
     out_parsed_yaml.remove("proxy-anchor");
-    out_parsed_yaml.remove("clashtui_template_version");
 
     Ok(out_parsed_yaml)
 }

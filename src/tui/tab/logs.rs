@@ -563,7 +563,7 @@ impl Page for Logs {
             .right_text(level)
             .apply(
                 Block::bordered()
-                    .border_style(Theme::get().section("logs").border)
+                    .border_style(Theme::get().logs.border)
                     .title(Self::TITLE),
                 cx.notice_active,
             );
@@ -595,7 +595,7 @@ impl Page for Logs {
             .map(|(_, line)| ListItem::new(Line::raw(line)))
             .collect();
 
-        let highlight_style = Theme::get().section("logs").highlight;
+        let highlight_style = Theme::get().logs.highlight;
         let list = List::new(visible_lines)
             .block(block)
             .highlight_style(highlight_style);
@@ -801,7 +801,7 @@ mod tests {
         let (tx, _rx) = crate::tui::bus::UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
+            crate::scripts::ScriptConfig::test_config(),
             tx,
             client,
         );
@@ -830,7 +830,7 @@ mod tests {
         let (tx, _rx) = crate::tui::bus::UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
+            crate::scripts::ScriptConfig::test_config(),
             tx,
             client,
         );
@@ -1160,7 +1160,7 @@ mod tests {
         let (tx, _rx) = crate::tui::bus::UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
+            crate::scripts::ScriptConfig::test_config(),
             tx.clone(),
             client,
         );

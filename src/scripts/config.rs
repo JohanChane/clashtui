@@ -94,7 +94,32 @@ pub fn load(config_root: &Path) -> Result<ScriptConfig> {
             path.display()
         )
     })?;
-    parse(config_root, &text).with_context(|| format!("Invalid {}", path.display()))
+    let config =
+        parse(config_root, &text).with_context(|| format!("Invalid {}", path.display()))?;
+    for core in CoreType::ALL {
+        ensure!(
+            config
+                .actions
+                .iter()
+                .any(|action| action.id == super::id::STATUS_CORE && action.applies_to(core)),
+            "Invalid {}: scripts.json must define `status_core` for {core}",
+            path.display()
+        );
+    }
+    Ok(config)
+}
+
+#[cfg(test)]
+impl ScriptConfig {
+    pub(crate) fn test_config() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(
+            parse(
+                &std::env::temp_dir(),
+                r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[]}}]}"#,
+            )
+            .unwrap(),
+        )
+    }
 }
 
 pub(crate) fn parse(config_root: &Path, text: &str) -> Result<ScriptConfig> {
@@ -159,8 +184,7 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
             for (i, core) in cores.iter().enumerate() {
                 ensure!(
                     !cores[..i].contains(core),
-                    "{field}.cores[{i}]: duplicate core {}",
-                    core.id()
+                    "{field}.cores[{i}]: duplicate core {core}"
                 );
             }
         }
@@ -194,8 +218,8 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
         }
         if action.id == super::id::COPY {
             ensure!(
-                action.cmd.mode != ExecMode::Auto,
-                "{field}.cmd.mode: copy does not support mode: \"auto\""
+                action.cmd.mode == ExecMode::Background,
+                "{field}.cmd.mode: copy must use mode: \"background\""
             );
         }
         validate_template(&action.cmd.program).with_context(|| format!("{field}.cmd.program"))?;
@@ -210,8 +234,7 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
                 && let Some(first) = seen.insert(action.id.as_str(), index)
             {
                 bail!(
-                    "actions[{index}].cores: ({}, {}) overlaps actions[{first}]",
-                    core.id(),
+                    "actions[{index}].cores: ({core}, {}) overlaps actions[{first}]",
                     action.id
                 );
             }
@@ -236,7 +259,7 @@ mod tests {
         let action = |label: &str, cores: serde_json::Value| serde_json::json!({"id":"start_core","label":label,"cores":cores,"cmd":{"program":"tool","args":[]}});
         let config = manifest(serde_json::json!([
             action("M", serde_json::json!(["mihomo"])),
-            action("S", serde_json::json!(["singbox"]))
+            action("S", serde_json::json!(["sing-box"]))
         ]))
         .unwrap();
         assert_eq!(
@@ -251,7 +274,7 @@ mod tests {
         assert!(
             manifest(serde_json::json!([
                 action("M", serde_json::json!(["mihomo"])),
-                action("Both", serde_json::json!(["mihomo", "singbox"]))
+                action("Both", serde_json::json!(["mihomo", "sing-box"]))
             ]))
             .is_err()
         );
@@ -312,12 +335,34 @@ mod tests {
                 "{reserved} must reject label"
             );
         }
-        assert!(
-            manifest(
-                serde_json::json!([{"id":"copy","cmd":{"program":"tool","args":[],"mode":"auto"}}])
-            )
-            .is_err()
-        );
+        for bad_copy_mode in ["auto", "interactive"] {
+            assert!(
+                manifest(serde_json::json!([
+                    {"id":"copy","cmd":{"program":"tool","args":[],"mode":bad_copy_mode}}
+                ]))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn load_requires_status_core_for_every_core() {
+        let dir = crate::test_support::TempDir::new("clashtui-scripts-load");
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{"root":".","actions":[{"id":"start_core","cmd":{"program":"tool","args":[]}}]}"#,
+        )
+        .unwrap();
+        let err = load(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains("status_core"));
+
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{"root":".","actions":[{"id":"status_core","cores":["mihomo"],"cmd":{"program":"tool","args":[]}}]}"#,
+        )
+        .unwrap();
+        let err = load(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains("sing-box"));
     }
 
     #[test]

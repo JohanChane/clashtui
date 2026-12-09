@@ -18,9 +18,10 @@ mod widget;
 
 use key::Key;
 
-/// Initialize keymaps and theme, then run the TUI event loop.
+/// Initialize scripts, keymaps, and theme, then run the TUI event loop.
 pub fn run() -> anyhow::Result<()> {
+    let scripts = std::sync::Arc::new(crate::scripts::config::load(crate::config::root())?);
     key::load()?;
-    theme::Theme::load();
-    app::App::serve()
+    theme::Theme::load()?;
+    app::App::serve(scripts)
 }

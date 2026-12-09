@@ -42,7 +42,7 @@ pub struct App {
 impl App {
     fn new(
         core: crate::config::CoreType,
-        scripts: Arc<Result<crate::scripts::ScriptConfig, String>>,
+        scripts: Arc<crate::scripts::ScriptConfig>,
         monitor: monitor::CoreMonitor,
         commands: commands::Commands,
         tx: UiTx,
@@ -66,18 +66,11 @@ impl App {
     }
 
     #[tokio::main]
-    pub async fn serve() -> anyhow::Result<()> {
+    pub async fn serve(scripts: Arc<crate::scripts::ScriptConfig>) -> anyhow::Result<()> {
         let (tx, mut rx) = UiBus::channel();
         let (mut coordinator, term_client) = term::Coordinator::new(tx.clone());
         let cancel = term::CancelToken::new()?;
 
-        let scripts = Arc::new(
-            crate::scripts::config::load(crate::config::root())
-                .map_err(|error| format!("{error:#}")),
-        );
-        if let Err(error) = scripts.as_ref() {
-            log::warn!("{error}");
-        }
         let core = crate::config::CONFIG.current_core();
         let sections = [
             crate::config::CONFIG.cfg_file.mihomo.clone(),
@@ -509,8 +502,7 @@ impl App {
                     Err(error) => Confirm::err(
                         &self.tx,
                         format!(
-                            "Config saved, but {} reload_core failed: {}",
-                            core.id(),
+                            "Config saved, but {core} reload_core failed: {}",
                             crate::command::format_error(&error)
                         ),
                     ),
@@ -531,10 +523,7 @@ impl App {
         let notice = self.notice.as_ref().map(|(_, until)| *until);
         let tick = self.hub.next_tick();
         let poll = (!self.commands.is_busy())
-            .then(|| {
-                self.monitor
-                    .next_poll_due(self.poll_scope(), self.commands.has_scripts())
-            })
+            .then(|| self.monitor.next_poll_due(self.poll_scope()))
             .flatten();
         [anim, notice, tick, poll].into_iter().flatten().min()
     }
@@ -550,9 +539,7 @@ impl App {
         let poll_scope = self.poll_scope();
         self.monitor.sync_cache(now, poll_scope);
         if !self.commands.is_busy()
-            && let Some(core) =
-                self.monitor
-                    .next_due_poll(now, poll_scope, self.commands.has_scripts())
+            && let Some(core) = self.monitor.next_due_poll(now, poll_scope)
             && let Err(error) = self
                 .commands
                 .submit(core, crate::scripts::ActionRequest::Status)

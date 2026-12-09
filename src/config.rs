@@ -166,14 +166,9 @@ impl Config {
             .map(str::to_owned)
     }
 
-    pub fn upsert_profile(
-        &self,
-        core: CoreType,
-        name: &str,
-        dtype: ProfileType,
-    ) -> Result<Profile> {
+    pub fn upsert_profile(&self, core: CoreType, name: &str, kind: ProfileType) -> Result<Profile> {
         let mut pm = self.data.lock().unwrap();
-        let profile = pm.upsert(core, name, dtype);
+        let profile = pm.upsert(core, name, kind);
         pm.save_to(&self.db_path())?;
         Ok(profile)
     }
@@ -366,7 +361,7 @@ fn ensure_initialized(root: &Path) -> Result<()> {
 }
 
 fn core_subdir(base: &Path, core_type: CoreType) -> PathBuf {
-    base.join(core_type.dir_name())
+    base.join(core_type.as_str())
 }
 
 pub fn root() -> &'static Path {
@@ -436,7 +431,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             root.join("config.yaml"),
-            "mihomo:\n  core:\n    bin_path: ./bin/mihomo\n    config_dir: runtime/mihomo\n    config_path: runtime/mihomo/config.yaml\nsingbox:\n  core:\n    bin_path: sing-box\n    config_dir: runtime/sing-box\n    config_path: runtime/sing-box/config.json\n",
+            "mihomo:\n  core:\n    bin_path: ./bin/mihomo\n    config_dir: runtime/mihomo\n    config_path: runtime/mihomo/config.yaml\nsing-box:\n  core:\n    bin_path: sing-box\n    config_dir: runtime/sing-box\n    config_path: runtime/sing-box/config.json\n",
         )
         .unwrap();
 

@@ -436,13 +436,11 @@ yaml_string() {
 }
 
 render_config() {
-  local directory="$1" core key extension
+  local directory="$1" core extension
   for core in mihomo sing-box; do
-    key=$core
-    if [ "$core" = sing-box ]; then key=singbox; fi
     extension=$(core_extension "$core")
     cat <<EOF
-$key:
+$core:
   core:
     config_dir: $(yaml_string "$directory/$core/config")
     bin_path: $(yaml_string "$directory/$core/$core")

@@ -137,10 +137,7 @@ pub(in crate::tui) fn default_keymaps() -> &'static Keymaps {
 pub fn load() -> anyhow::Result<()> {
     use anyhow::Context;
     let path = crate::config::keymap_path();
-    let core = match crate::config::CONFIG.current_core() {
-        crate::config::CoreType::Mihomo => "mihomo",
-        crate::config::CoreType::Singbox => "sing-box",
-    };
+    let core = crate::config::CONFIG.current_core().as_str();
     let maps = Keymaps::from_config(read_keymap(&path)?, core)
         .with_context(|| format!("failed to load keymap at {}", path.display()))?;
     for scope in Scope::ALL {

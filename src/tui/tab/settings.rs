@@ -379,7 +379,7 @@ impl Page for SettingsContent {
     ) {
         filter::clamp_list_state(state, self.ops.len());
         let block = Block::bordered()
-            .border_style(Theme::get().section("settings").border)
+            .border_style(Theme::get().settings.border)
             .title(Self::TITLE);
 
         if let Err(reason) = cx.monitor.status().ready() {
@@ -388,7 +388,7 @@ impl Page for SettingsContent {
             return;
         }
 
-        let value_style = Theme::get().section("settings").muted;
+        let value_style = Theme::get().settings.muted;
 
         let items: Vec<ListItem> = self
             .ops
@@ -416,7 +416,7 @@ impl Page for SettingsContent {
             })
             .collect();
 
-        let highlight_style = Theme::get().section("settings").highlight;
+        let highlight_style = Theme::get().settings.highlight;
         let list = List::new(items)
             .block(block)
             .highlight_style(highlight_style);
@@ -475,7 +475,6 @@ impl SettingsContent {
 mod tests {
     use super::*;
     use crate::tui::bus::{UiBus, UiMsg};
-    use std::sync::Arc;
 
     #[test]
     fn for_core_exposes_only_supported_clash_api_controls() {
@@ -543,7 +542,7 @@ mod tests {
         let (tx, mut rx) = UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
+            crate::scripts::ScriptConfig::test_config(),
             tx.clone(),
             client,
         );
@@ -593,7 +592,7 @@ mod tests {
         let (tx, mut rx) = UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
+            crate::scripts::ScriptConfig::test_config(),
             tx.clone(),
             client,
         );
@@ -622,7 +621,7 @@ mod tests {
         let (tx, _rx) = UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
+            crate::scripts::ScriptConfig::test_config(),
             tx.clone(),
             client,
         );

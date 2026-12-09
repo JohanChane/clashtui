@@ -388,8 +388,7 @@ impl Page for Connections {
         self.apply_finder_target(&visible, state);
         filter::clamp_table_state(state, visible.len());
 
-        let theme = Theme::get();
-        let section = theme.section("connections");
+        let section = &Theme::get().connections;
         let base_block = Block::bordered()
             .border_style(section.border)
             .title(Self::TITLE);
