@@ -20,7 +20,7 @@ pub struct Cmds {
     // while `clashtui` get `None`
     /// generate shell completion
     generate_shell_completion: Option<Option<clap_complete::Shell>>,
-    #[arg(long, require_equals = true)]
+    #[arg(long)]
     /// specify the ClashTUI config directory
     pub config_dir: Option<std::path::PathBuf>,
     #[arg(long, short, action=clap::ArgAction::Count)]
@@ -184,6 +184,24 @@ pub(crate) enum ServiceCommand {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn config_dir_accepts_space_and_equals_without_breaking_completion_flag() {
+        let space = Cmds::try_parse_from(["clashtui", "--config-dir", "/tmp/x"]).unwrap();
+        assert_eq!(space.config_dir, Some(std::path::PathBuf::from("/tmp/x")));
+
+        let eq = Cmds::try_parse_from(["clashtui", "--config-dir=/tmp/x", "mode"]).unwrap();
+        assert_eq!(eq.config_dir, Some(std::path::PathBuf::from("/tmp/x")));
+        assert!(matches!(eq.command, Some(ArgCommand::Mode { mode: None })));
+
+        let comp =
+            Cmds::try_parse_from(["clashtui", "--generate-shell-completion", "mode"]).unwrap();
+        assert_eq!(comp.generate_shell_completion, Some(None));
+        assert!(matches!(
+            comp.command,
+            Some(ArgCommand::Mode { mode: None })
+        ));
+    }
 
     #[test]
     fn profile_update_requires_all_xor_name() {

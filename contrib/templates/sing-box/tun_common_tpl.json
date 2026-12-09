@@ -1,7 +1,7 @@
 {
   "log": {
     "disabled": false,
-    "level": "error",
+    "level": "info",
     "timestamp": true
   },
   "dns": {
@@ -30,7 +30,7 @@
         "rule_set": [
           "category-ads-all"
         ],
-        "server": "block"
+        "action": "reject"
       }
     ],
     "servers": [
@@ -44,19 +44,14 @@
         "tag": "local",
         "type": "https",
         "server": "223.5.5.5"
-      },
-      {
-        "type": "hosts",
-        "path": [],
-        "predefined": {},
-        "tag": "block"
       }
     ],
     "strategy": "ipv4_only"
   },
   "experimental": {
     "cache_file": {
-      "enabled": true
+      "enabled": true,
+      "store_dns": true
     },
     "clash_api": {
       "default_mode": "Rule",
@@ -67,19 +62,18 @@
   },
   "inbounds": [
     {
+      "type": "tun",
       "address": [
         "172.18.0.1/30"
       ],
       "auto_route": true,
-      "strict_route": true,
-      "type": "tun"
+      "strict_route": true
     },
     {
-      "listen": "127.0.0.1",
-      "listen_port": 2080,
-      "tag": "mixed-in",
       "type": "mixed",
-      "users": []
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 2080
     }
   ],
   "outbounds": [
@@ -111,10 +105,6 @@
     {
       "type": "direct",
       "tag": "direct"
-    },
-    {
-      "type": "block",
-      "tag": "block"
     }
   ],
   "route": {

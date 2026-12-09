@@ -35,9 +35,7 @@ Sleep 3.5s
 Enter
 Sleep 500ms
 Enter
-Sleep 1s
-Type "123"
-Enter
+# Pre-authenticated sudo session (sudo -v); enter password here only if prompted
 Sleep 3s
 
 # ── 3 Proxies: Expand group, jump to subgroup, test delay, select ─

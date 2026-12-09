@@ -42,7 +42,7 @@ impl Msg for Input {
     }
 
     fn send(self, tx: Sender<Self::Result>) {
-        tx.send(self.buffer).unwrap()
+        let _ = tx.send(self.buffer);
     }
 
     fn render(&mut self, f: &mut Frame, area: Rect, block: Block, is_focused: bool) {
