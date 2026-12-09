@@ -1,4 +1,4 @@
-use crate::functions::restful::proxies::ProxyCatalog;
+use crate::api::proxies::ProxyCatalog;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -186,10 +186,7 @@ impl ProxyTree {
                     node_type: ntype,
                     proxy_type: kid_proxy.map(|p| p.proxy_type.clone()).unwrap_or_default(),
                     delay: resolve_delay(kid.as_str(), proxies),
-                    ambiguous: matches!(
-                        resolved,
-                        Err(crate::functions::restful::proxies::LookupError::Ambiguous)
-                    ),
+                    ambiguous: matches!(resolved, Err(crate::api::proxies::LookupError::Ambiguous)),
                     parent: Some(name.to_owned()),
                     expanded: false,
                     is_now: my_now == Some(kid.as_str()),
@@ -246,7 +243,7 @@ impl ProxyTree {
     }
 }
 
-fn pick_delay(r: Option<&crate::functions::restful::proxies::DelayRecord>) -> Option<u64> {
+fn pick_delay(r: Option<&crate::api::proxies::DelayRecord>) -> Option<u64> {
     r.and_then(|r| if r.delay > 0 { Some(r.delay) } else { None })
 }
 
@@ -287,7 +284,7 @@ fn resolve_now_delay(start: &str, proxies: &ProxyCatalog) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::functions::restful::proxies::{self, Proxy};
+    use crate::api::proxies::{self, Proxy};
 
     fn provider_fixture() -> ProxyCatalog {
         let mut catalog: ProxyCatalog = serde_json::from_str(include_str!(

@@ -27,15 +27,8 @@ pub fn check_startup_perms() {
     }
 
     for core in crate::config::CoreType::ALL {
-        let dir_str = &crate::config::CONFIG.cfg_file.section(core).core.config_dir;
-        if dir_str.is_empty() {
-            continue;
-        }
-        let dir = Path::new(dir_str);
-        if !dir.exists() {
-            continue;
-        }
-        if has_write_access(dir) {
+        let dir = &crate::config::CONFIG.cfg_file.section(core).core.config_dir;
+        if dir.as_os_str().is_empty() || !dir.exists() || has_write_access(dir) {
             continue;
         }
 

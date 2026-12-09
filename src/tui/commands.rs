@@ -2,14 +2,13 @@
 use crate::{
     command::{self, CommandResult, CommandSpec, ProcessOutput},
     config::{CoreSection, CoreType, database::Profile},
-    functions::service::{self, CoreReloadOutcome},
     scripts::{
         self, ActionRequest, ActionResult, ExecPhase, OutputMode, ScriptConfig, StatusReport,
     },
+    service::{self, CoreReloadOutcome},
 };
 use anyhow::{Result, ensure};
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -135,7 +134,7 @@ impl Job {
             }
             Self::Check(profile) => {
                 let name = profile.name.clone();
-                let result = crate::functions::core_check::check_profile(&profile, &cancel_flag);
+                let result = crate::core_check::check_profile(&profile, &cancel_flag);
                 CommandEvent::Checked { name, result }
             }
             Self::ApplyProfile {
@@ -143,7 +142,7 @@ impl Job {
                 require_check,
             } => {
                 let fallback_core = profile.core;
-                let (core, out_path) = match crate::functions::file::profile::save_profile_selection(
+                let (core, out_path) = match crate::profile::save_profile_selection(
                     profile,
                     require_check,
                     &cancel_flag,
@@ -425,50 +424,33 @@ pub(in crate::tui) fn present_action(
     let ActionResult::Completed { display, process } = result else {
         return Ok(None);
     };
-    let output = scripts::check_process_output(display, process)?;
-    let title = match &target.path {
-        Some(path) => format!("{}: {} ({})", target.core, target.id, path.display()),
-        None => format!("{}: {}", target.core, target.id),
-    };
-    let diagnostic = match display {
-        OutputMode::Silent | OutputMode::ErrorOnly => return Ok(None),
-        OutputMode::Show => {
-            let text = output.captured.diagnostic();
-            if text.is_empty() {
-                format!("Command exited: {}", output.status)
-            } else {
-                text
-            }
-        }
-        OutputMode::RawStdout => {
-            ensure!(
-                !output.captured.stdout_truncated,
-                "Terminal output exceeded its limit; nothing was forwarded"
-            );
-            if !output.captured.stdout.is_empty() {
-                let mut stdout = std::io::stdout().lock();
-                stdout.write_all(&output.captured.stdout)?;
-                stdout.flush()?;
-            }
-            let mut text = command::display_output(&output.captured.stderr);
-            if output.captured.stderr_truncated {
-                text.push_str("\n[output truncated]");
-            }
-            text
-        }
+    let presented = scripts::forward_completed_output(display, process)?;
+    if matches!(display, OutputMode::Silent | OutputMode::ErrorOnly) {
+        return Ok(None);
+    }
+    let diagnostic = if display == OutputMode::Show && presented.diagnostic.is_empty() {
+        format!("Command exited: {}", presented.status)
+    } else {
+        presented.diagnostic
     };
     if !diagnostic.is_empty() {
+        let title = match &target.path {
+            Some(path) => format!("{}: {} ({})", target.core, target.id, path.display()),
+            None => format!("{}: {}", target.core, target.id),
+        };
         super::popup::Confirm::title(title)
             .with_prompt(diagnostic)
             .send(tx);
     }
-    Ok((target.copy && display == OutputMode::RawStdout).then_some(
-        if output.captured.stdout.is_empty() {
-            "Copy command completed"
-        } else {
-            "Copy output sent to terminal"
-        },
-    ))
+    Ok(
+        (target.copy && display == OutputMode::RawStdout).then_some(
+            if presented.stdout_forwarded {
+                "Copy output sent to terminal"
+            } else {
+                "Copy command completed"
+            },
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -506,48 +488,52 @@ mod tests {
         send
     }
 
-    #[tokio::test]
-    async fn user_request_preempts_query_and_runs_after_discard() {
-        let (mut commands, mut rx, _coord) = test_commands();
-        let release = fake_query(&mut commands);
-        commands
-            .submit(CoreType::Mihomo, ActionRequest::Run("custom".into()))
-            .unwrap();
-        assert!(commands.cancel.is_cancelled());
-        assert!(commands.is_busy());
-        release.send(()).unwrap();
+    #[test]
+    fn user_request_preempts_query_and_runs_after_discard() {
+        crate::test_support::block_on(async {
+            let (mut commands, mut rx, _coord) = test_commands();
+            let release = fake_query(&mut commands);
+            commands
+                .submit(CoreType::Mihomo, ActionRequest::Run("custom".into()))
+                .unwrap();
+            assert!(commands.cancel.is_cancelled());
+            assert!(commands.is_busy());
+            release.send(()).unwrap();
 
-        let Some(UiMsg::CommandDone(event)) = rx.recv().await else {
-            panic!("expected CommandDone");
-        };
-        assert!(
-            commands.finish(event).is_none(),
-            "preempted report must not reach App"
-        );
-        // Queued user job should now be active.
-        assert!(commands.is_busy());
-        commands.shutdown(&mut rx).await;
-        assert!(!commands.is_busy());
-        assert!(commands.pending_user.is_none());
+            let Some(UiMsg::CommandDone(event)) = rx.recv().await else {
+                panic!("expected CommandDone");
+            };
+            assert!(
+                commands.finish(event).is_none(),
+                "preempted report must not reach App"
+            );
+            // Queued user job should now be active.
+            assert!(commands.is_busy());
+            commands.shutdown(&mut rx).await;
+            assert!(!commands.is_busy());
+            assert!(commands.pending_user.is_none());
+        });
     }
 
-    #[tokio::test]
-    async fn shutdown_drops_pending_work_before_reaping_query() {
-        let (mut commands, mut rx, _coord) = test_commands();
-        let release = fake_query(&mut commands);
-        commands
-            .submit(CoreType::Mihomo, ActionRequest::Copy("text".into()))
-            .unwrap();
-        commands.begin_shutdown();
-        release.send(()).unwrap();
-        commands.shutdown(&mut rx).await;
-        assert!(!commands.is_busy());
-        assert!(commands.pending_user.is_none());
-        assert!(
+    #[test]
+    fn shutdown_drops_pending_work_before_reaping_query() {
+        crate::test_support::block_on(async {
+            let (mut commands, mut rx, _coord) = test_commands();
+            let release = fake_query(&mut commands);
             commands
-                .submit(CoreType::Mihomo, ActionRequest::Status)
-                .is_err()
-        );
+                .submit(CoreType::Mihomo, ActionRequest::Copy("text".into()))
+                .unwrap();
+            commands.begin_shutdown();
+            release.send(()).unwrap();
+            commands.shutdown(&mut rx).await;
+            assert!(!commands.is_busy());
+            assert!(commands.pending_user.is_none());
+            assert!(
+                commands
+                    .submit(CoreType::Mihomo, ActionRequest::Status)
+                    .is_err()
+            );
+        });
     }
 
     #[test]

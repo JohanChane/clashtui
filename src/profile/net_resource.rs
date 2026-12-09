@@ -1,5 +1,20 @@
+use crate::config::Config;
+use crate::http::{self, DEFAULT_CONCURRENCY};
 use anyhow::{Result, bail, ensure};
 use serde_yml::Value;
+use std::path::Path;
+
+pub fn md5_hex(bytes: &[u8]) -> String {
+    format!("{:x}", md5::compute(bytes))
+}
+
+pub fn mihomo_provider_cache_rel_path(url: &str) -> String {
+    format!("proxies/{}", md5_hex(url.as_bytes()))
+}
+
+pub fn singbox_provider_cache_filename(url: &str) -> String {
+    format!("{}.json", md5_hex(url.as_bytes()))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResourceSection {
@@ -66,7 +81,7 @@ pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
     updates
         .iter()
         .map(|u| {
-            let domain = crate::functions::http::extract_domain(&u.url).unwrap_or(&u.url);
+            let domain = http::extract_domain(&u.url).unwrap_or(&u.url);
             if u.ok {
                 format!("  {} {} {}: ok", u.section, u.name, domain)
             } else {
@@ -81,6 +96,59 @@ pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Download only net resources whose local cache files are currently missing on disk.
+pub fn fetch_missing_net_resources(
+    cfg: &Config,
+    yaml: &serde_yml::Mapping,
+    base_dir: &Path,
+    with_proxy: bool,
+) -> Vec<NetResourceUpdate> {
+    let missing: Vec<NetResource> = yaml
+        .extract(&[
+            ResourceSection::ProxyProvider,
+            ResourceSection::RuleProvider,
+        ])
+        .into_iter()
+        .filter(|resource| !base_dir.join(&resource.path).exists())
+        .collect();
+    fetch_net_resource_statuses_from_resources(cfg, &missing, base_dir, with_proxy)
+}
+
+pub(crate) fn fetch_net_resource_statuses_from_resources(
+    cfg: &Config,
+    resources: &[NetResource],
+    base_dir: &Path,
+    with_proxy: bool,
+) -> Vec<NetResourceUpdate> {
+    if resources.is_empty() {
+        return Vec::new();
+    }
+
+    let items: Vec<NetResource> = resources.to_vec();
+    http::parallel_map(items, DEFAULT_CONCURRENCY, |resource| {
+        let dest = base_dir.join(&resource.path);
+        match http::download_profile_with(cfg, &resource.url, with_proxy).and_then(|buf| {
+            validate_resource_bytes(resource.format, &buf)?;
+            crate::config::atomic_write(&dest, &buf)
+        }) {
+            Ok(()) => NetResourceUpdate {
+                name: resource.name,
+                url: resource.url,
+                section: resource.section,
+                ok: true,
+                error: None,
+            },
+            Err(e) => NetResourceUpdate {
+                name: resource.name,
+                url: resource.url,
+                section: resource.section,
+                ok: false,
+                error: Some(format!("{e:#}")),
+            },
+        }
+    })
 }
 
 pub trait ExtractNetResources {
@@ -121,16 +189,11 @@ impl ExtractNetResources for serde_yml::Mapping {
                     None => continue,
                 };
 
-                let path = match provider_map
+                let path = provider_map
                     .get(Value::String("path".to_string()))
                     .and_then(|v| v.as_str())
-                {
-                    Some(s) => s.to_owned(),
-                    None => {
-                        let hash = format!("{:x}", md5::compute(url.as_bytes()));
-                        format!("proxies/{hash}")
-                    }
-                };
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| mihomo_provider_cache_rel_path(&url));
 
                 resources.push(NetResource {
                     name,
@@ -155,7 +218,7 @@ fn singbox_rule_set_format(path: &str, declared_format: Option<&str>) -> Resourc
 }
 
 fn default_rule_set_path(tag: &str, url: &str, declared_format: Option<&str>) -> String {
-    let hash = format!("{:x}", md5::compute(format!("{tag}\0{url}").as_bytes()));
+    let hash = md5_hex(format!("{tag}\0{url}").as_bytes());
     let url_path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
     let ext = if declared_format == Some("source") || url_path.ends_with(".json") {
         "json"

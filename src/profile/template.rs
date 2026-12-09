@@ -1,14 +1,12 @@
 use crate::config::{
-    CONFIG, CoreType,
+    CONFIG, Config, CoreType,
     database::{ProfileType, ProxyProviderGroups},
 };
-use crate::functions::file::net_resource::{
-    ExtractNetResources, NetResource, NetResourceUpdate, ResourceSection, validate_resource_bytes,
-};
-use crate::functions::http::{self, DEFAULT_CONCURRENCY};
+use crate::http::{self, DEFAULT_CONCURRENCY};
+use crate::profile::net_resource::mihomo_provider_cache_rel_path;
 use anyhow::{Context as _, bail};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Resolve a `${...}` template placeholder using domain-prefixed syntax.
 ///
@@ -126,7 +124,7 @@ pub(super) fn dedup_mihomo_proxy_names(
 }
 
 pub fn get_all_templates() -> std::io::Result<Vec<String>> {
-    let dir = crate::config::templates_dir(CONFIG.current_core());
+    let dir = CONFIG.templates_dir(CONFIG.current_core());
     Ok(std::fs::read_dir(dir)?
         .collect::<std::io::Result<Vec<std::fs::DirEntry>>>()?
         .into_iter()
@@ -182,22 +180,28 @@ fn parse_ppg_from_content(
 
 /// Read `clashtui.proxy_provider_groups` from a template file in `templates/`.
 /// Falls back to the shared `template_proxy_providers.yaml` if absent or empty.
-pub fn read_template_ppg(
+fn read_template_ppg_in(
+    cfg: &Config,
     core: CoreType,
     template_name: &str,
 ) -> anyhow::Result<ProxyProviderGroups> {
-    let path = crate::config::templates_dir(core).join(template_name);
+    let path = cfg.templates_dir(core).join(template_name);
     let content = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read template: {}", path.display()))?;
     match parse_ppg_from_content(core, &content, &path)? {
         Some(g) if !g.is_empty() => Ok(g),
-        _ => read_shared_template_ppg(core),
+        _ => read_shared_template_ppg_in(cfg, core),
     }
 }
 
 /// Read proxy-provider groups from the shared `template_proxy_providers.yaml`.
-fn read_shared_template_ppg(core: CoreType) -> anyhow::Result<ProxyProviderGroups> {
-    let path = crate::config::core_data_dir(core).join("template_proxy_providers.yaml");
+fn read_shared_template_ppg_in(
+    cfg: &Config,
+    core: CoreType,
+) -> anyhow::Result<ProxyProviderGroups> {
+    let path = cfg
+        .core_data_dir(core)
+        .join("template_proxy_providers.yaml");
     if !path.exists() {
         return Ok(ProxyProviderGroups::new());
     }
@@ -228,8 +232,17 @@ pub fn read_profile_ppg_for_core(
     core: CoreType,
     profile_name: &str,
 ) -> anyhow::Result<ProxyProviderGroups> {
-    let path =
-        crate::config::profiles_dir(core).join(format!("{profile_name}.{}", core.profile_ext()));
+    read_profile_ppg_in(&CONFIG, core, profile_name)
+}
+
+pub(crate) fn read_profile_ppg_in(
+    cfg: &Config,
+    core: CoreType,
+    profile_name: &str,
+) -> anyhow::Result<ProxyProviderGroups> {
+    let path = cfg
+        .profiles_dir(core)
+        .join(format!("{profile_name}.{}", core.profile_ext()));
     if !path.exists() {
         return Ok(ProxyProviderGroups::new());
     }
@@ -240,28 +253,28 @@ pub fn read_profile_ppg_for_core(
 
 /// Verify that all proxy-provider files for a template profile exist.
 /// Returns an error listing missing files, or Ok(()) if all are present.
-pub fn check_template_ppg_availability(
+pub(crate) fn check_template_ppg_availability_in(
+    cfg: &Config,
     profile: &crate::config::database::Profile,
 ) -> anyhow::Result<()> {
     if !matches!(profile.kind, ProfileType::Template { .. }) {
         return Ok(());
     }
 
-    let groups = read_profile_ppg_for_core(profile.core, &profile.name)?;
+    let groups = read_profile_ppg_in(cfg, profile.core, &profile.name)?;
     if groups.is_empty() {
         return Ok(());
     }
 
     let is_singbox = profile.core == CoreType::Singbox;
+    let mihomo_cfg_dir = &cfg.cfg_file.mihomo.core.config_dir;
     let mut missing: Vec<String> = Vec::new();
     for providers in groups.values() {
         for (name, url) in providers {
             let path = if is_singbox {
-                singbox::proxy_provider_cache_path(url)
+                singbox::proxy_provider_cache_path_in(cfg, url)
             } else {
-                let cfg_dir = PathBuf::from(&CONFIG.cfg_file.mihomo.core.config_dir);
-                let hash = format!("{:x}", md5::compute(url.as_bytes()));
-                cfg_dir.join(format!("proxies/{hash}"))
+                mihomo_cfg_dir.join(mihomo_provider_cache_rel_path(url))
             };
             if !path.exists() {
                 missing.push(format!("  {name} ({url}) -> {}", path.display()));
@@ -286,25 +299,28 @@ pub fn apply_template(
     profile_name: &str,
     with_proxy: bool,
 ) -> anyhow::Result<()> {
-    let groups = read_template_ppg(core, tpl_name)?;
-    let path = crate::config::templates_dir(core).join(tpl_name);
+    let groups = read_template_ppg_in(&CONFIG, core, tpl_name)?;
+    let path = CONFIG.templates_dir(core).join(tpl_name);
     let file =
         std::fs::File::open(&path).with_context(|| format!("Opening template {tpl_name}"))?;
 
     match core {
         CoreType::Mihomo => {
             let map: serde_yml::Mapping = serde_yml::from_reader(file)?;
-            let gened = mihomo::gen_template(map, tpl_name, &groups)?;
-            let output_path =
-                crate::config::profiles_dir(CoreType::Mihomo).join(format!("{profile_name}.yaml"));
+            let gened = mihomo::gen_template(map, &groups)?;
+            let output_path = CONFIG
+                .profiles_dir(CoreType::Mihomo)
+                .join(format!("{profile_name}.yaml"));
             let yaml = serde_yml::to_string(&gened)?;
             crate::config::atomic_write(&output_path, yaml.as_bytes())?;
         }
         CoreType::Singbox => {
             let map: serde_json::Value = serde_json::from_reader(file)?;
-            let gened = singbox::gen_template_singbox(&map, tpl_name, &groups, with_proxy, false)?;
-            let output_path =
-                crate::config::profiles_dir(CoreType::Singbox).join(format!("{profile_name}.json"));
+            let (gened, _) =
+                singbox::render_singbox_template_in(&CONFIG, &map, &groups, with_proxy, true)?;
+            let output_path = CONFIG
+                .profiles_dir(CoreType::Singbox)
+                .join(format!("{profile_name}.json"));
             let json = serde_json::to_string_pretty(&gened)?;
             crate::config::atomic_write(&output_path, json.as_bytes())?;
         }
@@ -327,11 +343,12 @@ const PROXIES: &str = "proxies";
 /// Remove `proxy-providers` and embed their remote proxy nodes directly into `proxies`
 /// and `proxy-groups` (leaving `rule-providers` and `RULE-SET` untouched).
 /// Uses local provider cache when valid, otherwise downloads concurrently and caches via atomic write.
-pub fn update_profile_without_pp(
+pub(crate) fn update_profile_without_pp_in(
+    cfg: &Config,
     mut tpl: serde_yml::Mapping,
     with_proxy: bool,
 ) -> anyhow::Result<serde_yml::Mapping> {
-    let cfg_dir = PathBuf::from(&CONFIG.cfg_file.mihomo.core.config_dir);
+    let cfg_dir = &cfg.cfg_file.mihomo.core.config_dir;
 
     #[derive(serde::Deserialize, Debug)]
     struct PPitem {
@@ -357,8 +374,7 @@ pub fn update_profile_without_pp(
             .collect();
 
         let fetched = http::parallel_map(items, DEFAULT_CONCURRENCY, |(pp_name, url, pp_path)| {
-            let hash = format!("{:x}", md5::compute(url.as_bytes()));
-            let fallback_path = format!("proxies/{hash}");
+            let fallback_path = mihomo_provider_cache_rel_path(&url);
             for candidate in [pp_path.as_str(), fallback_path.as_str()] {
                 if candidate.is_empty() {
                     continue;
@@ -370,7 +386,7 @@ pub fn update_profile_without_pp(
                     return (pp_name, Ok(yaml));
                 }
             }
-            match http::download_profile(&url, with_proxy) {
+            match http::download_profile_with(cfg, &url, with_proxy) {
                 Ok(buf) => match serde_yml::from_slice::<serde_yml::Mapping>(&buf) {
                     Ok(yaml) => {
                         let cache_rel = if !pp_path.is_empty() {
@@ -462,57 +478,6 @@ pub fn inline_proxy_providers(
     tpl.insert(PROXIES.into(), tpl_proxies.into());
 
     Ok(tpl)
-}
-
-/// Download only net resources whose local cache files are currently missing on disk.
-pub fn fetch_missing_net_resources(
-    yaml: &serde_yml::Mapping,
-    base_dir: &Path,
-    with_proxy: bool,
-) -> Vec<NetResourceUpdate> {
-    let missing: Vec<NetResource> = yaml
-        .extract(&[
-            ResourceSection::ProxyProvider,
-            ResourceSection::RuleProvider,
-        ])
-        .into_iter()
-        .filter(|resource| !base_dir.join(&resource.path).exists())
-        .collect();
-    fetch_net_resource_statuses_from_resources(&missing, base_dir, with_proxy)
-}
-
-pub fn fetch_net_resource_statuses_from_resources(
-    resources: &[NetResource],
-    base_dir: &Path,
-    with_proxy: bool,
-) -> Vec<NetResourceUpdate> {
-    if resources.is_empty() {
-        return Vec::new();
-    }
-
-    let items: Vec<NetResource> = resources.to_vec();
-    http::parallel_map(items, DEFAULT_CONCURRENCY, |resource| {
-        let dest = base_dir.join(&resource.path);
-        match http::download_profile(&resource.url, with_proxy).and_then(|buf| {
-            validate_resource_bytes(resource.format, &buf)?;
-            crate::config::atomic_write(&dest, &buf)
-        }) {
-            Ok(()) => NetResourceUpdate {
-                name: resource.name,
-                url: resource.url,
-                section: resource.section,
-                ok: true,
-                error: None,
-            },
-            Err(e) => NetResourceUpdate {
-                name: resource.name,
-                url: resource.url,
-                section: resource.section,
-                ok: false,
-                error: Some(format!("{e:#}")),
-            },
-        }
-    })
 }
 
 #[cfg(test)]

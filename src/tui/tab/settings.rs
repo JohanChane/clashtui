@@ -19,7 +19,7 @@ key_map!(
     ])
 );
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
     Execute,
     MoveUp,
@@ -300,11 +300,10 @@ impl Page for SettingsContent {
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
-                            let result = tokio::task::spawn_blocking(|| {
-                                crate::functions::restful::cache::flush_fakeip()
-                            })
-                            .await
-                            .unwrap();
+                            let result =
+                                tokio::task::spawn_blocking(crate::api::cache::flush_fakeip)
+                                    .await
+                                    .unwrap();
                             match result {
                                 Ok(_) => {
                                     ui.notice("Fake-IP cache flushed");
@@ -323,11 +322,9 @@ impl Page for SettingsContent {
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
-                            let result = tokio::task::spawn_blocking(|| {
-                                crate::functions::restful::cache::flush_dns()
-                            })
-                            .await
-                            .unwrap();
+                            let result = tokio::task::spawn_blocking(crate::api::cache::flush_dns)
+                                .await
+                                .unwrap();
                             match result {
                                 Ok(_) => {
                                     ui.notice("DNS cache flushed");
@@ -346,11 +343,9 @@ impl Page for SettingsContent {
                             if monitor.status().ready().is_err() {
                                 return do_nothing();
                             }
-                            let result = tokio::task::spawn_blocking(|| {
-                                crate::functions::restful::geo::upgrade_geo()
-                            })
-                            .await
-                            .unwrap();
+                            let result = tokio::task::spawn_blocking(crate::api::geo::upgrade_geo)
+                                .await
+                                .unwrap();
                             match result {
                                 Ok(_) => {
                                     ui.notice("GEO database updated");
@@ -437,7 +432,7 @@ impl SettingsContent {
         }
         let ui = cx.ui().clone();
         async move {
-            let result = tokio::task::spawn_blocking(crate::functions::restful::config::fetch)
+            let result = tokio::task::spawn_blocking(crate::api::config::fetch)
                 .await
                 .unwrap();
             match result {
@@ -533,111 +528,117 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn tun_stack_custom_option_opens_input_popup() {
-        use crate::tui::Key;
-        use crate::tui::popup::Route;
-        use crossterm::event::KeyModifiers;
+    #[test]
+    fn tun_stack_custom_option_opens_input_popup() {
+        crate::test_support::block_on(async {
+            use crate::tui::Key;
+            use crate::tui::popup::Route;
+            use ratatui::crossterm::event::KeyModifiers;
 
-        let (tx, mut rx) = UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            crate::scripts::ScriptConfig::test_config(),
-            tx.clone(),
-            client,
-        );
-        let content = SettingsContent {
-            ops: vec![SettingsOp::TunStackOp],
-            tun_stack: "Mips".into(),
-            ..Default::default()
-        };
-        let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
-        terminal
-            .draw(|f| host.render(f, f.area(), true, false))
-            .unwrap();
+            let (tx, mut rx) = UiBus::channel();
+            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+            let mut commands = crate::tui::commands::Commands::new_for_test(
+                crate::scripts::ScriptConfig::test_config(),
+                tx.clone(),
+                client,
+            );
+            let content = SettingsContent {
+                ops: vec![SettingsOp::TunStackOp],
+                tun_stack: "Mips".into(),
+                ..Default::default()
+            };
+            let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+            terminal
+                .draw(|f| host.render(f, f.area(), true, false))
+                .unwrap();
 
-        host.handle_action(Action::Execute, &mut commands);
-        tokio::task::yield_now().await;
+            host.handle_action(Action::Execute, &mut commands);
+            tokio::task::yield_now().await;
 
-        let Some(UiMsg::Popup(mut select_popup)) = rx.try_recv() else {
-            panic!("expected SelectPopup on UiBus");
-        };
-        assert!(matches!(
-            select_popup.handle_key_event(&Key {
-                code: KeyCode::End,
-                modifiers: KeyModifiers::NONE,
-            }),
-            Route::Keep
-        ));
-        assert!(matches!(
-            select_popup.handle_key_event(&Key {
-                code: KeyCode::Enter,
-                modifiers: KeyModifiers::NONE,
-            }),
-            Route::Send
-        ));
-        select_popup.send();
+            let Some(UiMsg::Popup(mut select_popup)) = rx.try_recv() else {
+                panic!("expected SelectPopup on UiBus");
+            };
+            assert!(matches!(
+                select_popup.handle_key_event(&Key {
+                    code: KeyCode::End,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                Route::Keep
+            ));
+            assert!(matches!(
+                select_popup.handle_key_event(&Key {
+                    code: KeyCode::Enter,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                Route::Send
+            ));
+            select_popup.send();
 
-        tokio::task::yield_now().await;
-        let msg = rx
-            .try_recv()
-            .expect("selecting Custom... should push Input popup to UiBus");
-        assert!(matches!(msg, UiMsg::Popup(_)));
+            tokio::task::yield_now().await;
+            let msg = rx
+                .try_recv()
+                .expect("selecting Custom... should push Input popup to UiBus");
+            assert!(matches!(msg, UiMsg::Popup(_)));
+        });
     }
 
-    #[tokio::test]
-    async fn switch_mode_opens_modal_select_popup_instead_of_inline_selector() {
-        let (tx, mut rx) = UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            crate::scripts::ScriptConfig::test_config(),
-            tx.clone(),
-            client,
-        );
-        let content = SettingsContent {
-            ops: vec![SettingsOp::SwitchMode],
-            current_mode: "Proxy".into(),
-            mode_list: vec!["Rule".into(), "Proxy".into(), "Direct".into()],
-            ..Default::default()
-        };
-        let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
-        terminal
-            .draw(|f| host.render(f, f.area(), true, false))
-            .unwrap();
-        host.handle_action(Action::Execute, &mut commands);
-        tokio::task::yield_now().await;
-        let msg = rx
-            .try_recv()
-            .expect("SelectPopup should be pushed to UiBus");
-        assert!(matches!(msg, UiMsg::Popup(_)));
+    #[test]
+    fn switch_mode_opens_modal_select_popup_instead_of_inline_selector() {
+        crate::test_support::block_on(async {
+            let (tx, mut rx) = UiBus::channel();
+            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+            let mut commands = crate::tui::commands::Commands::new_for_test(
+                crate::scripts::ScriptConfig::test_config(),
+                tx.clone(),
+                client,
+            );
+            let content = SettingsContent {
+                ops: vec![SettingsOp::SwitchMode],
+                current_mode: "Proxy".into(),
+                mode_list: vec!["Rule".into(), "Proxy".into(), "Direct".into()],
+                ..Default::default()
+            };
+            let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+            terminal
+                .draw(|f| host.render(f, f.area(), true, false))
+                .unwrap();
+            host.handle_action(Action::Execute, &mut commands);
+            tokio::task::yield_now().await;
+            let msg = rx
+                .try_recv()
+                .expect("SelectPopup should be pushed to UiBus");
+            assert!(matches!(msg, UiMsg::Popup(_)));
+        });
     }
 
-    #[tokio::test]
-    async fn offline_monitor_does_not_flip_allow_lan_or_tun_enable() {
-        let (tx, _rx) = UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            crate::scripts::ScriptConfig::test_config(),
-            tx.clone(),
-            client,
-        );
-        let content = SettingsContent {
-            ops: vec![SettingsOp::AllowLan, SettingsOp::TunEnable],
-            allow_lan: false,
-            tun_enable: true,
-            ..Default::default()
-        };
-        let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
-        host.handle_action(Action::MoveDown, &mut commands);
-        host.handle_action(Action::Execute, &mut commands);
-        assert!(!host.page().allow_lan);
+    #[test]
+    fn offline_monitor_does_not_flip_allow_lan_or_tun_enable() {
+        crate::test_support::block_on(async {
+            let (tx, _rx) = UiBus::channel();
+            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+            let mut commands = crate::tui::commands::Commands::new_for_test(
+                crate::scripts::ScriptConfig::test_config(),
+                tx.clone(),
+                client,
+            );
+            let content = SettingsContent {
+                ops: vec![SettingsOp::AllowLan, SettingsOp::TunEnable],
+                allow_lan: false,
+                tun_enable: true,
+                ..Default::default()
+            };
+            let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
+            host.handle_action(Action::MoveDown, &mut commands);
+            host.handle_action(Action::Execute, &mut commands);
+            assert!(!host.page().allow_lan);
 
-        host.handle_action(Action::MoveDown, &mut commands);
-        host.handle_action(Action::Execute, &mut commands);
-        assert!(host.page().tun_enable);
+            host.handle_action(Action::MoveDown, &mut commands);
+            host.handle_action(Action::Execute, &mut commands);
+            assert!(host.page().tun_enable);
+        });
     }
 }

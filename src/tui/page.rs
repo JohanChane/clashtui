@@ -329,74 +329,80 @@ mod tests {
         fn render(&mut self, _: &mut Frame, _: Rect, _: &mut (), _: bool, _: &RenderCx<'_>) {}
     }
 
-    #[tokio::test]
-    async fn ticks_only_while_shown() {
-        let t0 = Instant::now();
-        let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
-        host.sync(t0 + Duration::from_secs(5));
-        assert_eq!(host.page().ticks, 0);
+    #[test]
+    fn ticks_only_while_shown() {
+        crate::test_support::block_on(async {
+            let t0 = Instant::now();
+            let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
+            host.sync(t0 + Duration::from_secs(5));
+            assert_eq!(host.page().ticks, 0);
 
-        host.deliver(&Event::Shown);
-        host.sync(t0);
-        host.sync(t0 + Duration::from_secs(1));
-        assert_eq!(host.page().ticks, 1);
+            host.deliver(&Event::Shown);
+            host.sync(t0);
+            host.sync(t0 + Duration::from_secs(1));
+            assert_eq!(host.page().ticks, 1);
 
-        host.deliver(&Event::Hidden);
-        host.sync(t0 + Duration::from_secs(9));
-        assert_eq!(host.page().ticks, 1);
-    }
-
-    #[tokio::test]
-    async fn hidden_pages_ignore_broadcasts_and_ticks() {
-        use crate::tui::event::{CoreEvent, FileEvent};
-
-        let now = Instant::now();
-        let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
-        host.deliver(&Event::Shown);
-        host.deliver(&Event::Core(CoreEvent::ConnectionsClosed));
-        assert_eq!(host.page().broadcasts, 1);
-
-        host.sync(now);
-        host.deliver(&Event::Hidden);
-        host.deliver(&Event::Core(CoreEvent::ConnectionsClosed));
-        host.deliver(&Event::File(FileEvent::ProfilesChanged));
-        host.sync(now + Duration::from_secs(10));
-
-        assert_eq!(host.page().broadcasts, 1);
-        assert_eq!(host.page().ticks, 0);
-    }
-
-    #[tokio::test]
-    async fn event_tasks_delay_ticks_but_action_tasks_do_not() {
-        let now = Instant::now();
-        let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
-        host.deliver(&Event::Shown);
-        host.sync(now);
-
-        let (finish, wait) = tokio::sync::oneshot::channel::<()>();
-        host.event_tasks.spawn(async move {
-            wait.await.unwrap();
-            wrapper(|page: &mut Probe| page.completed = true)
+            host.deliver(&Event::Hidden);
+            host.sync(t0 + Duration::from_secs(9));
+            assert_eq!(host.page().ticks, 1);
         });
-        host.action_tasks.spawn(std::future::pending());
-        let completed_at = now + Duration::from_secs(10);
-        host.sync(completed_at);
-        assert_eq!(host.page().ticks, 0);
+    }
 
-        finish.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !host.page().completed {
-                tokio::task::yield_now().await;
-                host.sync(completed_at);
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(host.page().ticks, 0);
-        host.sync(completed_at + Duration::from_millis(999));
-        assert_eq!(host.page().ticks, 0);
-        host.sync(completed_at + Duration::from_secs(1));
-        assert_eq!(host.page().ticks, 1);
-        assert!(!host.action_tasks.is_empty());
+    #[test]
+    fn hidden_pages_ignore_broadcasts_and_ticks() {
+        crate::test_support::block_on(async {
+            use crate::tui::event::{CoreEvent, FileEvent};
+
+            let now = Instant::now();
+            let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
+            host.deliver(&Event::Shown);
+            host.deliver(&Event::Core(CoreEvent::ConnectionsClosed));
+            assert_eq!(host.page().broadcasts, 1);
+
+            host.sync(now);
+            host.deliver(&Event::Hidden);
+            host.deliver(&Event::Core(CoreEvent::ConnectionsClosed));
+            host.deliver(&Event::File(FileEvent::ProfilesChanged));
+            host.sync(now + Duration::from_secs(10));
+
+            assert_eq!(host.page().broadcasts, 1);
+            assert_eq!(host.page().ticks, 0);
+        });
+    }
+
+    #[test]
+    fn event_tasks_delay_ticks_but_action_tasks_do_not() {
+        crate::test_support::block_on(async {
+            let now = Instant::now();
+            let mut host = Host::<Probe>::default_with(UiTx::noop(), MonitorView::default());
+            host.deliver(&Event::Shown);
+            host.sync(now);
+
+            let (finish, wait) = tokio::sync::oneshot::channel::<()>();
+            host.event_tasks.spawn(async move {
+                wait.await.unwrap();
+                wrapper(|page: &mut Probe| page.completed = true)
+            });
+            host.action_tasks.spawn(std::future::pending());
+            let completed_at = now + Duration::from_secs(10);
+            host.sync(completed_at);
+            assert_eq!(host.page().ticks, 0);
+
+            finish.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !host.page().completed {
+                    tokio::task::yield_now().await;
+                    host.sync(completed_at);
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(host.page().ticks, 0);
+            host.sync(completed_at + Duration::from_millis(999));
+            assert_eq!(host.page().ticks, 0);
+            host.sync(completed_at + Duration::from_secs(1));
+            assert_eq!(host.page().ticks, 1);
+            assert!(!host.action_tasks.is_empty());
+        });
     }
 }

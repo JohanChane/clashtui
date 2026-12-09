@@ -1,7 +1,7 @@
 mod dev {
     pub(in crate::tui) use crate::tui::key::DefaultBindings;
     pub use crate::tui::key::Document;
-    pub use crossterm::event::KeyCode;
+    pub use ratatui::crossterm::event::KeyCode;
     pub use ratatui::prelude::{Frame, Rect};
     pub use ratatui::style::{Color, Stylize as _};
     pub use ratatui::widgets::{Block, List, ListState, StatefulWidget};

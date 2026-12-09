@@ -31,6 +31,7 @@ pub mod id {
 
 pub use action::{
     ActionRequest, ActionResult, ExecPhase, ServiceState, StatusReport, check_process_output,
+    forward_completed_output,
 };
 pub use config::{ActionDefinition, OutputMode, ScriptConfig};
 pub use variables::ScriptEnv;

@@ -656,5 +656,24 @@ pub fn format_error(error: &anyhow::Error) -> String {
     text
 }
 
+/// Resolve a bare executable name in `PATH` (using Windows `PATHEXT`/executable probing on Windows).
+pub(crate) fn resolve_in_path(program: &OsStr) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        platform::resolve_in_path(program)
+    }
+    #[cfg(not(windows))]
+    {
+        let search = std::env::var_os("PATH").context("PATH is missing for executable lookup")?;
+        for directory in std::env::split_paths(&search) {
+            let candidate = directory.join(program);
+            if candidate.is_file() {
+                return Ok(std::path::absolute(candidate)?);
+            }
+        }
+        anyhow::bail!("{program:?} was not found in PATH")
+    }
+}
+
 #[cfg(test)]
 mod tests;

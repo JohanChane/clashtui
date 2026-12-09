@@ -35,7 +35,7 @@ key_map!(
     ])
 );
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
     Execute,
     MoveUp,
@@ -198,7 +198,7 @@ mod tests {
         terminal
             .draw(|frame| host.render(frame, frame.area(), true, false))
             .unwrap();
-        let screen = crate::test_support::buffer_text(&terminal);
+        let screen = crate::tui::buffer_text(&terminal);
         assert!(screen.contains("Start Core"));
         assert!(screen.contains("Switch Core"));
 
@@ -223,7 +223,7 @@ mod tests {
             .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let bottom = crate::test_support::buffer_row(&terminal, 7);
+        let bottom = crate::tui::buffer_row(&terminal, 7);
         assert!(
             bottom.ends_with("─ ► mihomo: ...   sing-box: ... ┘"),
             "bottom: {bottom:?}"

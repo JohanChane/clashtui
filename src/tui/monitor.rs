@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
+use crate::api::core_detect;
 use crate::config::CoreType;
-use crate::functions::restful::core_detect;
 use crate::scripts::{ServiceState, StatusReport};
 use crate::tui::bus::UiTx;
 use crate::tui::event::{CoreEvent, CoreStatus, Event};
@@ -386,9 +386,8 @@ async fn run(
         tx.core_probed(ProbeOutcome { result, settling });
 
         let period = if settling { SETTLE_PERIOD } else { PERIOD };
-        tokio::select! {
-            _ = tokio::time::sleep(period) => {}
-            reason = woken.recv() => match reason {
+        if let Ok(reason) = tokio::time::timeout(period, woken.recv()).await {
+            match reason {
                 Some(Wake::Service) => {
                     settle_until = Some(Instant::now() + SETTLE);
                 }

@@ -1,6 +1,6 @@
 use super::dev::*;
 use crate::tui::theme::Theme;
-use crossterm::event::KeyModifiers;
+use ratatui::crossterm::event::KeyModifiers;
 use ratatui::widgets::{List, ListItem, ListState};
 use unicode_width::UnicodeWidthStr;
 

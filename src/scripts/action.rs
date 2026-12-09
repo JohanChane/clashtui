@@ -138,6 +138,52 @@ pub fn check_process_output(
     Ok(output)
 }
 
+#[derive(Debug)]
+pub struct PresentedOutput {
+    pub status: std::process::ExitStatus,
+    pub display: OutputMode,
+    pub stdout_forwarded: bool,
+    pub diagnostic: String,
+}
+
+/// Validate a completed process via [`check_process_output`], forward raw stdout when
+/// `display == OutputMode::RawStdout`, and return formatted diagnostic output for CLI/TUI.
+pub fn forward_completed_output(
+    display: OutputMode,
+    process: CommandResult<ProcessOutput>,
+) -> Result<PresentedOutput> {
+    use std::io::Write;
+
+    let output = check_process_output(display, process)?;
+    let (stdout_forwarded, diagnostic) = match display {
+        OutputMode::Silent | OutputMode::ErrorOnly => (false, String::new()),
+        OutputMode::Show => (false, output.captured.diagnostic()),
+        OutputMode::RawStdout => {
+            ensure!(
+                !output.captured.stdout_truncated,
+                "Terminal output exceeded its limit; nothing was forwarded"
+            );
+            let forwarded = !output.captured.stdout.is_empty();
+            if forwarded {
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(&output.captured.stdout)?;
+                stdout.flush()?;
+            }
+            let mut text = crate::command::display_output(&output.captured.stderr);
+            if output.captured.stderr_truncated {
+                text.push_str("\n[output truncated]");
+            }
+            (forwarded, text)
+        }
+    };
+    Ok(PresentedOutput {
+        status: output.status,
+        display,
+        stdout_forwarded,
+        diagnostic,
+    })
+}
+
 impl ScriptConfig {
     fn find(&self, core: CoreType, action_id: &str) -> Option<&ActionDefinition> {
         self.actions

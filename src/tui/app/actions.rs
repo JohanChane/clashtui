@@ -1,9 +1,9 @@
 //! Global actions, tab targets and their default bindings.
 
 use crate::tui::key::{DefaultBindings, Document, Key};
-use crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum AppAction {
     TabNext,
     TabPrev,
@@ -15,7 +15,7 @@ pub enum AppAction {
     Global(GlobalAction),
 }
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[repr(u8)]
 pub enum TabTarget {
     #[serde(rename = "TabStatus")]
@@ -46,7 +46,7 @@ impl TabTarget {
     ];
 }
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum GlobalAction {
     OpenClashtuiCoreDir,
     OpenCoreConfigDir,
@@ -64,11 +64,11 @@ impl GlobalAction {
         let core = CONFIG.current_core();
         match self {
             Self::OpenClashtuiCoreDir => {
-                let dir = crate::config::core_data_dir(core);
+                let dir = CONFIG.core_data_dir(core);
                 commands.submit(core, ActionRequest::OpenDir(dir))
             }
             Self::OpenCoreConfigDir => {
-                let dir = std::path::PathBuf::from(&CONFIG.cfg_file.section(core).core.config_dir);
+                let dir = CONFIG.cfg_file.section(core).core.config_dir.clone();
                 commands.submit(core, ActionRequest::OpenDir(dir))
             }
             Self::RestartCoreService => commands.submit(

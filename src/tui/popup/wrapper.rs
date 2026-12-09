@@ -1,7 +1,7 @@
 use super::*;
 use crate::tui::Key;
 use crate::tui::theme::Theme;
-use crossterm::event::KeyCode;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::widgets::{Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;

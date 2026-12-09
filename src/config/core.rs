@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -51,9 +52,9 @@ impl std::fmt::Display for CoreType {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct CoreConfig {
-    pub config_dir: String,
-    pub bin_path: String,
-    pub config_path: String,
+    pub config_dir: PathBuf,
+    pub bin_path: PathBuf,
+    pub config_path: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -115,9 +116,9 @@ impl Default for ConfigFile {
             let dir = core.as_str();
             CoreSection {
                 core: CoreConfig {
-                    config_dir: format!("{base}/{dir}/config"),
-                    bin_path: format!("{base}/{dir}/{dir}{ext}"),
-                    config_path: format!("{base}/{dir}/config/config.{cfg_ext}"),
+                    config_dir: PathBuf::from(format!("{base}/{dir}/config")),
+                    bin_path: PathBuf::from(format!("{base}/{dir}/{dir}{ext}")),
+                    config_path: PathBuf::from(format!("{base}/{dir}/config/config.{cfg_ext}")),
                 },
                 core_service: CoreServiceConfig {
                     service_name: core.default_service_name().to_owned(),
@@ -274,7 +275,7 @@ timeout: 5
         let cfg: ConfigFile = serde_yml::from_str(yaml).unwrap();
         assert_eq!(
             cfg.section(CoreType::Mihomo).core.config_dir,
-            "/opt/clashtui/mihomo/config"
+            PathBuf::from("/opt/clashtui/mihomo/config")
         );
         assert_eq!(
             cfg.section(CoreType::Singbox).core_service.service_name,

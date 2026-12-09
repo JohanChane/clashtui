@@ -1,5 +1,5 @@
 use super::*;
-use crossterm::event::KeyEvent;
+use ratatui::crossterm::event::KeyEvent;
 use serde_yml::Value;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

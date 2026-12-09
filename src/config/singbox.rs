@@ -1,9 +1,10 @@
-//! Parse runtime `inbounds` from a `sing-box` JSON config file.
+//! Parse runtime `inbounds` and override endpoints from a `sing-box` JSON config file.
 //!
 //! `sing-box`'s Clash API `GET /configs` does not expose `inbounds` (it always returns
 //! zero values for `*-port`, `allow-lan`, `ipv6`, and `null` for `tun`), so both the
 //! Status tab and the `${proxy_port}` script variable read `inbounds` from `config.json`.
 
+use super::core::{DEFAULT_CONTROLLER, normalize_controller_url};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::fmt;
@@ -65,6 +66,66 @@ impl fmt::Display for SingboxInbound {
 struct InboundsOnly {
     #[serde(default)]
     inbounds: Option<Vec<RawInbound>>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawClashApi {
+    #[serde(default)]
+    external_controller: LenientString,
+    #[serde(default)]
+    secret: LenientString,
+}
+
+#[derive(Default, Deserialize)]
+struct RawExperimental {
+    #[serde(default)]
+    clash_api: Option<RawClashApi>,
+}
+
+/// Lightweight typed projection of `sing-box/core_override_config.json`, symmetric with
+/// `MihomoOverride` (empty files are treated as empty overrides).
+#[derive(Default, Deserialize)]
+pub struct SingboxOverride {
+    #[serde(default)]
+    experimental: Option<RawExperimental>,
+    #[serde(default)]
+    inbounds: Option<Vec<RawInbound>>,
+}
+
+impl SingboxOverride {
+    pub const DEFAULT: &str =
+        include_str!("../../contrib/default_configs/sing-box/core_override_config_no_tun.json");
+
+    pub fn load(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        if text.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        serde_json::from_str(&text).with_context(|| format!("Failed to parse {}", path.display()))
+    }
+
+    pub fn into_endpoints(self) -> (String, Option<String>, Option<String>) {
+        let mut raw_controller = None;
+        let mut secret = None;
+        if let Some(clash_api) = self.experimental.and_then(|e| e.clash_api) {
+            raw_controller = clash_api.external_controller.into_non_empty();
+            secret = clash_api.secret.into_non_empty();
+        }
+        let controller =
+            normalize_controller_url(raw_controller.as_deref().unwrap_or(DEFAULT_CONTROLLER));
+        let inbounds: Vec<SingboxInbound> = self
+            .inbounds
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(RawInbound::into_inbound)
+            .collect();
+        let proxy = proxy_addr(&inbounds);
+        (controller, secret, proxy)
+    }
 }
 
 #[derive(Deserialize)]
@@ -214,7 +275,8 @@ pub fn load_inbounds(path: &Path) -> Result<Vec<SingboxInbound>> {
         .with_context(|| format!("Failed to parse JSON in {}", path.display()))
 }
 
-pub fn parse_inbounds_str(input: &str) -> serde_json::Result<Vec<SingboxInbound>> {
+#[cfg(test)]
+fn parse_inbounds_str(input: &str) -> serde_json::Result<Vec<SingboxInbound>> {
     parse_inbounds_slice(input.as_bytes())
 }
 
@@ -339,7 +401,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_default_override_configs() {
+    fn parses_default_override_configs_and_empty_override_files() {
         let inbounds = parse_inbounds_str(include_str!(
             "../../contrib/default_configs/sing-box/core_override_config.json"
         ))
@@ -365,10 +427,7 @@ mod tests {
         );
         assert_eq!(proxy_port(&inbounds), Some(2080));
 
-        let inbounds = parse_inbounds_str(include_str!(
-            "../../contrib/default_configs/sing-box/core_override_config_no_tun.json"
-        ))
-        .unwrap();
+        let inbounds = parse_inbounds_str(SingboxOverride::DEFAULT).unwrap();
         assert_eq!(
             inbounds,
             vec![SingboxInbound::Listener {
@@ -378,6 +437,14 @@ mod tests {
             }]
         );
         assert_eq!(proxy_port(&inbounds), Some(2080));
+
+        let dir = crate::test_support::TempDir::new("clashtui-sb-override");
+        let empty = dir.join("empty.json");
+        std::fs::write(&empty, "   \n").unwrap();
+        let (controller, secret, proxy) = SingboxOverride::load(&empty).unwrap().into_endpoints();
+        assert_eq!(controller, "http://127.0.0.1:9090");
+        assert_eq!(secret, None);
+        assert_eq!(proxy, None);
     }
 
     #[test]

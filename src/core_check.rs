@@ -3,7 +3,7 @@
 
 use crate::{
     command,
-    config::{CONFIG, CoreType, database::Profile},
+    config::{CONFIG, CoreType, create_unique_temp_file, database::Profile},
 };
 use anyhow::{Context, Result, ensure};
 use std::{ffi::OsString, io::Write, path::PathBuf, sync::atomic::AtomicBool};
@@ -27,55 +27,35 @@ pub(crate) fn check_rendered_config_with(
 ) -> Result<()> {
     let cfg = &config.cfg_file.section(core).core;
     let ext = core.profile_ext();
-    let mut tmp_path = None;
-    for _ in 0..8 {
-        let candidate = std::env::temp_dir().join(format!(
-            "clashtui-{core}-check-{}-{}.{ext}",
-            std::process::id(),
-            fastrand::u64(..)
-        ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                file.write_all(content.as_bytes())
-                    .with_context(|| format!("Failed to write {}", candidate.display()))?;
-                file.flush()
-                    .with_context(|| format!("Failed to flush {}", candidate.display()))?;
-                tmp_path = Some(candidate);
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Failed to create {}", candidate.display()));
-            }
-        }
-    }
-    let tmp_path =
-        tmp_path.ok_or_else(|| anyhow::anyhow!("Failed to allocate temporary check file"))?;
+    let prefix = format!("clashtui-{core}-check-{}-", std::process::id());
+    let suffix = format!(".{ext}");
+    let (tmp_path, mut file) = create_unique_temp_file(&std::env::temp_dir(), &prefix, &suffix)
+        .context("Failed to allocate temporary check file")?;
     let _cleanup = TempFileGuard(tmp_path.clone());
+    file.write_all(content.as_bytes())
+        .with_context(|| format!("Failed to write {}", tmp_path.display()))?;
+    file.flush()
+        .with_context(|| format!("Failed to flush {}", tmp_path.display()))?;
+    drop(file);
 
     let args: Vec<OsString> = match core {
         CoreType::Mihomo => vec![
             "-t".into(),
             "-d".into(),
-            cfg.config_dir.clone().into(),
+            cfg.config_dir.as_os_str().into(),
             "-f".into(),
             tmp_path.as_os_str().into(),
         ],
         CoreType::Singbox => vec![
             "check".into(),
             "-D".into(),
-            cfg.config_dir.clone().into(),
+            cfg.config_dir.as_os_str().into(),
             "-c".into(),
             tmp_path.as_os_str().into(),
         ],
     };
     let output = command::capture(
-        cfg.bin_path.as_ref(),
+        cfg.bin_path.as_os_str(),
         &args,
         Some(std::time::Duration::from_secs(30)),
         cancel,
@@ -90,6 +70,6 @@ pub(crate) fn check_rendered_config_with(
 }
 
 pub fn check_profile(profile: &Profile, cancel: &AtomicBool) -> Result<()> {
-    let rendered = crate::functions::file::profile::render_profile_config(profile, false)?;
+    let rendered = crate::profile::render_profile_config(profile, false)?;
     check_rendered_config(profile.core, &rendered, cancel)
 }

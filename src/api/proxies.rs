@@ -17,6 +17,11 @@ fn encode_path(s: &str) -> String {
         .collect::<String>()
 }
 
+fn parse_delay(v: &serde_json::Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
 #[derive(Debug, Deserialize, Default, Clone)]
 pub struct ProxyCatalog {
     #[serde(rename = "proxies")]
@@ -169,7 +174,7 @@ pub struct Proxy {
     pub all: Option<Vec<String>>,
     #[serde(default)]
     pub history: Vec<DelayRecord>,
-    #[serde(default, alias = "testUrl")]
+    #[serde(default, rename = "testUrl")]
     pub test_url: Option<String>,
     #[serde(default)]
     pub provider_name: Option<String>,
@@ -190,13 +195,7 @@ impl<'de> Deserialize<'de> for DelayRecord {
         D: serde::Deserializer<'de>,
     {
         let v = serde_json::Value::deserialize(deserializer)?;
-        let delay = v
-            .get("delay")
-            .and_then(|d| {
-                d.as_u64()
-                    .or_else(|| d.as_str().and_then(|s| s.parse().ok()))
-            })
-            .unwrap_or(0);
+        let delay = v.get("delay").and_then(parse_delay).unwrap_or(0);
         Ok(DelayRecord { delay })
     }
 }
@@ -261,10 +260,7 @@ pub fn test_proxy_delay(
     timeout: u64,
 ) -> Result<Option<u64>> {
     let value = get_json(&proxy_delay_endpoint(target, url, timeout))?;
-    Ok(value.get("delay").and_then(|d| {
-        d.as_u64()
-            .or_else(|| d.as_str().and_then(|s| s.parse().ok()))
-    }))
+    Ok(value.get("delay").and_then(parse_delay))
 }
 
 pub fn test_group_delay(
@@ -284,12 +280,7 @@ pub fn test_group_delay(
         v.as_object()
             .map(|obj| {
                 obj.iter()
-                    .filter_map(|(k, v)| {
-                        let delay = v
-                            .as_u64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))?;
-                        Some((k.clone(), delay))
-                    })
+                    .filter_map(|(k, v)| Some((k.clone(), parse_delay(v)?)))
                     .collect()
             })
             .unwrap_or_default()

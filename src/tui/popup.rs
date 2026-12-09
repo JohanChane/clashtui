@@ -19,7 +19,7 @@ mod dev {
     pub(super) use super::{Msg, MsgBuilder, PopupLayout, Route};
     pub(super) use crate::tui::Key;
     pub(in crate::tui) use crate::tui::bus::UiTx;
-    pub use crossterm::event::KeyCode;
+    pub use ratatui::crossterm::event::KeyCode;
     pub use ratatui::prelude::{Frame, Rect};
     pub use ratatui::widgets::Block;
     pub use tokio::sync::oneshot::Sender;

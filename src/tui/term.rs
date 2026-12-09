@@ -2,6 +2,7 @@ use super::bus::UiTx;
 use super::input::InputReader;
 use crate::command::{CommandError, CommandResult};
 use anyhow::{Context, Result};
+use ratatui::crossterm;
 use std::{
     io::Write,
     sync::{
@@ -12,12 +13,13 @@ use std::{
 use tokio::sync::{oneshot, watch};
 
 mod raw_mode {
+    use super::crossterm;
     #[cfg(unix)]
-    use crossterm::event::{
+    use ratatui::crossterm::event::{
         DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
         PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     };
-    use crossterm::terminal::{
+    use ratatui::crossterm::terminal::{
         EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
     };
     use std::io::Write;
@@ -784,9 +786,22 @@ impl Coordinator {
             request.cancel();
             return Ok(());
         }
-        let paused = tokio::select! {
-            result = input.pause() => result,
-            _ = cancel.cancelled() => Err(CommandError::cancelled().into()),
+        let paused = {
+            use std::future::Future;
+            use std::task::Poll;
+
+            let mut pause_fut = std::pin::pin!(input.pause());
+            let mut cancel_fut = std::pin::pin!(cancel.cancelled());
+            std::future::poll_fn(|cx| {
+                if let Poll::Ready(result) = pause_fut.as_mut().poll(cx) {
+                    return Poll::Ready(result);
+                }
+                if cancel_fut.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(CommandError::cancelled().into()));
+                }
+                Poll::Pending
+            })
+            .await
         };
         if let Err(error) = paused {
             input.resume();
@@ -981,53 +996,57 @@ mod tests {
     use super::*;
     use crate::tui::bus::{UiBus, UiMsg};
 
-    #[tokio::test]
-    async fn waiting_handoff_cancels_immediately_without_main_loop_ack() {
-        let (tx, mut rx) = UiBus::channel();
-        let (_coordinator, client) = Coordinator::new(tx);
-        let cancel = CancelToken::new().unwrap();
-        let worker_cancel = cancel.clone();
-        let worker = std::thread::spawn(move || {
-            client.with_terminal(
-                &worker_cancel,
-                |_| true,
-                || -> CommandResult<()> { panic!("cancelled job started") },
-            )
+    #[test]
+    fn waiting_handoff_cancels_immediately_without_main_loop_ack() {
+        crate::test_support::block_on(async {
+            let (tx, mut rx) = UiBus::channel();
+            let (_coordinator, client) = Coordinator::new(tx);
+            let cancel = CancelToken::new().unwrap();
+            let worker_cancel = cancel.clone();
+            let worker = std::thread::spawn(move || {
+                client.with_terminal(
+                    &worker_cancel,
+                    |_| true,
+                    || -> CommandResult<()> { panic!("cancelled job started") },
+                )
+            });
+            let Some(UiMsg::TerminalLease(request)) = rx.recv().await else {
+                panic!("expected TerminalLease");
+            };
+            cancel.cancel();
+            assert_eq!(
+                worker.join().unwrap().unwrap_err().kind,
+                crate::command::CommandErrorKind::Cancelled
+            );
+            // A late coordinator cannot authorize a worker that already cancelled.
+            assert!(!request.reply.send(Err(CommandError::cancelled())));
         });
-        let Some(UiMsg::TerminalLease(request)) = rx.recv().await else {
-            panic!("expected TerminalLease");
-        };
-        cancel.cancel();
-        assert_eq!(
-            worker.join().unwrap().unwrap_err().kind,
-            crate::command::CommandErrorKind::Cancelled
-        );
-        // A late coordinator cannot authorize a worker that already cancelled.
-        assert!(!request.reply.send(Err(CommandError::cancelled())));
     }
 
-    #[tokio::test]
-    async fn coordinator_close_unblocks_queued_handoff_as_cancelled() {
-        let (tx, mut rx) = UiBus::channel();
-        let (mut coordinator, client) = Coordinator::new(tx);
-        let cancel = CancelToken::new().unwrap();
-        let worker_cancel = cancel.clone();
-        let worker = std::thread::spawn(move || {
-            client.with_terminal(
-                &worker_cancel,
-                |_| true,
-                || -> CommandResult<()> { panic!("closed coordinator started job") },
-            )
+    #[test]
+    fn coordinator_close_unblocks_queued_handoff_as_cancelled() {
+        crate::test_support::block_on(async {
+            let (tx, mut rx) = UiBus::channel();
+            let (mut coordinator, client) = Coordinator::new(tx);
+            let cancel = CancelToken::new().unwrap();
+            let worker_cancel = cancel.clone();
+            let worker = std::thread::spawn(move || {
+                client.with_terminal(
+                    &worker_cancel,
+                    |_| true,
+                    || -> CommandResult<()> { panic!("closed coordinator started job") },
+                )
+            });
+            let Some(UiMsg::TerminalLease(request)) = rx.recv().await else {
+                panic!("expected TerminalLease");
+            };
+            coordinator.close();
+            request.cancel();
+            assert_eq!(
+                worker.join().unwrap().unwrap_err().kind,
+                crate::command::CommandErrorKind::Cancelled
+            );
         });
-        let Some(UiMsg::TerminalLease(request)) = rx.recv().await else {
-            panic!("expected TerminalLease");
-        };
-        coordinator.close();
-        request.cancel();
-        assert_eq!(
-            worker.join().unwrap().unwrap_err().kind,
-            crate::command::CommandErrorKind::Cancelled
-        );
     }
 
     #[test]

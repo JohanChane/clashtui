@@ -139,11 +139,22 @@ impl Signals {
                     }
                     #[cfg(unix)]
                     if let Some(active) = worker.as_mut() {
-                        tokio::select! {
-                            _ = task_notify.notified() => {}
-                            _ = active => {
-                                worker = None;
+                        use std::future::Future;
+                        use std::task::Poll;
+
+                        let mut notified = std::pin::pin!(task_notify.notified());
+                        let done = std::future::poll_fn(|cx| {
+                            if notified.as_mut().poll(cx).is_ready() {
+                                return Poll::Ready(false);
                             }
+                            if std::pin::Pin::new(&mut *active).poll(cx).is_ready() {
+                                return Poll::Ready(true);
+                            }
+                            Poll::Pending
+                        })
+                        .await;
+                        if done {
+                            worker = None;
                         }
                     } else {
                         task_notify.notified().await;
@@ -189,44 +200,50 @@ mod tests {
     use crate::tui::term::Coordinator;
     use std::time::Duration;
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn signals_forward_continue_respect_external_lease_and_shutdown() {
-        let (tx, mut rx) = UiBus::channel();
-        let (_coordinator, client) = Coordinator::new(tx.clone());
-        let cancel = CancelToken::new().unwrap();
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let mut signals =
-            Signals::start_with_shutdown(cancel.clone(), tx, client.clone(), Arc::clone(&shutdown))
+    #[test]
+    fn signals_forward_continue_respect_external_lease_and_shutdown() {
+        crate::test_support::block_on(async {
+            let (tx, mut rx) = UiBus::channel();
+            let (_coordinator, client) = Coordinator::new(tx.clone());
+            let cancel = CancelToken::new().unwrap();
+            let shutdown = Arc::new(AtomicBool::new(false));
+            let mut signals = Signals::start_with_shutdown(
+                cancel.clone(),
+                tx,
+                client.clone(),
+                Arc::clone(&shutdown),
+            )
+            .unwrap();
+            tokio::task::yield_now().await;
+
+            // 1. SIGCONT during TUI ownership emits SignalEvent::Continue without cancelling commands.
+            assert_eq!(unsafe { libc::raise(libc::SIGCONT) }, 0);
+            let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+                .await
+                .expect("SIGCONT should emit immediately")
                 .unwrap();
-        tokio::task::yield_now().await;
+            assert!(matches!(msg, UiMsg::Signal(SignalEvent::Continue)));
+            assert!(!cancel.is_cancelled());
 
-        // 1. SIGCONT during TUI ownership emits SignalEvent::Continue without cancelling commands.
-        assert_eq!(unsafe { libc::raise(libc::SIGCONT) }, 0);
-        let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
-            .await
-            .expect("SIGCONT should emit immediately")
-            .unwrap();
-        assert!(matches!(msg, UiMsg::Signal(SignalEvent::Continue)));
-        assert!(!cancel.is_cancelled());
+            // 2. SIGCONT while external terminal lease is active must NOT trigger TUI redraw.
+            client.set_external_for_test(true);
+            assert_eq!(unsafe { libc::raise(libc::SIGCONT) }, 0);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(rx.try_recv().is_none());
+            client.set_external_for_test(false);
 
-        // 2. SIGCONT while external terminal lease is active must NOT trigger TUI redraw.
-        client.set_external_for_test(true);
-        assert_eq!(unsafe { libc::raise(libc::SIGCONT) }, 0);
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(rx.try_recv().is_none());
-        client.set_external_for_test(false);
+            // 3. Shutdown wake sends SignalEvent::Shutdown and ends task promptly.
+            shutdown.store(true, Ordering::Release);
+            signals.notify.notify_one();
+            let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+                .await
+                .expect("shutdown should emit SignalEvent::Shutdown")
+                .unwrap();
+            assert!(matches!(msg, UiMsg::Signal(SignalEvent::Shutdown)));
 
-        // 3. Shutdown wake sends SignalEvent::Shutdown and ends task promptly.
-        shutdown.store(true, Ordering::Release);
-        signals.notify.notify_one();
-        let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
-            .await
-            .expect("shutdown should emit SignalEvent::Shutdown")
-            .unwrap();
-        assert!(matches!(msg, UiMsg::Signal(SignalEvent::Shutdown)));
-
-        tokio::time::timeout(Duration::from_millis(500), signals.shutdown())
-            .await
-            .expect("Signals::shutdown should complete immediately");
+            tokio::time::timeout(Duration::from_millis(500), signals.shutdown())
+                .await
+                .expect("Signals::shutdown should complete immediately");
+        });
     }
 }

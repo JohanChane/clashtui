@@ -1,5 +1,6 @@
-use crate::functions::file::profile::db;
-use crate::functions::http;
+use crate::config::CONFIG;
+use crate::http;
+use crate::profile as file_profile;
 use std::collections::{HashMap, HashSet};
 
 use ratatui::style::Style;
@@ -102,7 +103,7 @@ key_map!(
         )
 );
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
     CopySubscription,
     CopyPath,
@@ -146,7 +147,7 @@ impl Document for Action {
     }
 }
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Operation {
     Import,
     Delete,
@@ -229,7 +230,8 @@ impl Page for Profile {
                 let commands = cx.commands();
                 let result = (|| -> anyhow::Result<()> {
                     let name = selected.ok_or_else(|| anyhow::anyhow!("Nothing selected"))?;
-                    let profile = db::get(&name)
+                    let profile = CONFIG
+                        .profile_for_core(&name)
                         .ok_or_else(|| anyhow::anyhow!("Profile no longer exists"))?;
                     let core = profile.core;
                     let path = profile.local_path();
@@ -318,7 +320,7 @@ impl Page for Profile {
                     self.updating_since
                         .get_or_insert_with(std::time::Instant::now);
                     self.updating.insert(name.clone());
-                    if let Some(pf) = db::get(&name)
+                    if let Some(pf) = CONFIG.profile_for_core(&name)
                         && let crate::config::database::ProfileType::Url(url) = pf.kind
                     {
                         actions::prefetch_traffic(url, pf.update_with_proxy).spawn_at(cx);
@@ -426,9 +428,9 @@ mod actions {
             or_cancel
         );
 
-        let core = crate::config::CONFIG.current_core();
+        let core = CONFIG.current_core();
         let import_result = tokio::task::spawn_blocking(move || {
-            crate::functions::file::profile::import_profile(core, &source, Some(&name), false)
+            file_profile::import_profile(core, &source, Some(&name), false)
         })
         .await;
         match import_result {
@@ -451,7 +453,9 @@ mod actions {
         {
             let pf = tri!(
                 &ui,
-                db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found"))
+                CONFIG
+                    .profile_for_core(&name)
+                    .ok_or_else(|| anyhow::anyhow!("Profile not found"))
             );
             if pf.core == crate::config::CoreType::Singbox {
                 Confirm::err(
@@ -463,13 +467,13 @@ mod actions {
                 return do_nothing();
             }
         }
-        tri!(&ui, db::toggle_no_pp(&name));
+        tri!(&ui, file_profile::toggle_no_pp(&name));
         ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
 
     pub(super) async fn toggle_update_with_proxy(name: String, ui: UiTx) -> CB {
-        tri!(&ui, db::toggle_update_with_proxy(&name));
+        tri!(&ui, file_profile::toggle_update_with_proxy(&name));
         ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
     }
@@ -482,10 +486,10 @@ mod actions {
             return do_nothing();
         }
 
-        let Some(pf) = db::get(&name) else {
+        let Some(pf) = CONFIG.profile_for_core(&name) else {
             return do_nothing();
         };
-        tri!(&ui, db::remove(pf));
+        tri!(&ui, file_profile::remove_profile(pf));
 
         ui.emit(FileEvent::ProfilesChanged);
         do_nothing()
@@ -495,7 +499,9 @@ mod actions {
         let mut lines = Vec::with_capacity(512);
         let pf = tri!(
             &ui,
-            db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found: {name}"))
+            CONFIG
+                .profile_for_core(&name)
+                .ok_or_else(|| anyhow::anyhow!("Profile not found: {name}"))
         );
         lines.push(
             pf.kind
@@ -537,7 +543,7 @@ mod actions {
     }
 
     pub(super) async fn update(name: String, ui: UiTx) -> CB {
-        let result = match db::get(&name) {
+        let result = match CONFIG.profile_for_core(&name) {
             Some(pf) => {
                 let with_proxy = pf.update_with_proxy;
                 ops::profile::update(pf, with_proxy, ui.clone()).await
@@ -551,12 +557,12 @@ mod actions {
                 content.updating_since = None;
             }
             match result {
-                Ok(upd) => {
-                    let mut msg = format!("Updated: {}", upd.name);
-                    if !upd.net_updates.is_empty() {
+                Ok(net_updates) => {
+                    let mut msg = format!("Updated: {name}");
+                    if !net_updates.is_empty() {
                         msg.push('\n');
-                        msg.push_str(&crate::functions::file::net_resource::format_net_updates(
-                            &upd.net_updates,
+                        msg.push_str(&file_profile::net_resource::format_net_updates(
+                            &net_updates,
                         ));
                     }
                     Confirm::title("Updated".to_owned())
@@ -571,7 +577,7 @@ mod actions {
     pub(super) async fn update_all(names: Vec<String>, ui: UiTx) -> CB {
         let mut results = Vec::with_capacity(names.len());
         for name in &names {
-            let result = match db::get(name) {
+            let result = match CONFIG.profile_for_core(name) {
                 Some(pf) => {
                     let with_proxy = pf.update_with_proxy;
                     ops::profile::update(pf, with_proxy, ui.clone()).await
@@ -587,15 +593,13 @@ mod actions {
             for (name, result) in results {
                 content.updating.remove(&name);
                 match result {
-                    Ok(upd) => {
-                        let mut msg = format!("Updated: {}", upd.name);
-                        if !upd.net_updates.is_empty() {
+                    Ok(net_updates) => {
+                        let mut msg = format!("Updated: {name}");
+                        if !net_updates.is_empty() {
                             msg.push('\n');
-                            msg.push_str(
-                                &crate::functions::file::net_resource::format_net_updates(
-                                    &upd.net_updates,
-                                ),
-                            );
+                            msg.push_str(&file_profile::net_resource::format_net_updates(
+                                &net_updates,
+                            ));
                         }
                         msgs.push(msg);
                     }
@@ -625,9 +629,9 @@ mod actions {
         ui: UiTx,
     ) -> CB {
         use crate::config::database::ProfileType;
-        use crate::functions::file::net_resource::{ExtractNetResources, ResourceSection};
+        use file_profile::net_resource::{ExtractNetResources, ResourceSection};
 
-        let pf = db::get(&name);
+        let pf = CONFIG.profile_for_core(&name);
         let with_proxy = pf.as_ref().map(|p| p.update_with_proxy).unwrap_or(false);
 
         let mut lines = Vec::new();
@@ -646,9 +650,7 @@ mod actions {
         let mut pp_urls: Vec<(String, String)> = Vec::new();
 
         if let Some(ref p) = pf {
-            if let Ok(groups) =
-                crate::functions::file::template::read_profile_ppg_for_core(p.core, &name)
-            {
+            if let Ok(groups) = file_profile::template::read_profile_ppg_for_core(p.core, &name) {
                 for providers in groups.values() {
                     for (pp_name, pp_url) in providers {
                         if !pp_urls.iter().any(|(_, u)| u == pp_url) {
@@ -720,9 +722,10 @@ mod actions {
 
 pub(super) fn get_profiles_with_readable_atime() -> (Vec<String>, Vec<String>) {
     use crate::config::database::ProfileType;
-    use crate::functions::http::extract_domain;
+    use crate::http::extract_domain;
 
-    let mut composed: Vec<(String, String)> = crate::functions::file::profile::db::get_all()
+    let mut composed: Vec<(String, String)> = CONFIG
+        .profiles_for_core()
         .into_iter()
         .map(|pf| {
             let name = pf.name.clone();
@@ -827,51 +830,52 @@ mod tests {
         assert_eq!(state.selected(), Some(1));
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn filtered_finder_scopes_profiles_preserves_filter_and_allows_reopening_search_when_empty()
-     {
-        let mut profile = Profile {
-            items: ["alpha", "HK-01", "beta", "hk-02"]
-                .map(String::from)
-                .to_vec(),
-            atime: vec![String::new(); 4],
-            filter: Filter::new("hk"),
-            ..Default::default()
-        };
-        assert_eq!(
-            super::super::finder_items(&profile.items, &profile.filter),
-            vec!["HK-01", "hk-02"]
-        );
+    #[test]
+    fn filtered_finder_scopes_profiles_preserves_filter_and_allows_reopening_search_when_empty() {
+        crate::test_support::block_on(async {
+            let mut profile = Profile {
+                items: ["alpha", "HK-01", "beta", "hk-02"]
+                    .map(String::from)
+                    .to_vec(),
+                atime: vec![String::new(); 4],
+                filter: Filter::new("hk"),
+                ..Default::default()
+            };
+            assert_eq!(
+                super::super::finder_items(&profile.items, &profile.filter),
+                vec!["HK-01", "hk-02"]
+            );
 
-        let mut state = ListState::default().with_selected(Some(0));
-        profile.jump_target = Some("hk-02".into());
-        let visible = super::super::apply_finder_target(
-            &profile.items,
-            &profile.filter,
-            &mut profile.jump_target,
-            &mut state,
-        );
-        assert_eq!(visible, vec![1, 3]);
-        assert_eq!(profile.filter.raw(), "hk");
-        assert_eq!(state.selected(), Some(1));
-        assert_eq!(profile.selected_name(&state), Some("hk-02"));
+            let mut state = ListState::default().with_selected(Some(0));
+            profile.jump_target = Some("hk-02".into());
+            let visible = super::super::apply_finder_target(
+                &profile.items,
+                &profile.filter,
+                &mut profile.jump_target,
+                &mut state,
+            );
+            assert_eq!(visible, vec![1, 3]);
+            assert_eq!(profile.filter.raw(), "hk");
+            assert_eq!(state.selected(), Some(1));
+            assert_eq!(profile.selected_name(&state), Some("hk-02"));
 
-        // When no profiles match the active filter, reopening Search ("/") still pushes the Filter popup.
-        profile.filter.set("nonexistent");
-        let (tx, mut rx) = crate::tui::bus::UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            crate::scripts::ScriptConfig::test_config(),
-            tx.clone(),
-            client,
-        );
-        let mut host = crate::tui::page::Host::new(profile, tx, MonitorView::default());
-        host.handle_action(Action::Operation(Operation::Search), &mut commands);
-        let msg = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv())
-            .await
-            .expect("Filter popup should open even when zero profiles match")
-            .unwrap();
-        assert!(matches!(msg, crate::tui::bus::UiMsg::Popup(_)));
+            // When no profiles match the active filter, reopening Search ("/") still pushes the Filter popup.
+            profile.filter.set("nonexistent");
+            let (tx, mut rx) = crate::tui::bus::UiBus::channel();
+            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+            let mut commands = crate::tui::commands::Commands::new_for_test(
+                crate::scripts::ScriptConfig::test_config(),
+                tx.clone(),
+                client,
+            );
+            let mut host = crate::tui::page::Host::new(profile, tx, MonitorView::default());
+            host.handle_action(Action::Operation(Operation::Search), &mut commands);
+            let msg = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv())
+                .await
+                .expect("Filter popup should open even when zero profiles match")
+                .unwrap();
+            assert!(matches!(msg, crate::tui::bus::UiMsg::Popup(_)));
+        });
     }
 
     #[test]
