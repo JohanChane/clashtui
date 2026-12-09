@@ -71,7 +71,7 @@ pub fn run_with_banners(
     match phase {
         ExecPhase::Background => command::run(spec, cancel),
         ExecPhase::Interactive { escalated } => {
-            println!("{}: {id}", core.id());
+            println!("{core}: {id}");
             let _ = std::io::stdout().flush();
             let result = command::run(spec, cancel);
             if let Ok(output) = &result
@@ -226,28 +226,6 @@ pub fn switch_core(
     persist().context("Failed to save destination core")
 }
 
-/// Switch cores when `scripts.json` is unavailable: only succeeds when the source core API is not
-/// running, so users can still switch away from a broken scripts configuration.
-pub fn switch_core_without_scripts(
-    src: CoreType,
-    script_error: &str,
-    cancel: &AtomicBool,
-    api_running: impl FnOnce(CoreType) -> bool,
-    persist: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(CommandError::cancelled().into());
-    }
-    ensure!(
-        !api_running(src),
-        "Cannot stop running {src} service because scripts.json failed to load: {script_error}"
-    );
-    if cancel.load(Ordering::Acquire) {
-        return Err(CommandError::cancelled().into());
-    }
-    persist().context("Failed to save destination core")
-}
-
 fn query_service_state(
     core: CoreType,
     config: &ScriptConfig,
@@ -262,7 +240,7 @@ fn query_service_state(
 
 pub fn reload_core_if_running(
     core: CoreType,
-    scripts_config: std::result::Result<&ScriptConfig, &str>,
+    scripts_config: &ScriptConfig,
     out_path: &Path,
     cancel: &AtomicBool,
     execute: impl FnMut(&ScriptConfig, ActionRequest) -> Result<ActionResult>,
@@ -279,7 +257,7 @@ pub fn reload_core_if_running(
 
 fn reload_core_if_running_with(
     core: CoreType,
-    scripts_config: std::result::Result<&ScriptConfig, &str>,
+    config: &ScriptConfig,
     cancel: &AtomicBool,
     mut execute: impl FnMut(&ScriptConfig, ActionRequest) -> Result<ActionResult>,
     mut api_running: impl FnMut(CoreType) -> bool,
@@ -298,11 +276,9 @@ fn reload_core_if_running_with(
         CoreType::Mihomo => {
             let active = if api_running(core) {
                 true
-            } else if let Ok(config) = scripts_config {
+            } else {
                 check_cancel()?;
                 query_service_state(core, config, &mut execute)? == ServiceState::Active
-            } else {
-                false
             };
             check_cancel()?;
             if !active {
@@ -313,19 +289,9 @@ fn reload_core_if_running_with(
             Ok(CoreReloadOutcome::ReloadedApi)
         }
         CoreType::Singbox => {
-            let config = match scripts_config {
-                Ok(config) => config,
-                Err(script_error) => {
-                    if !api_running(core) {
-                        return Ok(CoreReloadOutcome::Saved);
-                    }
-                    bail!("Config saved, but cannot reload running {core}: {script_error}");
-                }
-            };
             let active = match query_service_state(core, config, &mut execute)? {
                 ServiceState::Active => true,
                 ServiceState::Inactive | ServiceState::Missing => false,
-                ServiceState::Unsupported => api_running(core),
             };
             check_cancel()?;
             if !active {
@@ -370,7 +336,7 @@ fn present_cli_result(core: CoreType, id: &str, result: ActionResult) -> Result<
             }
         }
     }
-    Ok(format!("{} {id}: OK", core.id()))
+    Ok(format!("{core} {id}: OK"))
 }
 
 pub fn execute_current(id: &str) -> Result<String> {
@@ -408,11 +374,11 @@ pub(crate) fn reload_core_cli(
     core: CoreType,
     out_path: &Path,
 ) -> Result<bool> {
-    let loaded = scripts::config::load(cfg.root()).map_err(|error| format!("{error:#}"));
+    let config = scripts::config::load(cfg.root())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let outcome = reload_core_if_running_with(
         core,
-        loaded.as_ref().map_err(String::as_str),
+        &config,
         &cancel,
         |script_cfg, request| {
             let id = request.id().to_owned();
@@ -454,7 +420,7 @@ pub(crate) fn reload_core_cli(
         CoreReloadOutcome::ReloadedApi => Ok(true),
         CoreReloadOutcome::ReloadedScript(result) => {
             present_cli_result(core, scripts::id::RELOAD_CORE, result)
-                .with_context(|| format!("Config saved, but {} reload_core failed", core.id()))?;
+                .with_context(|| format!("Config saved, but {core} reload_core failed"))?;
             Ok(true)
         }
     }
@@ -629,10 +595,6 @@ mod tests {
                 Ok(stop_result(true)),
                 Ok(status_report(ServiceState::Active)),
             ],
-            vec![
-                Ok(stop_result(true)),
-                Ok(status_report(ServiceState::Unsupported)),
-            ],
         ];
         for results in scenarios {
             let mut results = results.into_iter();
@@ -688,38 +650,10 @@ mod tests {
     }
 
     #[test]
-    fn switch_core_without_scripts_persists_only_when_source_api_is_offline() {
-        let cancel = AtomicBool::new(false);
-        let err = switch_core_without_scripts(
-            CoreType::Mihomo,
-            "invalid json",
-            &cancel,
-            |_| true,
-            || panic!("must not persist while source API is running"),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("invalid json"));
-
-        let mut persisted = false;
-        switch_core_without_scripts(
-            CoreType::Mihomo,
-            "invalid json",
-            &cancel,
-            |_| false,
-            || {
-                persisted = true;
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert!(persisted);
-    }
-
-    #[test]
     fn reload_dispatches_per_core_when_active() {
         let config = load_script_config(
             r#"{"root":".","actions":[
-                {"id":"reload_core","cores":["singbox"],"cmd":{"program":"tool","args":["reload"]}}
+                {"id":"reload_core","cores":["sing-box"],"cmd":{"program":"tool","args":["reload"]}}
             ]}"#,
         );
         let cancel = AtomicBool::new(false);
@@ -727,7 +661,7 @@ mod tests {
         let mut called = Vec::new();
         let outcome = reload_core_if_running_with(
             CoreType::Singbox,
-            Ok(&config),
+            &config,
             &cancel,
             |_, request| {
                 called.push(request.id().to_owned());
@@ -747,7 +681,7 @@ mod tests {
         let mut api_reloaded = false;
         let outcome = reload_core_if_running_with(
             CoreType::Mihomo,
-            Ok(&config),
+            &config,
             &cancel,
             |_, _| panic!("mihomo online fast path must not run status_core"),
             |core| {
@@ -768,7 +702,7 @@ mod tests {
         let mut status_checked = false;
         let error = reload_core_if_running_with(
             CoreType::Mihomo,
-            Ok(&config),
+            &config,
             &cancel,
             |_, request| match request {
                 ActionRequest::Status => {
@@ -792,7 +726,7 @@ mod tests {
     fn reload_skips_when_inactive_or_missing_for_both_cores() {
         let config = load_script_config(
             r#"{"root":".","actions":[
-                {"id":"reload_core","cores":["singbox"],"cmd":{"program":"tool","args":["reload"]}}
+                {"id":"reload_core","cores":["sing-box"],"cmd":{"program":"tool","args":["reload"]}}
             ]}"#,
         );
         let cancel = AtomicBool::new(false);
@@ -801,7 +735,7 @@ mod tests {
                 let mut api_probes = 0;
                 let outcome = reload_core_if_running_with(
                     core,
-                    Ok(&config),
+                    &config,
                     &cancel,
                     |_, request| match request {
                         ActionRequest::Status => Ok(status_report(state)),
@@ -826,66 +760,17 @@ mod tests {
     }
 
     #[test]
-    fn reload_handles_unsupported_status_errors_and_missing_scripts() {
+    fn reload_propagates_status_errors() {
         let config = load_script_config(
             r#"{"root":".","actions":[
-                {"id":"reload_core","cores":["singbox"],"cmd":{"program":"tool","args":["reload"]}}
+                {"id":"reload_core","cores":["sing-box"],"cmd":{"program":"tool","args":["reload"]}}
             ]}"#,
         );
         let cancel = AtomicBool::new(false);
-
-        let mut mihomo_probes = 0;
-        let outcome = reload_core_if_running_with(
-            CoreType::Mihomo,
-            Ok(&config),
-            &cancel,
-            |_, request| match request {
-                ActionRequest::Status => Ok(status_report(ServiceState::Unsupported)),
-                _ => panic!("must not reload when API is not running"),
-            },
-            |_| {
-                mihomo_probes += 1;
-                false
-            },
-            || panic!(),
-        )
-        .unwrap();
-        assert!(matches!(outcome, CoreReloadOutcome::Saved));
-        assert_eq!(mihomo_probes, 1);
-
-        let outcome = reload_core_if_running_with(
-            CoreType::Singbox,
-            Ok(&config),
-            &cancel,
-            |_, request| match request {
-                ActionRequest::Status => Ok(status_report(ServiceState::Unsupported)),
-                _ => panic!("must not reload when API is not running"),
-            },
-            |_| false,
-            || panic!(),
-        )
-        .unwrap();
-        assert!(matches!(outcome, CoreReloadOutcome::Saved));
-
-        let outcome = reload_core_if_running_with(
-            CoreType::Singbox,
-            Ok(&config),
-            &cancel,
-            |_, request| match request {
-                ActionRequest::Status => Ok(status_report(ServiceState::Unsupported)),
-                ActionRequest::Run(id) if id == scripts::id::RELOAD_CORE => Ok(ok_completed()),
-                _ => panic!("unexpected request"),
-            },
-            |_| true,
-            || panic!(),
-        )
-        .unwrap();
-        assert!(matches!(outcome, CoreReloadOutcome::ReloadedScript(_)));
-
         assert!(
             reload_core_if_running_with(
                 CoreType::Singbox,
-                Ok(&config),
+                &config,
                 &cancel,
                 |_, request| match request {
                     ActionRequest::Status => bail!("systemctl unavailable"),
@@ -896,60 +781,19 @@ mod tests {
             )
             .is_err()
         );
-
-        for core in CoreType::ALL {
-            let mut probes = 0;
-            let outcome = reload_core_if_running_with(
-                core,
-                Err("missing scripts.json"),
-                &cancel,
-                |_, _| panic!(),
-                |_| {
-                    probes += 1;
-                    false
-                },
-                || panic!(),
-            )
-            .unwrap();
-            assert!(matches!(outcome, CoreReloadOutcome::Saved));
-            assert_eq!(probes, 1);
-        }
-
-        // Running Mihomo can still reload over HTTP API without scripts.json; running sing-box cannot.
-        let outcome = reload_core_if_running_with(
-            CoreType::Mihomo,
-            Err("missing scripts.json"),
-            &cancel,
-            |_, _| panic!(),
-            |_| true,
-            || Ok(()),
-        )
-        .unwrap();
-        assert!(matches!(outcome, CoreReloadOutcome::ReloadedApi));
-        assert!(
-            reload_core_if_running_with(
-                CoreType::Singbox,
-                Err("missing scripts.json"),
-                &cancel,
-                |_, _| panic!(),
-                |_| true,
-                || panic!(),
-            )
-            .is_err()
-        );
     }
 
     #[test]
     fn reload_respects_cancellation_before_action() {
         let config = load_script_config(
             r#"{"root":".","actions":[
-                {"id":"reload_core","cores":["singbox"],"cmd":{"program":"tool","args":["reload"]}}
+                {"id":"reload_core","cores":["sing-box"],"cmd":{"program":"tool","args":["reload"]}}
             ]}"#,
         );
         let cancel = AtomicBool::new(false);
         let error = reload_core_if_running_with(
             CoreType::Singbox,
-            Ok(&config),
+            &config,
             &cancel,
             |_, request| match request {
                 ActionRequest::Status => {
@@ -971,7 +815,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let error = reload_core_if_running_with(
             CoreType::Mihomo,
-            Ok(&config),
+            &config,
             &cancel,
             |_, _| panic!("cancelled reload must not execute status_core"),
             |_| {
@@ -1003,7 +847,7 @@ mod tests {
         };
         assert_eq!(
             present_cli_result(CoreType::Singbox, scripts::id::RELOAD_CORE, ok).unwrap(),
-            "singbox reload_core: OK"
+            "sing-box reload_core: OK"
         );
 
         for display in [OutputMode::ErrorOnly, OutputMode::Silent] {

@@ -101,9 +101,9 @@ pub(crate) enum ProfileTypeFilter {
 }
 
 impl ProfileTypeFilter {
-    fn matches(&self, dtype: &crate::config::database::ProfileType) -> bool {
+    fn matches(&self, kind: &crate::config::database::ProfileType) -> bool {
         matches!(
-            (self, dtype),
+            (self, kind),
             (
                 ProfileTypeFilter::File,
                 crate::config::database::ProfileType::File

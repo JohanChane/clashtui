@@ -26,50 +26,21 @@ pub(crate) fn save_cached_proxies(url: &str, proxies: &[JsonValue]) -> anyhow::R
 }
 
 /// Parse downloaded subscription bytes (JSON node array, sing-box config with `outbounds`,
-/// single JSON outbound object, or Mihomo YAML with `proxies`) into a list of sing-box outbounds.
+/// or a single JSON outbound object) into a list of sing-box outbounds.
 pub fn parse_subscription_outbounds(bytes: &[u8]) -> anyhow::Result<Vec<JsonValue>> {
-    if let Ok(values) = serde_json::from_slice::<Vec<JsonValue>>(bytes) {
-        return Ok(values);
-    }
-    if let Ok(value) = serde_json::from_slice::<JsonValue>(bytes) {
-        if let Some(arr) = value.get("outbounds").and_then(|v| v.as_array()) {
-            return Ok(arr.clone());
-        }
-        if value.is_object() {
-            return Ok(vec![value]);
-        }
-        bail!("Subscription JSON must be an outbound array or object");
-    }
-
-    let yaml: serde_yml::Mapping = serde_yml::from_slice(bytes)
-        .map_err(|e| anyhow::anyhow!("Failed to parse subscription as JSON or YAML: {e}"))?;
-    let proxies = yaml
-        .get("proxies")
-        .and_then(|v| v.as_sequence())
-        .ok_or_else(|| anyhow::anyhow!("Subscription YAML is missing 'proxies' sequence"))?;
-    Ok(proxies
-        .iter()
-        .filter_map(|v| serde_json::to_value(v).ok())
-        .filter(|v| !v.is_null())
-        .collect())
-}
-
-pub(crate) fn tag_nodes(pp_name: &str, proxies: Vec<JsonValue>) -> Vec<JsonValue> {
-    proxies
-        .into_iter()
-        .map(|mut proxy| {
-            if let Some(obj) = proxy.as_object_mut()
-                && !obj.contains_key("tag")
-            {
-                let tag = format!(
-                    "{pp_name}-{}",
-                    obj.get("server").and_then(|v| v.as_str()).unwrap_or("node")
-                );
-                obj.insert("tag".to_string(), JsonValue::String(tag));
+    let value: JsonValue = serde_json::from_slice(bytes)
+        .map_err(|e| anyhow::anyhow!("Failed to parse sing-box subscription JSON: {e}"))?;
+    match value {
+        JsonValue::Array(values) => Ok(values),
+        JsonValue::Object(mut obj) => {
+            if let Some(JsonValue::Array(arr)) = obj.remove("outbounds") {
+                Ok(arr)
+            } else {
+                Ok(vec![JsonValue::Object(obj)])
             }
-            proxy
-        })
-        .collect()
+        }
+        _ => bail!("Subscription JSON must be an outbound array or object"),
+    }
 }
 
 fn download_subscription(url: &str, with_proxy: bool) -> anyhow::Result<Vec<JsonValue>> {
@@ -178,9 +149,8 @@ pub fn gen_template_singbox(
     for (pp_name, result) in results {
         match result {
             Ok(proxies) => {
-                let tagged = tag_nodes(&pp_name, proxies);
-                log::info!("Downloaded {} proxies for {pp_name}", tagged.len());
-                provider_proxies.insert(pp_name, tagged);
+                log::info!("Downloaded {} proxies for {pp_name}", proxies.len());
+                provider_proxies.insert(pp_name, proxies);
             }
             Err(e) => {
                 download_errors.push(format!("{pp_name}: {e}"));
@@ -284,12 +254,15 @@ pub fn expand_singbox_template(
         let has_expand = ob.get("expand_group_with").is_some();
 
         if has_expand {
-            let ob_type = ob.get("type").and_then(|v| v.as_str()).unwrap_or("urltest");
-            let sb_type = match ob_type {
-                "select" => "selector",
-                "url-test" | "urltest" => "urltest",
-                "fallback" => "urltest",
-                _ => "selector",
+            let sb_type = match ob.get("type").and_then(|v| v.as_str()) {
+                Some("selector") => "selector",
+                Some("urltest") => "urltest",
+                Some(other) => bail!(
+                    "Unsupported expand_group_with outbound type '{other}'; expected \"selector\" or \"urltest\""
+                ),
+                None => bail!(
+                    "expand_group_with outbound must specify \"type\" (\"selector\" or \"urltest\")"
+                ),
             };
 
             let expand_keys = ob["expand_group_with"]
@@ -401,7 +374,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parse_subscription_outbounds_handles_json_array_singbox_and_yaml() {
+    fn parse_subscription_outbounds_accepts_json_only_and_rejects_yaml() {
         let arr = br#"[{"type":"ss","tag":"hk1","server":"1.2.3.4","server_port":443}]"#;
         assert_eq!(parse_subscription_outbounds(arr).unwrap().len(), 1);
 
@@ -410,9 +383,7 @@ mod tests {
         assert_eq!(parse_subscription_outbounds(sb).unwrap().len(), 2);
 
         let yaml = b"proxies:\n  - name: sg1\n    type: ss\n    server: 5.6.7.8\n    port: 443\n";
-        let parsed = parse_subscription_outbounds(yaml).unwrap();
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0]["name"], "sg1");
+        assert!(parse_subscription_outbounds(yaml).is_err());
 
         assert!(parse_subscription_outbounds(b"<html>404</html>").is_err());
         assert!(parse_subscription_outbounds(b"42").is_err());
@@ -617,5 +588,24 @@ mod tests {
 
         let result = expand_singbox_template(&tpl, provider_proxies, &groups);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn expand_template_rejects_unknown_expand_group_type() {
+        let tpl = json!({
+            "outbounds": [
+                {
+                    "type": "select",
+                    "tag": "BadGroup",
+                    "expand_group_with": ["${PPG.pvd}"]
+                }
+            ]
+        });
+        let err =
+            expand_singbox_template(&tpl, make_provider_proxies(), &make_groups()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Unsupported expand_group_with outbound type")
+        );
     }
 }

@@ -47,7 +47,7 @@ impl<F: FnOnce() -> Result<u16>> ScriptContext<'_, F> {
         match name {
             "root" => return path_text(&self.config.root),
             "config_root" => return path_text(&self.config.config_root),
-            "core_type" => return Ok(self.env.core.id().into()),
+            "core_type" => return Ok(self.env.core.as_str().into()),
             "path" => {
                 return path_text(&std::path::absolute(
                     self.path.context("This action has no target path")?,
@@ -74,11 +74,7 @@ impl<F: FnOnce() -> Result<u16>> ScriptContext<'_, F> {
             "core_config_path" => &paths.config_path,
             _ => bail!("Unknown script variable: {name}"),
         };
-        ensure!(
-            !raw.is_empty(),
-            "{}: missing ${{{name}}}",
-            self.env.core.id()
-        );
+        ensure!(!raw.is_empty(), "{}: missing ${{{name}}}", self.env.core);
         if name == "service_name" {
             return Ok(raw.clone());
         }
@@ -217,7 +213,7 @@ mod tests {
             }),
         };
         assert_eq!(context.expand("${path}").unwrap(), path.to_str().unwrap());
-        assert_eq!(context.expand("${core_type}").unwrap(), "singbox");
+        assert_eq!(context.expand("${core_type}").unwrap(), "sing-box");
         assert!(context.proxy_port.is_none());
         assert_eq!(
             context.expand("${proxy_port}:${proxy_port}").unwrap(),

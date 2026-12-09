@@ -12,8 +12,7 @@ pub(super) fn render(
     state: &mut ListState,
     notice_active: bool,
 ) {
-    let theme = Theme::get();
-    let section = theme.section("proxies");
+    let section = &Theme::get().proxies;
 
     let base_block = Block::bordered()
         .border_style(section.border)
@@ -93,16 +92,8 @@ pub(super) fn render(
             };
             let style = match node.node_type {
                 NodeType::Folder => section.border,
-                NodeType::Link => section
-                    .extra
-                    .get("node_link")
-                    .copied()
-                    .unwrap_or(section.text),
-                _ => section
-                    .extra
-                    .get("node_file")
-                    .copied()
-                    .unwrap_or(section.text),
+                NodeType::Link => section.node_link,
+                _ => section.node_file,
             };
 
             let mut spans = vec![Span::styled(
@@ -116,24 +107,10 @@ pub(super) fn render(
 
             if node.node_type != NodeType::Folder {
                 if node.tcp {
-                    spans.push(Span::styled(
-                        " TCP",
-                        section
-                            .extra
-                            .get("node_tcp")
-                            .copied()
-                            .unwrap_or(section.text),
-                    ));
+                    spans.push(Span::styled(" TCP", section.node_tcp));
                 }
                 if node.udp {
-                    spans.push(Span::styled(
-                        " UDP",
-                        section
-                            .extra
-                            .get("node_udp")
-                            .copied()
-                            .unwrap_or(section.text),
-                    ));
+                    spans.push(Span::styled(" UDP", section.node_udp));
                 }
             }
 

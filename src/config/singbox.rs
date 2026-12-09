@@ -6,8 +6,6 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-#[cfg(any(target_os = "macos", test))]
-use serde_json::Value;
 use std::fmt;
 use std::path::Path;
 
@@ -137,12 +135,34 @@ impl Default for StringOrVec {
 }
 
 impl StringOrVec {
-    fn into_first_non_empty(self) -> Option<String> {
+    fn into_vec(self) -> Vec<String> {
         match self {
-            Self::Single(s) => LenientString::Str(s).into_non_empty(),
-            Self::Multiple(items) => items.into_iter().find_map(LenientString::into_non_empty),
-            Self::Other(_) => None,
+            Self::Single(s) => LenientString::Str(s).into_non_empty().into_iter().collect(),
+            Self::Multiple(items) => items
+                .into_iter()
+                .filter_map(LenientString::into_non_empty)
+                .collect(),
+            Self::Other(_) => Vec::new(),
         }
+    }
+
+    fn into_first_non_empty(self) -> Option<String> {
+        self.into_vec().into_iter().next()
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LenientBool {
+    Bool(bool),
+    Other(serde::de::IgnoredAny),
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Default for LenientBool {
+    fn default() -> Self {
+        Self::Other(serde::de::IgnoredAny)
     }
 }
 
@@ -158,10 +178,15 @@ struct RawInbound {
     stack: LenientString,
     #[serde(default)]
     address: StringOrVec,
+    #[cfg(any(target_os = "macos", test))]
     #[serde(default)]
-    inet4_address: StringOrVec,
+    auto_route: LenientBool,
+    #[cfg(any(target_os = "macos", test))]
     #[serde(default)]
-    inet6_address: StringOrVec,
+    dns_mode: LenientString,
+    #[cfg(any(target_os = "macos", test))]
+    #[serde(default)]
+    dns_address: StringOrVec,
 }
 
 impl RawInbound {
@@ -169,11 +194,7 @@ impl RawInbound {
         let inbound_type = self.inbound_type.into_non_empty()?;
         if inbound_type == "tun" {
             let stack = self.stack.into_non_empty();
-            let address = self
-                .address
-                .into_first_non_empty()
-                .or_else(|| self.inet4_address.into_first_non_empty())
-                .or_else(|| self.inet6_address.into_first_non_empty());
+            let address = self.address.into_first_non_empty();
             return Some(SingboxInbound::Tun { stack, address });
         }
         let listen_port = self.listen_port.into_nonzero_port()?;
@@ -252,28 +273,65 @@ fn is_local_listen(listen: Option<&str>) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn non_empty_str(value: Option<&Value>) -> Option<&str> {
-    value?.as_str().map(str::trim).filter(|s| !s.is_empty())
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawTunDnsConfig {
+    pub auto_route: bool,
+    pub dns_mode_disabled: bool,
+    pub addresses: Vec<String>,
+    pub dns_addresses: Vec<String>,
+    pub has_upstream_dns: bool,
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub fn string_values(value: Option<&Value>) -> Vec<&str> {
-    match value {
-        Some(Value::String(_)) => non_empty_str(value).into_iter().collect(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|v| non_empty_str(Some(v)))
-            .collect(),
-        _ => Vec::new(),
+pub fn parse_tun_dns_config_slice(bytes: &[u8]) -> serde_json::Result<Option<RawTunDnsConfig>> {
+    #[derive(Default, Deserialize)]
+    struct RawDnsServer {
+        #[serde(rename = "type", default)]
+        kind: LenientString,
     }
-}
+    #[derive(Default, Deserialize)]
+    struct RawDns {
+        #[serde(default)]
+        servers: Option<Vec<RawDnsServer>>,
+    }
+    #[derive(Default, Deserialize)]
+    struct RawRoot {
+        #[serde(default)]
+        inbounds: Option<Vec<RawInbound>>,
+        #[serde(default)]
+        dns: Option<RawDns>,
+    }
 
-#[cfg(any(target_os = "macos", test))]
-pub fn tun_addresses(tun: &Value) -> Vec<&str> {
-    let mut out = string_values(tun.get("address"));
-    out.extend(string_values(tun.get("inet4_address")));
-    out.extend(string_values(tun.get("inet6_address")));
-    out
+    let root: RawRoot = serde_json::from_slice(bytes)?;
+    let Some(tun) = root
+        .inbounds
+        .unwrap_or_default()
+        .into_iter()
+        .find(|ib| matches!(&ib.inbound_type, LenientString::Str(s) if s.trim() == "tun"))
+    else {
+        return Ok(None);
+    };
+
+    let has_upstream_dns = root
+        .dns
+        .and_then(|d| d.servers)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| s.kind.into_non_empty())
+        .any(|kind| {
+            !matches!(
+                kind.as_str(),
+                "local" | "fakeip" | "hosts" | "predefined" | "block"
+            )
+        });
+
+    Ok(Some(RawTunDnsConfig {
+        auto_route: matches!(tun.auto_route, LenientBool::Bool(true)),
+        dns_mode_disabled: tun.dns_mode.into_non_empty().as_deref() == Some("disabled"),
+        addresses: tun.address.into_vec(),
+        dns_addresses: tun.dns_address.into_vec(),
+        has_upstream_dns,
+    }))
 }
 
 #[cfg(test)]
@@ -328,7 +386,7 @@ mod tests {
             "inbounds": [
                 { "type": "tun", "stack": "mixed", "address": "172.18.0.1/30" },
                 { "type": "tun", "stack": "gvisor" },
-                { "type": "tun", "inet4_address": ["172.19.0.1/30"] },
+                { "type": "tun", "address": ["172.19.0.1/30"] },
                 { "type": "tun" },
                 { "type": "mixed", "listen": "::", "listen_port": 7890 },
                 { "type": "http", "listen": "::1", "listen_port": 8080 },

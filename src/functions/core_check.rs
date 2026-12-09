@@ -30,8 +30,7 @@ pub(crate) fn check_rendered_config_with(
     let mut tmp_path = None;
     for _ in 0..8 {
         let candidate = std::env::temp_dir().join(format!(
-            "clashtui-{}-check-{}-{}.{ext}",
-            core.id(),
+            "clashtui-{core}-check-{}-{}.{ext}",
             std::process::id(),
             fastrand::u64(..)
         ));

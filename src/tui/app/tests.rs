@@ -18,13 +18,12 @@ struct TestHarness {
 impl TestHarness {
     fn new(
         core: CoreType,
-        scripts: Result<crate::scripts::ScriptConfig, String>,
+        scripts: Arc<crate::scripts::ScriptConfig>,
         monitor: CoreMonitor,
     ) -> Self {
         let (tx, rx) = UiBus::channel();
         let (coordinator, client) = Coordinator::new(tx.clone());
         let cancel = CancelToken::new().unwrap();
-        let scripts = Arc::new(scripts);
         let commands = commands::Commands::new(
             Arc::clone(&scripts),
             [CoreSection::default(), CoreSection::default()],
@@ -40,7 +39,7 @@ impl TestHarness {
         }
     }
 
-    fn idle(core: CoreType, scripts: Result<crate::scripts::ScriptConfig, String>) -> Self {
+    fn idle(core: CoreType, scripts: Arc<crate::scripts::ScriptConfig>) -> Self {
         Self::new(core, scripts, CoreMonitor::idle(core))
     }
 
@@ -75,14 +74,20 @@ impl TestHarness {
     }
 }
 
-fn empty_scripts() -> Result<crate::scripts::ScriptConfig, String> {
-    crate::scripts::config::parse(&std::env::temp_dir(), r#"{"root":".","actions":[]}"#)
-        .map_err(|e| format!("{e:#}"))
+fn inactive_status_scripts() -> Arc<crate::scripts::ScriptConfig> {
+    #[cfg(unix)]
+    let json = r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"/bin/sh","args":["-c","printf 'inactive\\n'"]}}]}"#;
+    #[cfg(windows)]
+    let json = r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"cmd.exe","args":["/c","echo inactive"]}}]}"#;
+    Arc::new(crate::scripts::config::parse(&std::env::temp_dir(), json).unwrap())
 }
 
 #[test]
 fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
-    let mut h = TestHarness::idle(CoreType::Mihomo, Err("no scripts".into()));
+    let mut h = TestHarness::idle(
+        CoreType::Mihomo,
+        crate::scripts::ScriptConfig::test_config(),
+    );
     h.app.core_switch_done(
         CoreType::Mihomo,
         CoreType::Singbox,
@@ -124,7 +129,10 @@ fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
 #[test]
 fn offline_profile_apply_shows_bottom_notice_without_popup() {
     use crate::functions::service::CoreReloadOutcome;
-    let mut h = TestHarness::idle(CoreType::Singbox, Err("no scripts".into()));
+    let mut h = TestHarness::idle(
+        CoreType::Singbox,
+        crate::scripts::ScriptConfig::test_config(),
+    );
 
     h.app
         .profile_applied(CoreType::Singbox, true, Ok(CoreReloadOutcome::ReloadedApi));
@@ -251,20 +259,7 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline() {
     let current = CoreType::Mihomo;
     let other = CoreType::Singbox;
 
-    // 0. When scripts.json is unavailable, never submit Status even if api_unreachable == true.
-    {
-        let mut no_scripts = TestHarness::idle(current, Err("missing scripts.json".into()));
-        no_scripts.view().set_api_unreachable(true);
-        no_scripts.app.sync();
-        assert!(!no_scripts.app.commands.is_busy());
-        assert_eq!(no_scripts.app.next_wakeup(Instant::now()), None);
-        no_scripts.app.switch_tab(TabTarget::CoreSrvCtl as u8);
-        no_scripts.app.sync();
-        assert!(!no_scripts.app.commands.is_busy());
-        assert_eq!(no_scripts.app.next_wakeup(Instant::now()), None);
-    }
-
-    let mut h = TestHarness::idle(current, empty_scripts());
+    let mut h = TestHarness::idle(current, inactive_status_scripts());
     let view = h.view();
 
     // 1. Non-CoreSrvCtl tab while API is reachable (or before first failure): zero Status tasks.
@@ -285,7 +280,7 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline() {
     h.drain_commands().await;
     assert_eq!(
         view.service_status(current),
-        Some(Ok(ServiceState::Unsupported))
+        Some(Ok(ServiceState::Inactive))
     );
     assert_eq!(view.service_status(other), None);
     assert!(!h.app.commands.is_busy());
@@ -315,12 +310,9 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline() {
     h.drain_commands().await;
     assert_eq!(
         view.service_status(current),
-        Some(Ok(ServiceState::Unsupported))
+        Some(Ok(ServiceState::Inactive))
     );
-    assert_eq!(
-        view.service_status(other),
-        Some(Ok(ServiceState::Unsupported))
-    );
+    assert_eq!(view.service_status(other), Some(Ok(ServiceState::Inactive)));
 
     // 5. Leaving CoreSrvCtl while a Status query is in flight clears both caches, resets next_status,
     // and discards the late Status result when it arrives.
@@ -506,7 +498,7 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() 
         .to_string(),
     )
     .unwrap();
-    let scripts = crate::scripts::config::load(&root).map_err(|e| format!("{e:#}"));
+    let scripts = Arc::new(crate::scripts::config::load(&root).unwrap());
 
     let (tx, mut rx) = UiBus::channel();
     let (coordinator, client) = Coordinator::new(tx.clone());
@@ -516,7 +508,6 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() 
         crate::functions::restful::core_detect::probe_from(&probe_url, None, 2)
     });
     let view = monitor.view();
-    let scripts = Arc::new(scripts);
     let commands = commands::Commands::new(
         Arc::clone(&scripts),
         [CoreSection::default(), CoreSection::default()],
@@ -644,7 +635,10 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() 
 fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_key() {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-    let mut h = TestHarness::idle(CoreType::Mihomo, Err("no scripts".into()));
+    let mut h = TestHarness::idle(
+        CoreType::Mihomo,
+        crate::scripts::ScriptConfig::test_config(),
+    );
 
     // Outside a popup, normal key presses stop the batch and mark dirty,
     // while ignored non-press events keep draining without marking dirty.

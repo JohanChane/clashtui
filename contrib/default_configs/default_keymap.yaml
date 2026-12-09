@@ -131,6 +131,9 @@ file:
     - on: "u"
       action: Update
       desc: Update
+    - on: "U"
+      action: UpdateAll
+      desc: Update all
     - on: "/"
       action: Search
       desc: Search/Filter

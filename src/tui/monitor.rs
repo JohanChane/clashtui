@@ -269,12 +269,7 @@ impl CoreMonitor {
         }
     }
 
-    pub fn next_due_poll(
-        &mut self,
-        now: Instant,
-        scope: PollScope,
-        has_scripts: bool,
-    ) -> Option<CoreType> {
+    pub fn next_due_poll(&mut self, now: Instant, scope: PollScope) -> Option<CoreType> {
         let snap = self.view.0.read().unwrap();
         let core = (0..2)
             .map(|offset| CoreType::ALL[(self.next_status + offset) % 2])
@@ -285,7 +280,6 @@ impl CoreMonitor {
                     self.core,
                     snap.api_unreachable,
                     &snap.service_status,
-                    has_scripts,
                 ) && self.status_due[core.index()] <= now
             })?;
         drop(snap);
@@ -294,7 +288,7 @@ impl CoreMonitor {
         Some(core)
     }
 
-    pub fn next_poll_due(&self, scope: PollScope, has_scripts: bool) -> Option<Instant> {
+    pub fn next_poll_due(&self, scope: PollScope) -> Option<Instant> {
         let snap = self.view.0.read().unwrap();
         CoreType::ALL
             .into_iter()
@@ -305,7 +299,6 @@ impl CoreMonitor {
                     self.core,
                     snap.api_unreachable,
                     &snap.service_status,
-                    has_scripts,
                 )
             })
             .map(|core| self.status_due[core.index()])
@@ -357,7 +350,6 @@ fn should_keep_cache(
 
 /// Whether a new `status_core` command should be scheduled for `core`.
 ///
-/// - Never schedules when `scripts.json` is unavailable (`!has_scripts`).
 /// - Under `CurrentOnFailure`, probes ONCE when `api_unreachable && service_status[current].is_none()`,
 ///   then stays at 0 Hz while cached until API recovers or `invalidate()` resets the cache.
 /// - Under `Both` (`CoreSrvCtl` tab), polls both cores every 5s.
@@ -367,11 +359,7 @@ fn should_schedule_poll(
     current_core: CoreType,
     api_unreachable: bool,
     service_status: &[Option<Result<ServiceState, ()>>; 2],
-    has_scripts: bool,
 ) -> bool {
-    if !has_scripts {
-        return false;
-    }
     match scope {
         PollScope::None => false,
         PollScope::CurrentOnFailure => {
@@ -432,26 +420,14 @@ mod tests {
     }
 
     #[test]
-    fn offline_current_on_failure_polls_once_then_zero_hz_and_never_without_scripts() {
+    fn offline_current_on_failure_polls_once_then_zero_hz() {
         let mut monitor = CoreMonitor::idle(CoreType::Mihomo);
         let view = monitor.view();
         let now = Instant::now();
 
-        // No scripts -> never schedules even if API is unreachable or on CoreSrvCtl.
         view.set_api_unreachable(true);
         assert_eq!(
-            monitor.next_poll_due(PollScope::CurrentOnFailure, false),
-            None
-        );
-        assert_eq!(monitor.next_poll_due(PollScope::Both, false), None);
-        assert_eq!(
-            monitor.next_due_poll(now, PollScope::CurrentOnFailure, false),
-            None
-        );
-
-        // With scripts and unreachable API -> probes current core ONCE.
-        assert_eq!(
-            monitor.next_due_poll(now, PollScope::CurrentOnFailure, true),
+            monitor.next_due_poll(now, PollScope::CurrentOnFailure),
             Some(CoreType::Mihomo)
         );
         monitor.record_status(
@@ -463,16 +439,9 @@ mod tests {
             }),
         );
         // Cached -> 0 Hz (no further poll scheduled while still offline).
+        assert_eq!(monitor.next_poll_due(PollScope::CurrentOnFailure), None);
         assert_eq!(
-            monitor.next_poll_due(PollScope::CurrentOnFailure, true),
-            None
-        );
-        assert_eq!(
-            monitor.next_due_poll(
-                now + Duration::from_secs(60),
-                PollScope::CurrentOnFailure,
-                true
-            ),
+            monitor.next_due_poll(now + Duration::from_secs(60), PollScope::CurrentOnFailure),
             None
         );
     }

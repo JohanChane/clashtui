@@ -79,7 +79,6 @@ pub enum ServiceState {
     Active,
     Inactive,
     Missing,
-    Unsupported,
 }
 
 impl ServiceState {
@@ -88,7 +87,6 @@ impl ServiceState {
             Self::Active => "active",
             Self::Inactive => "inactive",
             Self::Missing => "missing",
-            Self::Unsupported => "unsupported",
         }
     }
 }
@@ -195,15 +193,9 @@ impl ScriptConfig {
         }
         let status = matches!(request, ActionRequest::Status);
         let Some(action) = self.find(env.core, request.id()) else {
-            if status {
-                return Ok(ActionResult::Status(StatusReport {
-                    state: ServiceState::Unsupported,
-                    diagnostic: None,
-                }));
-            }
             bail!(
                 "{} does not support {} in scripts.json",
-                env.core.id(),
+                env.core,
                 request.id()
             );
         };
@@ -284,12 +276,13 @@ impl ScriptConfig {
                 })
             }
             ExecMode::Interactive => {
-                let stdin = match request {
-                    ActionRequest::Copy(text) => Input::Bytes(text.into_bytes()),
-                    _ => Input::Inherit,
-                };
-                let spec =
-                    self.build_spec(program, args, stdin, ProcessOutputMode::Inherit, action);
+                let spec = self.build_spec(
+                    program,
+                    args,
+                    Input::Inherit,
+                    ProcessOutputMode::Inherit,
+                    action,
+                );
                 let process = run(ExecPhase::Interactive { escalated: false }, spec);
                 Ok(ActionResult::Completed {
                     display: OutputMode::Silent,
@@ -297,10 +290,6 @@ impl ScriptConfig {
                 })
             }
             ExecMode::Auto => {
-                ensure!(
-                    !matches!(request, ActionRequest::Copy(_)),
-                    "copy does not support mode: \"auto\""
-                );
                 let capture_spec = self.build_spec(
                     program.clone(),
                     args.clone(),
@@ -424,101 +413,82 @@ mod tests {
     }
 
     #[test]
-    fn copy_keeps_bytes_for_both_exec_modes_and_retains_command_error_source() {
+    fn copy_keeps_bytes_in_background_and_retains_command_error_source() {
         let section = CoreSection::default();
-        for (mode_str, interactive, output_mode) in [
-            ("background", false, "raw_stdout"),
-            ("interactive", true, "error_only"),
-        ] {
-            let config = super::super::config::parse(
-                &std::env::temp_dir(),
-                &serde_json::json!({
-                    "root": ".",
-                    "actions": [{
-                        "id": "copy",
-                        "cmd": {
-                            "program": "tool",
-                            "args": [],
-                            "mode": mode_str,
-                            "output": output_mode
-                        }
-                    }]
-                })
-                .to_string(),
+        let config = super::super::config::parse(
+            &std::env::temp_dir(),
+            &serde_json::json!({
+                "root": ".",
+                "actions": [{
+                    "id": "copy",
+                    "cmd": {
+                        "program": "tool",
+                        "args": [],
+                        "mode": "background",
+                        "output": "raw_stdout"
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let expected_dir = expected_script_dir(&config);
+        let result = config
+            .execute(
+                test_env(CoreType::Mihomo, &section),
+                ActionRequest::Copy("中文 ${path}".into()),
+                &AtomicBool::new(false),
+                no_port,
+                |phase, spec| {
+                    assert_eq!(phase, ExecPhase::Background);
+                    assert_eq!(
+                        spec.envs,
+                        [(OsString::from(SCRIPT_DIR_ENV), expected_dir.clone())]
+                    );
+                    assert!(
+                        matches!(spec.stdin, Input::Bytes(ref bytes) if bytes == "中文 ${path}".as_bytes())
+                    );
+                    assert!(!matches!(spec.output, ProcessOutputMode::Inherit));
+                    Err(CommandError::cancelled())
+                },
             )
             .unwrap();
-            let expected_dir = expected_script_dir(&config);
-            let result = config
+        let ActionResult::Completed { display, process } = result else {
+            panic!()
+        };
+        assert_eq!(display, OutputMode::RawStdout);
+        assert_eq!(
+            process.as_ref().unwrap_err().kind,
+            CommandErrorKind::Cancelled
+        );
+        // check_process_output preserves CommandError as the anyhow source.
+        let checked_err = check_process_output(display, process).unwrap_err();
+        assert_eq!(
+            checked_err.downcast_ref::<CommandError>().unwrap().kind,
+            CommandErrorKind::Cancelled
+        );
+        assert!(
+            config
                 .execute(
                     test_env(CoreType::Mihomo, &section),
-                    ActionRequest::Copy("中文 ${path}".into()),
+                    ActionRequest::Run(id::COPY.into()),
                     &AtomicBool::new(false),
                     no_port,
-                    |phase, spec| {
-                        assert_eq!(
-                            phase,
-                            if interactive {
-                                ExecPhase::Interactive { escalated: false }
-                            } else {
-                                ExecPhase::Background
-                            }
-                        );
-                        assert_eq!(
-                            spec.envs,
-                            [(OsString::from(SCRIPT_DIR_ENV), expected_dir.clone())]
-                        );
-                        assert!(
-                            matches!(spec.stdin, Input::Bytes(ref bytes) if bytes == "中文 ${path}".as_bytes())
-                        );
-                        assert_eq!(matches!(spec.output, ProcessOutputMode::Inherit), interactive);
-                        Err(CommandError::cancelled())
-                    },
+                    |_, _| panic!()
                 )
-                .unwrap();
-            let ActionResult::Completed { display, process } = result else {
-                panic!()
-            };
-            assert_eq!(
-                display,
-                if interactive {
-                    OutputMode::Silent
-                } else {
-                    OutputMode::RawStdout
-                }
-            );
-            assert_eq!(
-                process.as_ref().unwrap_err().kind,
-                CommandErrorKind::Cancelled
-            );
-            // check_process_output preserves CommandError as the anyhow source.
-            let checked_err = check_process_output(display, process).unwrap_err();
-            assert_eq!(
-                checked_err.downcast_ref::<CommandError>().unwrap().kind,
-                CommandErrorKind::Cancelled
-            );
-            assert!(
-                config
-                    .execute(
-                        test_env(CoreType::Mihomo, &section),
-                        ActionRequest::Run(id::COPY.into()),
-                        &AtomicBool::new(false),
-                        no_port,
-                        |_, _| panic!()
-                    )
-                    .is_err()
-            );
-            assert!(
-                config
-                    .execute(
-                        test_env(CoreType::Mihomo, &section),
-                        ActionRequest::Copy("x".repeat(1024 * 1024 + 1)),
-                        &AtomicBool::new(false),
-                        no_port,
-                        |_, _| panic!()
-                    )
-                    .is_err()
-            );
-        }
+                .is_err()
+        );
+        assert!(
+            config
+                .execute(
+                    test_env(CoreType::Mihomo, &section),
+                    ActionRequest::Copy("x".repeat(1024 * 1024 + 1)),
+                    &AtomicBool::new(false),
+                    no_port,
+                    |_, _| panic!()
+                )
+                .is_err()
+        );
     }
 
     #[test]
@@ -621,18 +591,16 @@ mod tests {
                 },
             )
             .unwrap();
-        let result = config
-            .execute(
-                test_env(CoreType::Mihomo, &section),
-                ActionRequest::Status,
-                &AtomicBool::new(false),
-                no_port,
-                |_, _| panic!(),
-            )
-            .unwrap();
-        assert_eq!(
-            result.into_status().unwrap().state,
-            ServiceState::Unsupported
+        assert!(
+            config
+                .execute(
+                    test_env(CoreType::Mihomo, &section),
+                    ActionRequest::Status,
+                    &AtomicBool::new(false),
+                    no_port,
+                    |_, _| panic!(),
+                )
+                .is_err()
         );
     }
 

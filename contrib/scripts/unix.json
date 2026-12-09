@@ -54,7 +54,7 @@
     {
       "id": "reload_core",
       "cores": [
-        "singbox"
+        "sing-box"
       ],
       "cmd": {
         "program": "/bin/sh",

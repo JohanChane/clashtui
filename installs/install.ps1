@@ -440,7 +440,7 @@ function Render-ConfigYaml([string]$InstallDir) {
         "    config_path: $(Format-YamlSingleQuoted (Join-Path $mihomoCfg 'config.yaml'))"
         "  core_service:"
         "    service_name: clashtui_mihomo"
-        "singbox:"
+        "sing-box:"
         "  core:"
         "    config_dir: $(Format-YamlSingleQuoted $singboxCfg)"
         "    bin_path: $(Format-YamlSingleQuoted (Join-Path $singboxDir 'sing-box.exe'))"

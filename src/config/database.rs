@@ -12,7 +12,7 @@ pub type ProxyProviderGroups =
 pub struct Profile {
     pub core: CoreType,
     pub name: String,
-    pub dtype: ProfileType,
+    pub kind: ProfileType,
     pub no_pp: bool,
     pub update_with_proxy: bool,
 }
@@ -21,16 +21,16 @@ pub struct Profile {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProfileData {
-    pub dtype: ProfileType,
+    pub kind: ProfileType,
     pub no_pp: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub update_with_proxy: bool,
 }
 
 impl ProfileData {
-    pub fn new(dtype: ProfileType) -> Self {
+    pub fn new(kind: ProfileType) -> Self {
         Self {
-            dtype,
+            kind,
             no_pp: false,
             update_with_proxy: false,
         }
@@ -40,7 +40,7 @@ impl ProfileData {
         Profile {
             core,
             name,
-            dtype: self.dtype,
+            kind: self.kind,
             no_pp: self.no_pp,
             update_with_proxy: self.update_with_proxy,
         }
@@ -71,13 +71,13 @@ pub struct CoreProfileData {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
-/// Manage profiles with mihomo/singbox sections.
+/// Manage profiles with mihomo/sing-box sections.
 pub struct ProfileManager {
     #[serde(default)]
     pub core_type: CoreType,
     #[serde(default)]
     pub mihomo: CoreProfileData,
-    #[serde(default)]
+    #[serde(default, rename = "sing-box")]
     pub singbox: CoreProfileData,
 }
 
@@ -111,14 +111,9 @@ impl ProfileManager {
         Ok(())
     }
 
-    pub fn upsert<S: AsRef<str>>(
-        &mut self,
-        core: CoreType,
-        name: S,
-        dtype: ProfileType,
-    ) -> Profile {
+    pub fn upsert<S: AsRef<str>>(&mut self, core: CoreType, name: S, kind: ProfileType) -> Profile {
         let key = name.as_ref().to_owned();
-        let data = ProfileData::new(dtype);
+        let data = ProfileData::new(kind);
         self.section_mut(core)
             .profiles
             .insert(key.clone(), data.clone());
@@ -279,25 +274,25 @@ mod tests {
         let sb_shared = db.get(CoreType::Singbox, "shared").unwrap();
         assert_eq!(sb_shared.core, CoreType::Singbox);
         assert_eq!(
-            sb_shared.dtype,
+            sb_shared.kind,
             ProfileType::Url("https://sb.example.com".into())
         );
         assert!(!sb_shared.no_pp);
 
         assert_eq!(
-            db.get(CoreType::Mihomo, "shared").unwrap().dtype,
+            db.get(CoreType::Mihomo, "shared").unwrap().kind,
             ProfileType::File
         );
         assert!(db.get(CoreType::Mihomo, "shared").unwrap().no_pp);
 
         let serialized = serde_yml::to_string(&db).unwrap();
+        assert!(serialized.contains("sing-box:"));
         let deser: ProfileManager = serde_yml::from_str(&serialized).unwrap();
         assert_eq!(db, deser);
 
-        let minimal: ProfileManager = serde_yml::from_str(
-            "core_type: mihomo\nmihomo:\n  profiles:\n    pf1: {dtype: File}\n",
-        )
-        .unwrap();
+        let minimal: ProfileManager =
+            serde_yml::from_str("core_type: mihomo\nmihomo:\n  profiles:\n    pf1: {kind: File}\n")
+                .unwrap();
         let pf1 = minimal.get(CoreType::Mihomo, "pf1").unwrap();
         assert_eq!(pf1.core, CoreType::Mihomo);
         assert!(!pf1.no_pp);

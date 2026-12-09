@@ -8,8 +8,6 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use serde_json::Value;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TunDnsSpec {
     tun_addrs: Vec<IpAddr>,
@@ -20,7 +18,6 @@ struct TunDnsSpec {
 mod runtime {
     use super::*;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
-    use std::io;
     use std::os::fd::AsRawFd;
     use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
@@ -43,37 +40,7 @@ mod runtime {
     }
 
     fn notify_wake() {
-        let fd = WAKE_WRITE_FD.load(Ordering::Acquire);
-        if fd < 0 {
-            return;
-        }
-        let saved = nix::errno::Errno::last_raw();
-        let byte = 1u8;
-        let _ = unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
-        nix::errno::Errno::set_raw(saved);
-    }
-
-    fn drain_wake(read_fd: c_int) {
-        let mut buf = [0u8; 64];
-        loop {
-            let count = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if count > 0 {
-                continue;
-            }
-            if count < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            break;
-        }
-    }
-
-    fn wait_wake(read_fd: c_int, timeout_ms: c_int) {
-        let mut pfd = libc::pollfd {
-            fd: read_fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let _ = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+        crate::command::notify_wake_fd(WAKE_WRITE_FD.load(Ordering::Acquire));
     }
 
     /// Entry point invoked by `/Library/LaunchDaemons/clashtui_singbox.plist`.
@@ -90,19 +57,13 @@ mod runtime {
     }
 
     pub(super) fn run_loop(config_path: &Path, program: &str, args: &[String]) -> i32 {
-        let (wake_read, wake_write) = match io::pipe() {
+        let (wake_read, wake_write) = match crate::command::new_wake_pipe() {
             Ok(pair) => pair,
             Err(err) => {
                 eprintln!("[clashtui] failed to create signal wake pipe: {err}");
                 return 1;
             }
         };
-        if let Err(err) = crate::command::prepare_pipe(&wake_read)
-            .and_then(|()| crate::command::prepare_pipe(&wake_write))
-        {
-            eprintln!("[clashtui] failed to configure signal wake pipe: {err}");
-            return 1;
-        }
         WAKE_WRITE_FD.store(wake_write.as_raw_fd(), Ordering::Release);
         let _wake_guard = WakeFdGuard;
         let wake_read_fd = wake_read.as_raw_fd();
@@ -124,7 +85,7 @@ mod runtime {
         let child_pid = child.id() as libc::pid_t;
 
         loop {
-            drain_wake(wake_read_fd);
+            crate::command::drain_wake_fd(wake_read_fd);
 
             let term = TERM_SIGNAL.load(Ordering::Acquire);
             if term != 0 {
@@ -188,7 +149,7 @@ mod runtime {
             } else {
                 -1
             };
-            wait_wake(wake_read_fd, timeout_ms);
+            let _ = crate::command::poll_wake_fd(wake_read_fd, timeout_ms);
         }
     }
 
@@ -258,8 +219,8 @@ mod runtime {
     }
 
     fn load_tun_dns_spec(config_path: &Path) -> Option<TunDnsSpec> {
-        let content = match std::fs::read_to_string(config_path) {
-            Ok(content) => content,
+        let bytes = match std::fs::read(config_path) {
+            Ok(bytes) => bytes,
             Err(err) => {
                 eprintln!(
                     "[clashtui] macOS TUN DNS skipped: cannot read {}: {err}",
@@ -268,8 +229,8 @@ mod runtime {
                 return None;
             }
         };
-        let root: Value = match serde_json::from_str(&content) {
-            Ok(val) => val,
+        let outcome = match parse_tun_dns_spec_slice(&bytes) {
+            Ok(outcome) => outcome,
             Err(err) => {
                 eprintln!(
                     "[clashtui] macOS TUN DNS skipped: invalid JSON in {}: {err}",
@@ -279,7 +240,7 @@ mod runtime {
             }
         };
 
-        match parse_tun_dns_spec(&root) {
+        match outcome {
             ParseOutcome::Enabled(spec) => Some(spec),
             ParseOutcome::Disabled => None,
             ParseOutcome::MissingUpstreamDns => {
@@ -567,27 +528,17 @@ enum ParseOutcome {
     MissingUpstreamDns,
 }
 
-fn parse_tun_dns_spec(root: &Value) -> ParseOutcome {
-    let Some(inbounds) = root.get("inbounds").and_then(Value::as_array) else {
-        return ParseOutcome::Disabled;
+fn parse_tun_dns_spec_slice(bytes: &[u8]) -> serde_json::Result<ParseOutcome> {
+    let Some(tun) = crate::config::singbox::parse_tun_dns_config_slice(bytes)? else {
+        return Ok(ParseOutcome::Disabled);
     };
-    let Some(tun) = inbounds
-        .iter()
-        .find(|item| item.get("type").and_then(Value::as_str) == Some("tun"))
-    else {
-        return ParseOutcome::Disabled;
-    };
-
-    if tun.get("auto_route").and_then(Value::as_bool) != Some(true) {
-        return ParseOutcome::Disabled;
-    }
-    if tun.get("dns_mode").and_then(Value::as_str) == Some("disabled") {
-        return ParseOutcome::Disabled;
+    if !tun.auto_route || tun.dns_mode_disabled {
+        return Ok(ParseOutcome::Disabled);
     }
 
     let mut inet4_prefixes = Vec::new();
     let mut inet6_prefixes = Vec::new();
-    for raw in crate::config::singbox::tun_addresses(tun) {
+    for raw in &tun.addresses {
         if let Some((ip, prefix)) = parse_cidr(raw) {
             match ip {
                 IpAddr::V4(v4) => inet4_prefixes.push((v4, prefix)),
@@ -596,15 +547,16 @@ fn parse_tun_dns_spec(root: &Value) -> ParseOutcome {
         }
     }
     if inet4_prefixes.is_empty() && inet6_prefixes.is_empty() {
-        return ParseOutcome::Disabled;
+        return Ok(ParseOutcome::Disabled);
     }
 
-    if !has_upstream_dns(root) {
-        return ParseOutcome::MissingUpstreamDns;
+    if !tun.has_upstream_dns {
+        return Ok(ParseOutcome::MissingUpstreamDns);
     }
 
-    let explicit_dns: Vec<IpAddr> = crate::config::singbox::string_values(tun.get("dns_address"))
-        .into_iter()
+    let explicit_dns: Vec<IpAddr> = tun
+        .dns_addresses
+        .iter()
         .filter_map(|s| s.parse::<IpAddr>().ok())
         .collect();
 
@@ -630,45 +582,17 @@ fn parse_tun_dns_spec(root: &Value) -> ParseOutcome {
     }
 
     if dns_servers.is_empty() {
-        return ParseOutcome::Disabled;
+        return Ok(ParseOutcome::Disabled);
     }
 
     let mut tun_addrs = Vec::new();
     tun_addrs.extend(inet4_prefixes.into_iter().map(|(ip, _)| IpAddr::V4(ip)));
     tun_addrs.extend(inet6_prefixes.into_iter().map(|(ip, _)| IpAddr::V6(ip)));
 
-    ParseOutcome::Enabled(TunDnsSpec {
+    Ok(ParseOutcome::Enabled(TunDnsSpec {
         tun_addrs,
         dns_servers,
-    })
-}
-
-fn is_non_upstream_dns_type(kind: &str) -> bool {
-    matches!(kind, "local" | "fakeip" | "hosts" | "predefined" | "block")
-}
-
-fn is_non_upstream_dns_address(addr: &str) -> bool {
-    matches!(addr, "local" | "fakeip" | "hosts" | "predefined" | "block")
-        || addr.starts_with("rcode://")
-}
-
-fn has_upstream_dns(root: &Value) -> bool {
-    let Some(servers) = root
-        .get("dns")
-        .and_then(|d| d.get("servers"))
-        .and_then(Value::as_array)
-    else {
-        return false;
-    };
-    servers.iter().any(|server| {
-        if let Some(kind) = server.get("type").and_then(Value::as_str) {
-            !is_non_upstream_dns_type(kind)
-        } else if let Some(addr) = server.get("address").and_then(Value::as_str) {
-            !is_non_upstream_dns_address(addr)
-        } else {
-            false
-        }
-    })
+    }))
 }
 
 fn parse_cidr(raw: &str) -> Option<(IpAddr, u8)> {
@@ -707,7 +631,11 @@ fn next_ipv6_in_prefix(addr: Ipv6Addr, prefix: u8) -> Option<Ipv6Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    fn parse_tun_dns_spec(root: &Value) -> ParseOutcome {
+        parse_tun_dns_spec_slice(root.to_string().as_bytes()).unwrap()
+    }
 
     #[test]
     fn parses_dual_stack_tun_with_upstream_dns() {
@@ -809,8 +737,7 @@ mod tests {
                     { "type": "fakeip", "tag": "fake" },
                     { "type": "hosts", "tag": "hosts" },
                     { "type": "predefined", "tag": "predef" },
-                    { "address": "block", "tag": "blk" },
-                    { "address": "rcode://refused", "tag": "refused" }
+                    { "type": "block", "tag": "blk" }
                 ]
             },
             "inbounds": [{ "type": "tun", "address": ["172.18.0.1/30"], "auto_route": true }]

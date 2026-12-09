@@ -80,6 +80,7 @@ key_map!(
             (KeyCode::Char('e'), Action::Operation(Operation::Edit)),
             (KeyCode::Char('p'), Action::Operation(Operation::Preview)),
             (KeyCode::Char('u'), Action::Operation(Operation::Update)),
+            (KeyCode::Char('U'), Action::Operation(Operation::UpdateAll)),
             (KeyCode::Char('/'), Action::Operation(Operation::Search)),
             (KeyCode::Char('c'), Action::Operation(Operation::Check)),
             (KeyCode::Char('f'), Action::Operation(Operation::FzfFind)),
@@ -182,8 +183,8 @@ impl Profile {
     }
 }
 
-fn subscription_url(dtype: &crate::config::database::ProfileType) -> anyhow::Result<&str> {
-    match dtype {
+fn subscription_url(kind: &crate::config::database::ProfileType) -> anyhow::Result<&str> {
+    match kind {
         crate::config::database::ProfileType::Url(url) if !url.is_empty() => Ok(url),
         _ => anyhow::bail!("Selected profile has no subscription URL"),
     }
@@ -235,7 +236,7 @@ impl Page for Profile {
                     match action {
                         Action::CopySubscription => commands.submit(
                             core,
-                            ActionRequest::Copy(subscription_url(&profile.dtype)?.to_owned()),
+                            ActionRequest::Copy(subscription_url(&profile.kind)?.to_owned()),
                         ),
                         Action::CopyPath => {
                             commands.submit(core, ActionRequest::Copy(super::path_text(&path)))
@@ -318,7 +319,7 @@ impl Page for Profile {
                         .get_or_insert_with(std::time::Instant::now);
                     self.updating.insert(name.clone());
                     if let Some(pf) = db::get(&name)
-                        && let crate::config::database::ProfileType::Url(url) = pf.dtype
+                        && let crate::config::database::ProfileType::Url(url) = pf.kind
                     {
                         actions::prefetch_traffic(url, pf.update_with_proxy).spawn_at(cx);
                     }
@@ -354,8 +355,7 @@ impl Page for Profile {
         let visible =
             super::apply_finder_target(&self.items, &self.filter, &mut self.jump_target, state);
 
-        let theme = Theme::get();
-        let section = theme.section("file");
+        let section = &Theme::get().file;
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 
@@ -498,7 +498,7 @@ mod actions {
             db::get(&name).ok_or_else(|| anyhow::anyhow!("Profile not found: {name}"))
         );
         lines.push(
-            pf.dtype
+            pf.kind
                 .get_domain()
                 .unwrap_or("Imported local file".to_owned()),
         );
@@ -634,7 +634,7 @@ mod actions {
         let mut urls_to_fetch: Vec<(String, String)> = Vec::new();
 
         if let Some(ref p) = pf
-            && let ProfileType::Url(ref url) = p.dtype
+            && let ProfileType::Url(ref url) = p.kind
         {
             if let Some(info) = cached_map.get(url) {
                 lines.extend(format_traffic_entry(&name, url, info));
@@ -729,7 +729,7 @@ pub(super) fn get_profiles_with_readable_atime() -> (Vec<String>, Vec<String>) {
             let no_pp = pf.no_pp;
             let update_with_proxy = pf.update_with_proxy;
             let is_singbox = pf.core == crate::config::CoreType::Singbox;
-            let domain = match &pf.dtype {
+            let domain = match &pf.kind {
                 ProfileType::File => "local import".to_owned(),
                 ProfileType::Url(url) => extract_domain(url).unwrap_or("unknown").to_owned(),
                 ProfileType::Template { .. } => "template".to_owned(),
@@ -861,7 +861,7 @@ mod tests {
         let (tx, mut rx) = crate::tui::bus::UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(
-            std::sync::Arc::new(Err("no scripts".into())),
+            crate::scripts::ScriptConfig::test_config(),
             tx.clone(),
             client,
         );
@@ -882,7 +882,7 @@ mod tests {
             subscription_url(&ProfileType::Url(url.into())).unwrap(),
             url
         );
-        for dtype in [
+        for kind in [
             ProfileType::File,
             ProfileType::Template {
                 template: "test.yaml".into(),
@@ -890,7 +890,7 @@ mod tests {
             ProfileType::Url(String::new()),
         ] {
             assert!(
-                subscription_url(&dtype)
+                subscription_url(&kind)
                     .unwrap_err()
                     .to_string()
                     .contains("no subscription URL")

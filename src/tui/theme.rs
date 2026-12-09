@@ -1,12 +1,11 @@
+use anyhow::Context;
 use ratatui::style::{Color, Modifier, Style};
-use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::OnceLock;
 
 // ---- Deserialization types ----
 
-#[derive(serde::Deserialize, Debug, Clone, PartialEq)]
-#[serde(default)]
-#[derive(Default)]
+#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct StyleDef {
     pub fg: Option<Color>,
     pub bg: Option<Color>,
@@ -30,168 +29,161 @@ impl From<StyleDef> for Style {
     }
 }
 
-#[derive(serde::Deserialize, Default, Debug, Clone)]
-#[serde(default)]
+#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct SectionPaletteDef {
     pub border: Option<StyleDef>,
     pub highlight: Option<StyleDef>,
     pub text: Option<StyleDef>,
     pub muted: Option<StyleDef>,
-    pub title: Option<StyleDef>,
-    #[serde(flatten)]
-    pub extra: HashMap<String, StyleDef>,
+    pub node_link: Option<StyleDef>,
+    pub node_file: Option<StyleDef>,
+    pub node_tcp: Option<StyleDef>,
+    pub node_udp: Option<StyleDef>,
 }
 
-#[derive(serde::Deserialize, Default, Debug, Clone)]
-#[serde(default)]
+#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct TabbarDef {
-    pub text: StyleDef,
-    pub highlight: StyleDef,
+    pub text: Option<StyleDef>,
+    pub highlight: Option<StyleDef>,
 }
 
-#[derive(serde::Deserialize, Default, Debug, Clone)]
-#[serde(default)]
+#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct PopupDef {
-    pub border: StyleDef,
-    pub text: StyleDef,
+    pub border: Option<StyleDef>,
+    pub text: Option<StyleDef>,
 }
 
-#[derive(serde::Deserialize, Default, Debug, Clone)]
-#[serde(default)]
+#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct ThemeFile {
     pub tabbar: TabbarDef,
     pub popup: PopupDef,
     pub finder: SectionPaletteDef,
     pub default: SectionPaletteDef,
-    pub connections: Option<SectionPaletteDef>,
+    pub status: Option<SectionPaletteDef>,
+    pub file: Option<SectionPaletteDef>,
     pub proxies: Option<SectionPaletteDef>,
+    pub connections: Option<SectionPaletteDef>,
+    pub logs: Option<SectionPaletteDef>,
     pub settings: Option<SectionPaletteDef>,
     pub srvctl: Option<SectionPaletteDef>,
-    pub logs: Option<SectionPaletteDef>,
-    pub status: Option<SectionPaletteDef>,
 }
 
 // ---- Resolved runtime types ----
 
-#[derive(Debug, Clone)]
+fn resolve_style(
+    primary: &Option<StyleDef>,
+    secondary: &Option<StyleDef>,
+    builtin: &Option<StyleDef>,
+) -> Style {
+    primary
+        .as_ref()
+        .or(secondary.as_ref())
+        .or(builtin.as_ref())
+        .cloned()
+        .map(Style::from)
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ComputedSectionTheme {
     pub border: Style,
     pub highlight: Style,
     pub text: Style,
     pub muted: Style,
-    pub extra: HashMap<String, Style>,
+    pub node_link: Style,
+    pub node_file: Style,
+    pub node_tcp: Style,
+    pub node_udp: Style,
 }
 
 impl ComputedSectionTheme {
-    fn from_palette(palette: &SectionPaletteDef, default: &SectionPaletteDef) -> Self {
-        fn resolve(def: &Option<StyleDef>, fallback: &Option<StyleDef>) -> Style {
-            def.as_ref()
-                .or(fallback.as_ref())
-                .map(|d| Style::from(d.clone()))
-                .unwrap_or_default()
-        }
+    fn resolve(
+        palette: Option<&SectionPaletteDef>,
+        default: &SectionPaletteDef,
+        builtin: &SectionPaletteDef,
+    ) -> Self {
+        let empty = SectionPaletteDef::default();
+        let palette = palette.unwrap_or(&empty);
         Self {
-            border: resolve(&palette.border, &default.border),
-            highlight: resolve(&palette.highlight, &default.highlight),
-            text: resolve(&palette.text, &default.text),
-            muted: resolve(&palette.muted, &default.muted),
-            extra: {
-                let mut merged = HashMap::new();
-                for (k, v) in &default.extra {
-                    merged.insert(k.clone(), Style::from(v.clone()));
-                }
-                for (k, v) in &palette.extra {
-                    merged.insert(k.clone(), Style::from(v.clone()));
-                }
-                merged
-            },
+            border: resolve_style(&palette.border, &default.border, &builtin.border),
+            highlight: resolve_style(&palette.highlight, &default.highlight, &builtin.highlight),
+            text: resolve_style(&palette.text, &default.text, &builtin.text),
+            muted: resolve_style(&palette.muted, &default.muted, &builtin.muted),
+            node_link: resolve_style(&palette.node_link, &default.node_link, &builtin.node_link),
+            node_file: resolve_style(&palette.node_file, &default.node_file, &builtin.node_file),
+            node_tcp: resolve_style(&palette.node_tcp, &default.node_tcp, &builtin.node_tcp),
+            node_udp: resolve_style(&palette.node_udp, &default.node_udp, &builtin.node_udp),
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Tabbar {
     pub text: Style,
     pub highlight: Style,
 }
 
-impl From<TabbarDef> for Tabbar {
-    fn from(def: TabbarDef) -> Self {
+impl Tabbar {
+    fn default_builtin() -> Self {
         Self {
-            text: Style::from(def.text),
-            highlight: Style::from(def.highlight),
+            text: Style::new().fg(Color::Rgb(0, 153, 153)),
+            highlight: Style::new().fg(Color::Rgb(46, 204, 113)),
+        }
+    }
+
+    fn resolve(def: TabbarDef) -> Self {
+        let builtin = Self::default_builtin();
+        Self {
+            text: def.text.map(Style::from).unwrap_or(builtin.text),
+            highlight: def.highlight.map(Style::from).unwrap_or(builtin.highlight),
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Popup {
     pub border: Style,
     pub text: Style,
 }
 
-impl From<PopupDef> for Popup {
-    fn from(def: PopupDef) -> Self {
+impl Popup {
+    fn default_builtin() -> Self {
         Self {
-            border: Style::from(def.border),
-            text: Style::from(def.text),
+            border: Style::new().fg(Color::Rgb(0, 102, 102)),
+            text: Style::new().fg(Color::Rgb(46, 204, 113)),
+        }
+    }
+
+    fn resolve(def: PopupDef) -> Self {
+        let builtin = Self::default_builtin();
+        Self {
+            border: def.border.map(Style::from).unwrap_or(builtin.border),
+            text: def.text.map(Style::from).unwrap_or(builtin.text),
         }
     }
 }
 
 // ---- Global theme ----
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Theme {
     pub tabbar: Tabbar,
     pub popup: Popup,
     pub finder: ComputedSectionTheme,
-    sections: HashMap<String, ComputedSectionTheme>,
-}
-
-impl Theme {
-    pub fn section(&self, name: &str) -> &ComputedSectionTheme {
-        self.sections
-            .get(name)
-            .unwrap_or_else(|| panic!("unknown theme section: {name}"))
-    }
+    pub status: ComputedSectionTheme,
+    pub file: ComputedSectionTheme,
+    pub proxies: ComputedSectionTheme,
+    pub connections: ComputedSectionTheme,
+    pub logs: ComputedSectionTheme,
+    pub settings: ComputedSectionTheme,
+    pub srvctl: ComputedSectionTheme,
 }
 
 fn make_default_palette() -> SectionPaletteDef {
-    let mut extra = HashMap::new();
-    extra.insert(
-        "node_link".into(),
-        StyleDef {
-            fg: Some(Color::Rgb(100, 180, 150)),
-            bg: None,
-            bold: false,
-        },
-    );
-    extra.insert(
-        "node_file".into(),
-        StyleDef {
-            fg: Some(Color::Rgb(220, 220, 220)),
-            bg: None,
-            bold: false,
-        },
-    );
-    extra.insert(
-        "node_tcp".into(),
-        StyleDef {
-            fg: Some(Color::Cyan),
-            bg: None,
-            bold: false,
-        },
-    );
-    extra.insert(
-        "node_udp".into(),
-        StyleDef {
-            fg: Some(Color::Yellow),
-            bg: None,
-            bold: false,
-        },
-    );
-
     SectionPaletteDef {
         border: Some(StyleDef {
             fg: Some(Color::Rgb(0, 204, 153)),
@@ -209,12 +201,26 @@ fn make_default_palette() -> SectionPaletteDef {
             bg: None,
             bold: false,
         }),
-        title: Some(StyleDef {
-            fg: Some(Color::Rgb(0, 204, 153)),
+        node_link: Some(StyleDef {
+            fg: Some(Color::Rgb(100, 180, 150)),
             bg: None,
-            bold: true,
+            bold: false,
         }),
-        extra,
+        node_file: Some(StyleDef {
+            fg: Some(Color::Rgb(220, 220, 220)),
+            bg: None,
+            bold: false,
+        }),
+        node_tcp: Some(StyleDef {
+            fg: Some(Color::Cyan),
+            bg: None,
+            bold: false,
+        }),
+        node_udp: Some(StyleDef {
+            fg: Some(Color::Yellow),
+            bg: None,
+            bold: false,
+        }),
     }
 }
 
@@ -243,146 +249,81 @@ fn make_finder_palette() -> SectionPaletteDef {
     }
 }
 
-const SECTION_NAMES: &[&str] = &[
-    "connections",
-    "proxies",
-    "settings",
-    "srvctl",
-    "logs",
-    "status",
-    "file",
-];
-
 fn build_default_theme() -> Theme {
-    let empty = SectionPaletteDef::default();
-    let default = make_default_palette();
-    let mut sections = HashMap::new();
-    for name in SECTION_NAMES {
-        sections.insert(
-            name.to_string(),
-            ComputedSectionTheme::from_palette(&empty, &default),
-        );
-    }
-    Theme {
-        tabbar: Tabbar {
-            text: Style::new().fg(Color::Rgb(0, 153, 153)),
-            highlight: Style::new().fg(Color::Rgb(46, 204, 113)),
-        },
-        popup: Popup {
-            border: Style::new().fg(Color::Rgb(0, 102, 102)),
-            text: Style::new().fg(Color::Rgb(46, 204, 113)),
-        },
-        finder: ComputedSectionTheme::from_palette(&empty, &make_finder_palette()),
-        sections,
-    }
+    Theme::from(ThemeFile::default())
 }
 
-static GLOBAL_THEME: std::sync::LazyLock<RwLock<Theme>> =
-    std::sync::LazyLock::new(|| RwLock::new(build_default_theme()));
-
-impl Theme {
-    pub fn get() -> std::sync::RwLockReadGuard<'static, Theme> {
-        GLOBAL_THEME.read().unwrap()
-    }
-
-    pub fn set(theme: Theme) {
-        let mut lock = GLOBAL_THEME.write().unwrap();
-        let _ = std::mem::replace(&mut *lock, theme);
-    }
-}
-
-impl TryFrom<ThemeFile> for Theme {
-    type Error = anyhow::Error;
-
-    fn try_from(file: ThemeFile) -> Result<Self, Self::Error> {
-        let default = file.default;
-        let mut sections = HashMap::new();
-
-        let table: &[(&str, Option<&SectionPaletteDef>)] = &[
-            ("connections", file.connections.as_ref()),
-            ("proxies", file.proxies.as_ref()),
-            ("settings", file.settings.as_ref()),
-            ("srvctl", file.srvctl.as_ref()),
-            ("logs", file.logs.as_ref()),
-            ("status", file.status.as_ref()),
-            ("file", None), // always uses defaults, not user-configurable
-        ];
-
-        for (name, palette_opt) in table {
-            let empty = SectionPaletteDef::default();
-            let palette = palette_opt.unwrap_or(&empty);
-            sections.insert(
-                name.to_string(),
-                ComputedSectionTheme::from_palette(palette, &default),
-            );
+impl From<ThemeFile> for Theme {
+    fn from(file: ThemeFile) -> Self {
+        let builtin = make_default_palette();
+        let finder_builtin = make_finder_palette();
+        let empty = SectionPaletteDef::default();
+        Self {
+            tabbar: Tabbar::resolve(file.tabbar),
+            popup: Popup::resolve(file.popup),
+            finder: ComputedSectionTheme::resolve(Some(&file.finder), &empty, &finder_builtin),
+            status: ComputedSectionTheme::resolve(file.status.as_ref(), &file.default, &builtin),
+            file: ComputedSectionTheme::resolve(file.file.as_ref(), &file.default, &builtin),
+            proxies: ComputedSectionTheme::resolve(file.proxies.as_ref(), &file.default, &builtin),
+            connections: ComputedSectionTheme::resolve(
+                file.connections.as_ref(),
+                &file.default,
+                &builtin,
+            ),
+            logs: ComputedSectionTheme::resolve(file.logs.as_ref(), &file.default, &builtin),
+            settings: ComputedSectionTheme::resolve(
+                file.settings.as_ref(),
+                &file.default,
+                &builtin,
+            ),
+            srvctl: ComputedSectionTheme::resolve(file.srvctl.as_ref(), &file.default, &builtin),
         }
-
-        Ok(Self {
-            tabbar: Tabbar::from(file.tabbar),
-            popup: Popup::from(file.popup),
-            finder: ComputedSectionTheme::from_palette(&file.finder, &make_finder_palette()),
-            sections,
-        })
     }
 }
 
-// ---- Loading with old format detection ----
+static GLOBAL_THEME: OnceLock<Theme> = OnceLock::new();
 
-pub(crate) fn load_theme(path: &std::path::Path) -> anyhow::Result<Theme> {
+pub(crate) fn parse_theme_for_core(
+    mut value: serde_yml::Mapping,
+    core: crate::config::CoreType,
+) -> anyhow::Result<Theme> {
     use crate::config::CoreType;
 
-    let file = std::fs::File::open(path)?;
-    let mut value: serde_yml::Mapping = serde_yml::from_reader(file)?;
-
-    // Detect old format legacy keys
-    let legacy: &[&str] = &["tab", "bars", "connection_tab", "profile_tab", "browser"];
-    let has_legacy = value
-        .keys()
-        .any(|k| k.as_str().is_some_and(|s| legacy.contains(&s)));
-    if has_legacy {
-        anyhow::bail!("old theme format detected");
-    }
-
-    // Core-specific override merge (same logic as agent.rs)
-    let core_type = crate::config::CONFIG.current_core();
-    let core_key = match core_type {
-        CoreType::Mihomo => "mihomo",
-        CoreType::Singbox => "sing-box",
-    };
-    let other_key = match core_type {
-        CoreType::Mihomo => "sing-box",
-        CoreType::Singbox => "mihomo",
-    };
-
-    if let Some(core_section) = value.remove(core_key) {
-        if let serde_yml::Value::Mapping(core_map) = core_section {
-            value.remove(other_key);
-            for (k, v) in core_map {
-                value.insert(k, v);
-            }
+    let other = CoreType::ALL[1 - core.index()];
+    value.remove(other.as_str());
+    if let Some(core_section) = value.remove(core.as_str()) {
+        let serde_yml::Value::Mapping(core_map) = core_section else {
+            anyhow::bail!("theme section '{}' must be a YAML mapping", core.as_str());
+        };
+        for (k, v) in core_map {
+            value.insert(k, v);
         }
-    } else {
-        value.remove("mihomo");
-        value.remove("sing-box");
     }
 
     let theme_file: ThemeFile = serde_yml::from_value(serde_yml::Value::Mapping(value))?;
-    Theme::try_from(theme_file)
+    Ok(Theme::from(theme_file))
+}
+
+pub(crate) fn load_theme(path: &std::path::Path) -> anyhow::Result<Theme> {
+    let file = std::fs::File::open(path)?;
+    let value = serde_yml::from_reader::<_, Option<serde_yml::Mapping>>(file)?.unwrap_or_default();
+    parse_theme_for_core(value, crate::config::CONFIG.current_core())
 }
 
 impl Theme {
-    pub fn load() {
+    pub fn get() -> &'static Theme {
+        GLOBAL_THEME.get_or_init(build_default_theme)
+    }
+
+    pub fn load() -> anyhow::Result<()> {
         let path = crate::config::theme_path();
         if !path.exists() {
-            return;
+            return Ok(());
         }
-        match load_theme(&path) {
-            Ok(theme) => Self::set(theme),
-            Err(err) => {
-                log::warn!("Failed to load theme: {err}");
-                log::warn!("Falling back to default theme");
-            }
-        }
+        let theme = load_theme(&path)
+            .with_context(|| format!("failed to load theme at {}", path.display()))?;
+        let _ = GLOBAL_THEME.set(theme);
+        Ok(())
     }
 }
 
@@ -391,6 +332,7 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::CoreType;
 
     #[test]
     fn style_def_to_style_converts() {
@@ -406,145 +348,55 @@ mod tests {
     }
 
     #[test]
-    fn section_palette_resolve_falls_back_to_default() {
-        let default = SectionPaletteDef {
-            border: Some(StyleDef {
-                fg: Some(Color::Red),
-                bg: None,
-                bold: false,
-            }),
-            highlight: Some(StyleDef {
-                fg: Some(Color::White),
-                bg: Some(Color::Black),
-                bold: true,
-            }),
-            text: Some(StyleDef {
-                fg: Some(Color::Green),
-                bg: None,
-                bold: false,
-            }),
-            muted: None,
-            title: None,
-            extra: HashMap::new(),
-        };
-        let palette = SectionPaletteDef::default();
-        let resolved = ComputedSectionTheme::from_palette(&palette, &default);
-        assert_eq!(resolved.border.fg, Some(Color::Red));
-        assert_eq!(resolved.highlight.bg, Some(Color::Black));
-        assert_eq!(resolved.text.fg, Some(Color::Green));
-    }
-
-    #[test]
-    fn section_palette_override_replaces_default() {
-        let default = SectionPaletteDef {
-            border: Some(StyleDef {
-                fg: Some(Color::Red),
-                bg: None,
-                bold: false,
-            }),
-            ..Default::default()
-        };
-        let palette = SectionPaletteDef {
-            border: Some(StyleDef {
-                fg: Some(Color::Blue),
-                bg: None,
-                bold: true,
-            }),
-            ..Default::default()
-        };
-        let resolved = ComputedSectionTheme::from_palette(&palette, &default);
-        assert_eq!(resolved.border.fg, Some(Color::Blue));
-        assert!(resolved.border.add_modifier.contains(Modifier::BOLD));
-    }
-
-    #[test]
-    fn extra_fields_merge_inherits_default_extras() {
-        let mut default_extras = HashMap::new();
-        default_extras.insert(
-            "node_link".into(),
-            StyleDef {
-                fg: Some(Color::Cyan),
-                bg: None,
-                bold: false,
-            },
-        );
-        let default = SectionPaletteDef {
-            extra: default_extras,
-            ..Default::default()
-        };
-
-        let mut palette_extras = HashMap::new();
-        palette_extras.insert(
-            "node_file".into(),
-            StyleDef {
-                fg: Some(Color::Yellow),
-                bg: None,
-                bold: false,
-            },
-        );
-        let palette = SectionPaletteDef {
-            extra: palette_extras,
-            ..Default::default()
-        };
-
-        let resolved = ComputedSectionTheme::from_palette(&palette, &default);
-        assert_eq!(
-            resolved.extra.get("node_link").unwrap().fg,
-            Some(Color::Cyan)
-        );
-        assert_eq!(
-            resolved.extra.get("node_file").unwrap().fg,
-            Some(Color::Yellow)
-        );
-    }
-
-    #[test]
-    fn theme_file_resolves_defaults_overrides_and_extras() {
+    fn partial_theme_file_preserves_builtin_defaults_and_applies_overrides() {
         let yaml = r##"
-tabbar:
-  text: { fg: "#009999" }
-  highlight: { fg: "#2ecc71" }
-popup:
-  border: { fg: "#006666" }
-  text: { fg: "#2ecc71" }
-default:
-  border: { fg: "#00cc99" }
-  highlight: { fg: "#ffffff", bg: "#123456", bold: true }
 connections:
   border: { fg: "#00ff00" }
+file:
+  border: { fg: "#112233" }
 proxies:
-  node_link: { fg: "#64b496" }
-  node_file: { fg: "#dcdcdc" }
+  node_link: { fg: "#123456" }
 "##;
         let file: ThemeFile = serde_yml::from_str(yaml).unwrap();
-        let theme = Theme::try_from(file).unwrap();
+        let theme = Theme::from(file);
+        let builtin = build_default_theme();
 
-        let conn = theme.section("connections");
-        assert_eq!(conn.border.fg, Some(Color::Rgb(0, 255, 0)));
-        assert!(conn.highlight.add_modifier.contains(Modifier::BOLD));
+        // Omitted tabbar, popup, finder, and untouched fields retain built-in defaults!
+        assert_eq!(theme.tabbar, builtin.tabbar);
+        assert_eq!(theme.popup, builtin.popup);
+        assert_eq!(theme.finder, builtin.finder);
+        assert_eq!(theme.logs, builtin.logs);
 
-        let logs = theme.section("logs");
-        assert_eq!(logs.border.fg, Some(Color::Rgb(0, 204, 153)));
+        assert_eq!(theme.connections.border.fg, Some(Color::Rgb(0, 255, 0)));
+        assert_eq!(theme.connections.highlight, builtin.connections.highlight);
 
-        let proxies = theme.section("proxies");
+        assert_eq!(theme.file.border.fg, Some(Color::Rgb(0x11, 0x22, 0x33)));
         assert_eq!(
-            proxies.extra.get("node_link").unwrap().fg,
-            Some(Color::Rgb(100, 180, 150))
+            theme.proxies.node_link.fg,
+            Some(Color::Rgb(0x12, 0x34, 0x56))
         );
-        assert_eq!(
-            proxies.extra.get("node_file").unwrap().fg,
-            Some(Color::Rgb(220, 220, 220))
-        );
-
-        let file_sec = theme.section("file");
-        assert_eq!(file_sec.border.fg, Some(Color::Rgb(0, 204, 153)));
-        assert_eq!(file_sec.highlight.bg, Some(Color::Rgb(0x12, 0x34, 0x56)));
+        assert_eq!(theme.proxies.node_file, builtin.proxies.node_file);
+        assert_eq!(theme.proxies.node_tcp, builtin.proxies.node_tcp);
+        assert_eq!(theme.proxies.node_udp, builtin.proxies.node_udp);
     }
 
     #[test]
-    #[should_panic(expected = "unknown theme section")]
-    fn unknown_section_panics() {
-        let theme = build_default_theme();
-        theme.section("nonexistent");
+    fn rejects_unknown_fields_and_non_mapping_core_sections() {
+        assert!(serde_yml::from_str::<ThemeFile>("unknown_section: {}").is_err());
+        assert!(serde_yml::from_str::<ThemeFile>("default:\n  title: { fg: red }\n").is_err());
+        assert!(
+            serde_yml::from_str::<ThemeFile>("default:\n  bogus_style: { fg: red }\n").is_err()
+        );
+
+        let bad_core: serde_yml::Mapping = serde_yml::from_str("mihomo: 123\n").unwrap();
+        assert!(parse_theme_for_core(bad_core, CoreType::Mihomo).is_err());
+    }
+
+    #[test]
+    fn reference_default_theme_yaml_matches_builtin_default_theme() {
+        let raw = include_str!("../../contrib/default_configs/default_theme.yaml");
+        let mapping: serde_yml::Mapping = serde_yml::from_str(raw).unwrap();
+        let parsed = parse_theme_for_core(mapping, CoreType::Mihomo).unwrap();
+        assert_eq!(parsed, build_default_theme());
     }
 }

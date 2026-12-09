@@ -107,7 +107,7 @@ impl Page for Status {
         _cx: &RenderCx<'_>,
     ) {
         let block = Block::bordered()
-            .border_style(Theme::get().section("status").border)
+            .border_style(Theme::get().status.border)
             .title(Self::TITLE);
         let mut lines: Vec<String> = vec![];
         if let Some(ref ver) = self.version {

@@ -164,7 +164,7 @@ mod tests {
         let (tx, _rx) = crate::tui::bus::UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let mut commands = crate::tui::commands::Commands::new_for_test(
-            std::sync::Arc::new(Err("no scripts".into())),
+            crate::scripts::ScriptConfig::test_config(),
             tx,
             client,
         );

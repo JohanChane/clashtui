@@ -210,8 +210,7 @@ impl Page for Template {
         let visible =
             super::apply_finder_target(&self.items, &self.filter, &mut self.jump_target, state);
 
-        let theme = Theme::get();
-        let section = theme.section("file");
+        let section = &Theme::get().file;
         let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
         let unfocused_highlight = Style::new();
 

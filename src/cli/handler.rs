@@ -49,7 +49,7 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
             let profiles: Vec<_> = if let Some(filter) = &type_filter {
                 profiles
                     .into_iter()
-                    .filter(|pf| filter.matches(&pf.dtype))
+                    .filter(|pf| filter.matches(&pf.kind))
                     .collect()
             } else {
                 profiles
@@ -64,10 +64,23 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 return Ok(());
             }
 
-            let no_pp_override = without_proxyprovider.then_some(true);
+            let current_name = crate::functions::file::profile::db::get_current().map(|pf| pf.name);
+            if without_proxyprovider
+                && !profiles
+                    .iter()
+                    .any(|pf| current_name.as_deref() == Some(pf.name.as_str()))
+            {
+                bail!(
+                    "--without-proxyprovider only applies to the active profile; select it first or toggle no_pp in TUI"
+                );
+            }
+
             let mut failures: Vec<String> = Vec::new();
             for pf in profiles {
                 let pf_name = pf.name.clone();
+                let no_pp_override = (without_proxyprovider
+                    && current_name.as_deref() == Some(pf_name.as_str()))
+                .then_some(true);
                 println!("Updating profile: {pf_name}");
                 match crate::functions::file::profile::update_profile(
                     pf,
@@ -138,7 +151,7 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
             let pfs = crate::functions::file::profile::db::get_all();
             let mut pfs: Vec<_> = if let Some(filter) = &type_filter {
                 pfs.into_iter()
-                    .filter(|pf| filter.matches(&pf.dtype))
+                    .filter(|pf| filter.matches(&pf.kind))
                     .collect()
             } else {
                 pfs
@@ -159,7 +172,7 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                     println!(
                         "{}: {}",
                         pf.name,
-                        pf.dtype.get_domain().as_deref().unwrap_or("Unknown")
+                        pf.kind.get_domain().as_deref().unwrap_or("Unknown")
                     );
                 }
             }
@@ -209,7 +222,7 @@ fn handle_service(command: ServiceCommand) -> Result<()> {
         ServiceCommand::Status => {
             let core = CONFIG.current_core();
             let report = crate::functions::service::status_current()?;
-            println!("{}: {}", core.id(), report.state.as_str());
+            println!("{core}: {}", report.state.as_str());
             Ok(())
         }
     }

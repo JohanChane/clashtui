@@ -77,54 +77,38 @@ impl Job {
 
     fn execute(
         self,
-        scripts_config: &std::result::Result<ScriptConfig, String>,
+        scripts_config: &ScriptConfig,
         sections: &[CoreSection; 2],
         term: &TerminalClient,
         cancel: &CancelToken,
     ) -> CommandEvent {
         let cancel_flag = cancel.flag();
-        let scripts_ref = || {
-            scripts_config
-                .as_ref()
-                .map_err(|error| anyhow::anyhow!("{error}"))
-        };
         match self {
             Self::SwitchCore(src, dst) => {
                 let section = &sections[src.index()];
-                let result = match scripts_config.as_ref() {
-                    Ok(config) => service::switch_core(
-                        src,
-                        &cancel_flag,
-                        |request| {
-                            let action_id = request.id().to_owned();
-                            service::execute_script_in(
-                                config,
-                                src,
-                                section,
-                                request,
-                                &cancel_flag,
-                                |mode, spec| run(term, src, &action_id, mode, spec, cancel),
-                            )
-                        },
-                        || crate::config::CONFIG.switch_next_core(dst),
-                    ),
-                    Err(script_error) => service::switch_core_without_scripts(
-                        src,
-                        script_error,
-                        &cancel_flag,
-                        service::core_api_running,
-                        || crate::config::CONFIG.switch_next_core(dst),
-                    ),
-                };
+                let result = service::switch_core(
+                    src,
+                    &cancel_flag,
+                    |request| {
+                        let action_id = request.id().to_owned();
+                        service::execute_script_in(
+                            scripts_config,
+                            src,
+                            section,
+                            request,
+                            &cancel_flag,
+                            |mode, spec| run(term, src, &action_id, mode, spec, cancel),
+                        )
+                    },
+                    || crate::config::CONFIG.switch_next_core(dst),
+                );
                 CommandEvent::CoreSwitched { src, dst, result }
             }
             Self::Script(core, request) => {
                 let section = &sections[core.index()];
                 let query = matches!(request, ActionRequest::Status);
                 let changes_service = matches!(request, ActionRequest::Run(_))
-                    && scripts_config
-                        .as_ref()
-                        .is_ok_and(|config| config.refreshes_core(core, request.id()));
+                    && scripts_config.refreshes_core(core, request.id());
                 let target = ScriptTarget {
                     core,
                     id: request.id().to_owned(),
@@ -132,16 +116,14 @@ impl Job {
                     copy: matches!(request, ActionRequest::Copy(_)),
                     changes_service,
                 };
-                let result = scripts_ref().and_then(|config| {
-                    service::execute_script_in(
-                        config,
-                        core,
-                        section,
-                        request,
-                        &cancel_flag,
-                        |mode, spec| run(term, core, &target.id, mode, spec, cancel),
-                    )
-                });
+                let result = service::execute_script_in(
+                    scripts_config,
+                    core,
+                    section,
+                    request,
+                    &cancel_flag,
+                    |mode, spec| run(term, core, &target.id, mode, spec, cancel),
+                );
                 if query {
                     CommandEvent::Status {
                         core,
@@ -178,7 +160,7 @@ impl Job {
                 let section = &sections[core.index()];
                 let result = service::reload_core_if_running(
                     core,
-                    scripts_config.as_ref().map_err(String::as_str),
+                    scripts_config,
                     &out_path,
                     &cancel_flag,
                     |config, request| {
@@ -211,7 +193,7 @@ struct Active {
 }
 
 pub struct Commands {
-    scripts: Arc<std::result::Result<ScriptConfig, String>>,
+    scripts: Arc<ScriptConfig>,
     sections: Arc<[CoreSection; 2]>,
     tx: UiTx,
     term: TerminalClient,
@@ -223,7 +205,7 @@ pub struct Commands {
 
 impl Commands {
     pub(in crate::tui) fn new(
-        scripts: Arc<std::result::Result<ScriptConfig, String>>,
+        scripts: Arc<ScriptConfig>,
         sections: [CoreSection; 2],
         tx: UiTx,
         term: TerminalClient,
@@ -243,7 +225,7 @@ impl Commands {
 
     #[cfg(test)]
     pub(in crate::tui) fn new_for_test(
-        scripts: Arc<std::result::Result<ScriptConfig, String>>,
+        scripts: Arc<ScriptConfig>,
         tx: UiTx,
         term: TerminalClient,
     ) -> Self {
@@ -254,10 +236,6 @@ impl Commands {
             term,
             CancelToken::new().unwrap(),
         )
-    }
-
-    pub fn has_scripts(&self) -> bool {
-        self.scripts.is_ok()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -449,8 +427,8 @@ pub(in crate::tui) fn present_action(
     };
     let output = scripts::check_process_output(display, process)?;
     let title = match &target.path {
-        Some(path) => format!("{}: {} ({})", target.core.id(), target.id, path.display()),
-        None => format!("{}: {}", target.core.id(), target.id),
+        Some(path) => format!("{}: {} ({})", target.core, target.id, path.display()),
+        None => format!("{}: {}", target.core, target.id),
     };
     let diagnostic = match display {
         OutputMode::Silent | OutputMode::ErrorOnly => return Ok(None),
@@ -503,11 +481,7 @@ mod tests {
     fn test_commands() -> (Commands, UiRx, Coordinator) {
         let (tx, rx) = UiBus::channel();
         let (coordinator, client) = Coordinator::new(tx.clone());
-        let commands = Commands::new_for_test(
-            Arc::new(Err("Scripts have not been initialized".into())),
-            tx,
-            client,
-        );
+        let commands = Commands::new_for_test(ScriptConfig::test_config(), tx, client);
         (commands, rx, coordinator)
     }
 
