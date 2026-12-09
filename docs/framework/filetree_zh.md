@@ -137,8 +137,7 @@ contrib/
 │   ├── coresrvctrl/                 # systemd / openrc / launchd / windows 服务控制脚本
 │   ├── clipboard/                   # 跨平台剪贴板与 OSC52 脚本（copy.sh / copy.ps1）
 │   └── files/                       # 默认文件编辑与目录打开脚本（open.sh / open.ps1）
-├── templates/                       # Mihomo 与 sing-box 示例配置模板
-└── themes/                          # 预设配色主题
+└── templates/                       # Mihomo 与 sing-box 示例配置模板
 
 installs/                            # Unix（install）与 Windows（install.ps1）安装/升级/卸载脚本
 tests/                               # 双核模板渲染、Profile 处理与 API 数据回归测试夹具

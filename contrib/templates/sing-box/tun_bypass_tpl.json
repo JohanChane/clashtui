@@ -1,7 +1,7 @@
 {
   "log": {
     "disabled": false,
-    "level": "error",
+    "level": "info",
     "timestamp": true
   },
   "dns": {
@@ -20,26 +20,61 @@
     ],
     "rules": [
       {
+        "clash_mode": "Proxy",
+        "server": "remote"
+      },
+      {
+        "clash_mode": "Direct",
+        "server": "local"
+      },
+      {
         "rule_set": "geosite-geolocation-cn",
         "server": "local"
       },
       {
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "rule_set": "geosite-geolocation-!cn",
-            "invert": true
-          },
-          {
-            "rule_set": "geoip-cn"
-          }
-        ],
+        "rule_set": "geosite-geolocation-!cn",
+        "server": "remote"
+      },
+      {
+        "action": "evaluate",
+        "server": "remote"
+      },
+      {
+        "match_response": true,
+        "rule_set": "geoip-cn",
         "server": "local"
       }
     ],
     "strategy": "ipv4_only"
   },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "store_dns": true
+    },
+    "clash_api": {
+      "default_mode": "Rule",
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "dashboard",
+      "secret": ""
+    }
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "address": [
+        "172.18.0.1/30"
+      ],
+      "auto_route": true,
+      "strict_route": true
+    },
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 2080
+    }
+  ],
   "outbounds": [
     {
       "type": "selector",
@@ -90,6 +125,14 @@
           }
         ],
         "action": "hijack-dns"
+      },
+      {
+        "clash_mode": "Direct",
+        "outbound": "direct"
+      },
+      {
+        "clash_mode": "Proxy",
+        "outbound": "Entry"
       },
       {
         "ip_is_private": true,
@@ -151,11 +194,5 @@
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
       }
     ]
-  },
-  "experimental": {
-    "cache_file": {
-      "enabled": true,
-      "store_rdrc": true
-    }
   }
 }

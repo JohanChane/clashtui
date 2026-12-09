@@ -645,38 +645,27 @@ mod actions {
 
         let mut pp_urls: Vec<(String, String)> = Vec::new();
 
-        if let Ok(groups) = crate::functions::file::template::read_profile_ppg(&name) {
-            for providers in groups.values() {
-                for (pp_name, pp_url) in providers {
-                    if !pp_urls.iter().any(|(_, u)| u == pp_url) {
-                        pp_urls.push((pp_name.clone(), pp_url.clone()));
+        if let Some(ref p) = pf {
+            if let Ok(groups) =
+                crate::functions::file::template::read_profile_ppg_for_core(p.core, &name)
+            {
+                for providers in groups.values() {
+                    for (pp_name, pp_url) in providers {
+                        if !pp_urls.iter().any(|(_, u)| u == pp_url) {
+                            pp_urls.push((pp_name.clone(), pp_url.clone()));
+                        }
                     }
                 }
             }
-        }
 
-        if let Some(ref p) = pf {
-            let path = p.local_path();
             if p.core == crate::config::CoreType::Mihomo {
+                let path = p.local_path();
                 if let Ok(content) = std::fs::read_to_string(&path)
                     && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
                 {
                     for resource in mapping.extract(&[ResourceSection::ProxyProvider]) {
                         if !pp_urls.iter().any(|(_, u)| u == &resource.url) {
                             pp_urls.push((resource.name.clone(), resource.url.clone()));
-                        }
-                    }
-                }
-            } else if let Ok(content) = std::fs::read_to_string(&path)
-                && let Ok(mapping) = serde_json::from_str::<serde_json::Value>(&content)
-                && let Some(pp_map) = mapping.get("proxy-providers")
-                && let Some(obj) = pp_map.as_object()
-            {
-                for (pp_name, pp_val) in obj {
-                    if let Some(pp_url) = pp_val.get("url").and_then(|v| v.as_str()) {
-                        let url = pp_url.to_string();
-                        if !pp_urls.iter().any(|(_, u)| u == &url) {
-                            pp_urls.push((pp_name.clone(), url));
                         }
                     }
                 }
@@ -782,17 +771,17 @@ impl Profile {
 
 fn display_duration(t: std::time::Duration) -> String {
     use std::time::Duration;
-    if t.is_zero() {
-        "Just Now".to_string()
-    } else if t < Duration::from_secs(60 * 59) {
-        let min = t.as_secs() / 60;
-        format!("In {} mins", min + 1)
+    if t < Duration::from_secs(60) {
+        "just now".to_string()
+    } else if t < Duration::from_secs(3600) {
+        let mins = t.as_secs() / 60;
+        format!("{mins} mins ago")
     } else if t < Duration::from_secs(3600 * 24) {
-        let hou = t.as_secs() / 3600;
-        format!("In {hou} hours")
+        let hours = t.as_secs() / 3600;
+        format!("{hours} hours ago")
     } else {
-        let day = t.as_secs() / (3600 * 24);
-        format!("In about {day} days")
+        let days = t.as_secs() / (3600 * 24);
+        format!("{days} days ago")
     }
 }
 
@@ -962,6 +951,22 @@ mod tests {
                 "[bak] pp.example.com".to_owned(),
                 "  [Used: 5.0 MB / unlimited]".to_owned(),
             ]
+        );
+    }
+
+    #[test]
+    fn display_duration_formats_past_elapsed_times() {
+        use std::time::Duration;
+        assert_eq!(display_duration(Duration::ZERO), "just now");
+        assert_eq!(display_duration(Duration::from_secs(59)), "just now");
+        assert_eq!(display_duration(Duration::from_secs(60)), "1 mins ago");
+        assert_eq!(display_duration(Duration::from_secs(3599)), "59 mins ago");
+        assert_eq!(display_duration(Duration::from_secs(3600)), "1 hours ago");
+        assert_eq!(display_duration(Duration::from_secs(86399)), "23 hours ago");
+        assert_eq!(display_duration(Duration::from_secs(86400)), "1 days ago");
+        assert_eq!(
+            display_duration(Duration::from_secs(86400 * 5)),
+            "5 days ago"
         );
     }
 }

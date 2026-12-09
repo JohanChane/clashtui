@@ -172,11 +172,17 @@ impl Page for SettingsContent {
                         .spawn_at(cx);
                     }
                     SettingsOp::AllowLan => {
-                        let new_val = !self.allow_lan;
+                        if cx.monitor().status().ready().is_err() {
+                            return;
+                        }
+                        let prev_val = self.allow_lan;
+                        let new_val = !prev_val;
                         self.allow_lan = new_val;
                         async move {
                             if monitor.status().ready().is_err() {
-                                return do_nothing();
+                                return wrapper(move |c: &mut SettingsContent| {
+                                    c.allow_lan = prev_val;
+                                });
                             }
                             let payload = serde_json::json!({"allow-lan": new_val}).to_string();
                             let ui_bg = ui.clone();
@@ -192,7 +198,7 @@ impl Page for SettingsContent {
                                 Err(e) => {
                                     Confirm::err(&ui, e);
                                     wrapper(move |c: &mut SettingsContent| {
-                                        c.allow_lan = !new_val;
+                                        c.allow_lan = prev_val;
                                     })
                                 }
                             }
@@ -200,11 +206,17 @@ impl Page for SettingsContent {
                         .spawn_at(cx);
                     }
                     SettingsOp::TunEnable => {
-                        let new_val = !self.tun_enable;
+                        if cx.monitor().status().ready().is_err() {
+                            return;
+                        }
+                        let prev_val = self.tun_enable;
+                        let new_val = !prev_val;
                         self.tun_enable = new_val;
                         async move {
                             if monitor.status().ready().is_err() {
-                                return do_nothing();
+                                return wrapper(move |c: &mut SettingsContent| {
+                                    c.tun_enable = prev_val;
+                                });
                             }
                             let payload =
                                 serde_json::json!({"tun": {"enable": new_val}}).to_string();
@@ -221,7 +233,7 @@ impl Page for SettingsContent {
                                 Err(e) => {
                                     Confirm::err(&ui, e);
                                     wrapper(move |c: &mut SettingsContent| {
-                                        c.tun_enable = !new_val;
+                                        c.tun_enable = prev_val;
                                     })
                                 }
                             }
@@ -603,5 +615,30 @@ mod tests {
             .try_recv()
             .expect("SelectPopup should be pushed to UiBus");
         assert!(matches!(msg, UiMsg::Popup(_)));
+    }
+
+    #[tokio::test]
+    async fn offline_monitor_does_not_flip_allow_lan_or_tun_enable() {
+        let (tx, _rx) = UiBus::channel();
+        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
+        let mut commands = crate::tui::commands::Commands::new_for_test(
+            Arc::new(Err("no scripts".into())),
+            tx.clone(),
+            client,
+        );
+        let content = SettingsContent {
+            ops: vec![SettingsOp::AllowLan, SettingsOp::TunEnable],
+            allow_lan: false,
+            tun_enable: true,
+            ..Default::default()
+        };
+        let mut host = crate::tui::page::Host::new(content, tx, MonitorView::default());
+        host.handle_action(Action::MoveDown, &mut commands);
+        host.handle_action(Action::Execute, &mut commands);
+        assert!(!host.page().allow_lan);
+
+        host.handle_action(Action::MoveDown, &mut commands);
+        host.handle_action(Action::Execute, &mut commands);
+        assert!(host.page().tun_enable);
     }
 }

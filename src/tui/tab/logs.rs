@@ -232,6 +232,7 @@ impl Default for Logs {
             buffer: LogBuffer::new(),
             jump_target: None,
             error: None,
+            unsupported_error: None,
             filter: Filter::default(),
             control: Arc::new((Mutex::new(LogControl::default()), Condvar::new())),
             ws_pending: None,
@@ -244,6 +245,7 @@ struct Logs {
     buffer: LogBuffer,
     jump_target: Option<u64>,
     error: Option<String>,
+    unsupported_error: Option<String>,
     filter: Filter,
     control: Arc<(Mutex<LogControl>, Condvar)>,
     ws_pending: Option<Arc<Mutex<Vec<LogEntry>>>>,
@@ -337,6 +339,36 @@ fn read_log_messages(
     }
 }
 
+fn build_ws_logs_request(
+    controller: &str,
+    secret: Option<&str>,
+    level: &str,
+) -> Result<tungstenite::http::Request<()>, String> {
+    use tungstenite::client::IntoClientRequest;
+    use tungstenite::http::header::{AUTHORIZATION, HeaderValue};
+
+    if controller.starts_with("https://") {
+        return Err(format!(
+            "HTTPS external-controller '{controller}' is not supported for WebSocket logs; only plain http:// controllers are supported"
+        ));
+    }
+    let addr = controller
+        .strip_prefix("http://")
+        .unwrap_or(controller)
+        .trim_end_matches('/');
+    let url_str = format!("ws://{addr}/logs?level={level}");
+    let mut request = url_str
+        .as_str()
+        .into_client_request()
+        .map_err(|e| format!("Invalid WebSocket log URL '{url_str}': {e}"))?;
+    if let Some(s) = secret.filter(|s| !s.is_empty()) {
+        let value = HeaderValue::from_str(&format!("Bearer {s}"))
+            .map_err(|e| format!("Invalid secret for Authorization header: {e}"))?;
+        request.headers_mut().insert(AUTHORIZATION, value);
+    }
+    Ok(request)
+}
+
 fn spawn_ws_logs(
     controller: String,
     secret: Option<String>,
@@ -346,18 +378,6 @@ fn spawn_ws_logs(
     ui: UiTx,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let ws_scheme = if controller.starts_with("https") {
-            "wss"
-        } else {
-            "ws"
-        };
-        // Strip http(s):// prefix and trailing slash if any
-        let addr = controller
-            .strip_prefix("http://")
-            .or_else(|| controller.strip_prefix("https://"))
-            .unwrap_or(&controller)
-            .trim_end_matches('/');
-
         let (lock, cvar) = &*control;
         loop {
             let current_level = {
@@ -377,13 +397,16 @@ fn spawn_ws_logs(
                 continue;
             }
 
-            let url_str = if let Some(ref s) = secret {
-                format!("{ws_scheme}://{addr}/logs?token={s}&level={current_level}")
-            } else {
-                format!("{ws_scheme}://{addr}/logs?level={current_level}")
-            };
+            let request =
+                match build_ws_logs_request(&controller, secret.as_deref(), &current_level) {
+                    Ok(req) => req,
+                    Err(msg) => {
+                        log::error!("{msg}");
+                        return;
+                    }
+                };
 
-            match tungstenite::connect(&url_str) {
+            match tungstenite::connect(request) {
                 Ok((mut ws, _)) => {
                     // Short read timeout keeps pause/hide/level/shutdown transitions responsive.
                     if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_mut() {
@@ -606,6 +629,15 @@ impl Logs {
         let pending = Arc::new(Mutex::new(Vec::new()));
         self.ws_pending = Some(Arc::clone(&pending));
         let controller = CONFIG.controller_for_core().to_owned();
+        if controller.starts_with("https://") {
+            let msg = format!(
+                "HTTPS external-controller '{controller}' is not supported for WebSocket logs; only plain http:// controllers are supported"
+            );
+            log::error!("{msg}");
+            self.unsupported_error = Some(msg.clone());
+            self.error = Some(msg);
+            return;
+        }
         let secret = CONFIG.secret_for_core().map(|s| s.to_owned());
         self.control.0.lock().unwrap().ready = monitor.status().ready().is_ok();
         let control = Arc::clone(&self.control);
@@ -639,6 +671,12 @@ impl Logs {
     /// When unavailable, clear logs and set `ready = false`; when ready, wake the worker.
     fn check_core(&mut self, monitor: &MonitorView) {
         let (lock, cvar) = &*self.control;
+        if let Some(ref msg) = self.unsupported_error {
+            lock.lock().unwrap().ready = false;
+            cvar.notify_all();
+            self.error = Some(msg.clone());
+            return;
+        }
         if let Err(reason) = monitor.status().ready() {
             lock.lock().unwrap().ready = false;
             cvar.notify_all();
@@ -1253,6 +1291,31 @@ mod tests {
         assert_eq!(
             entries.last().unwrap().payload,
             format!("m{}", LOG_BUFFER_SIZE + 24)
+        );
+    }
+
+    #[test]
+    fn ws_request_rejects_https_and_passes_secret_via_authorization_header() {
+        let err = build_ws_logs_request("https://127.0.0.1:9090", None, "info").unwrap_err();
+        assert!(err.contains("plain http://"));
+
+        let req = build_ws_logs_request(
+            "http://127.0.0.1:9090/",
+            Some("sec&ret=1?#/token"),
+            "warning",
+        )
+        .unwrap();
+        assert_eq!(
+            req.uri().to_string(),
+            "ws://127.0.0.1:9090/logs?level=warning"
+        );
+        assert_eq!(
+            req.headers()
+                .get(tungstenite::http::header::AUTHORIZATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "Bearer sec&ret=1?#/token"
         );
     }
 }

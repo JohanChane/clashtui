@@ -104,9 +104,9 @@ mihomo:
       dtype: !File
       no_pp: false
       update_with_proxy: false
-    common_tpl.yaml.tpl:    # Template Profile 名称以 `.tpl` 结尾
+    generic_tpl.yaml.tpl:   # Template Profile 名称以 `.tpl` 结尾
       dtype: !Template
-        template: common_tpl.yaml
+        template: generic_tpl.yaml
       no_pp: false
       update_with_proxy: false
 ```

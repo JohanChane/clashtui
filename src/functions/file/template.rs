@@ -239,10 +239,6 @@ fn read_shared_template_ppg(core: CoreType) -> anyhow::Result<ProxyProviderGroup
 }
 
 /// Read `clashtui.proxy_provider_groups` from a generated profile file in `profiles/`.
-pub fn read_profile_ppg(profile_name: &str) -> anyhow::Result<ProxyProviderGroups> {
-    read_profile_ppg_for_core(CONFIG.current_core(), profile_name)
-}
-
 pub fn read_profile_ppg_for_core(
     core: CoreType,
     profile_name: &str,

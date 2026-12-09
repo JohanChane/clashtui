@@ -316,8 +316,7 @@ prepare_contrib() {
 validate_contrib() {
   local directory="$1" selection="$2" scope="$3" backend="$4" templates="$5"
   local resource core extension suffix=
-  for resource in default_configs/default_keymap.yaml default_configs/default_theme.yaml \
-    default_configs/template_proxy_providers.yaml \
+  for resource in default_configs/template_proxy_providers.yaml \
     scripts/lib/clashtui.sh \
     "scripts/coresrvctrl/$backend/service.sh" scripts/unix.json \
     scripts/clipboard/copy.sh scripts/files/open.sh; do
@@ -460,9 +459,6 @@ install_user_config() {
   config=$(user_config_dir)
   directory=$(installation_dir "$scope" "$backend")
   render_config "$directory" > "$work/config.yaml"
-  for resource in default_keymap.yaml default_theme.yaml; do
-    publish_file "$contrib/default_configs/$resource" "$config/$resource" 644 user
-  done
   publish_file "$contrib/scripts/lib/clashtui.sh" "$config/scripts/lib/clashtui.sh" 644 user
   publish_file "$contrib/scripts/coresrvctrl/$backend/service.sh" "$config/scripts/coresrvctrl/$backend/service.sh" 755 user
   for resource in clipboard/copy.sh files/open.sh; do
@@ -491,11 +487,14 @@ install_core_config() {
 }
 
 install_templates() {
-  local core="$1" contrib="$2" file destination
+  local core="$1" contrib="$2" file destination target
   destination="$(user_config_dir)/$core/templates"
   for file in "$contrib/templates/$core/"*; do
     [ -f "$file" ] || continue
-    publish_file "$file" "$destination/$(basename "$file")" 644 user
+    target="$destination/$(basename "$file")"
+    if [ ! -e "$target" ]; then
+      publish_file "$file" "$target" 644 user
+    fi
   done
 }
 
@@ -838,10 +837,16 @@ uninstall_project() {
     # Preserve core configs and backups so uninstall does not discard profiles.
     as_scope "$scope" rm -f "$directory/$core/$core"
   done
-  if [ "$scope" = system ]; then remove_owned_link /usr/local/bin/clashtui "$directory/bin/clashtui" system; fi
-  as_scope "$scope" rm -f "$directory/bin/clashtui"
-  reload_services "$scope" "$backend"
-  log_info "Uninstalled $selection and ClashTui; configs, backups, logs, and system accounts are preserved."
+  if [ "$selection" = all ] || { [ ! -f "$directory/mihomo/mihomo" ] && [ ! -f "$directory/sing-box/sing-box" ]; }; then
+    if [ "$scope" = system ]; then remove_owned_link /usr/local/bin/clashtui "$directory/bin/clashtui" system; fi
+    as_scope "$scope" rm -f "$directory/bin/clashtui"
+    as_scope "$scope" rmdir "$directory/bin" "$directory" 2>/dev/null || true
+    reload_services "$scope" "$backend"
+    log_info "Uninstalled $selection and ClashTui; configs, backups, logs, and system accounts are preserved."
+  else
+    reload_services "$scope" "$backend"
+    log_info "Uninstalled $selection; ClashTui, remaining core, configs, backups, logs, and system accounts are preserved."
+  fi
 }
 
 main() (

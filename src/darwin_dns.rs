@@ -842,7 +842,7 @@ mod tests {
     #[test]
     fn repo_singbox_template_and_no_tun_override_behave_as_expected() {
         let tpl: Value = serde_json::from_str(include_str!(
-            "../contrib/templates/sing-box/v1.12-tun_common_tpl.json"
+            "../contrib/templates/sing-box/tun_common_tpl.json"
         ))
         .unwrap();
         assert_eq!(
