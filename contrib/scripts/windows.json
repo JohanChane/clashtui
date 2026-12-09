@@ -229,6 +229,7 @@
           "Bypass",
           "-File",
           "${root}/clipboard/copy.ps1",
+          "-Backend",
           "auto"
         ],
         "output": "raw_stdout",

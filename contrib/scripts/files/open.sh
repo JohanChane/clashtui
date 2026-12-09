@@ -1,21 +1,18 @@
 #!/bin/sh
 # Open an absolute file or directory path with the desktop's default application.
+# Usage: open.sh --path PATH
 set -eu
-if [ "$#" -ne 1 ] || [ -z "$1" ]; then
-    echo 'Usage: open.sh PATH' >&2
-    exit 2
-fi
-case "$1" in
-    /*) ;;
-    *) echo 'open.sh: PATH must be absolute' >&2; exit 2 ;;
-esac
+
+. "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/..}/lib/clashtui.sh"
+
+parse_open_args "$@"
+
 case "$(uname -s)" in
-    Darwin) exec open "$1" ;;
+    Darwin) exec open "$target_path" ;;
     *)
         if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-            echo 'No desktop session; configure edit_file/open_dir with interactive: true for a terminal tool' >&2
-            exit 1
+            fail 'No desktop session; configure edit_file/open_dir with mode: "interactive" for a terminal tool'
         fi
-        exec xdg-open "$1"
+        exec xdg-open "$target_path"
         ;;
 esac
