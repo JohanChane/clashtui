@@ -2,58 +2,14 @@
 use crate::{
     command::{self, CommandResult, CommandSpec, ProcessOutput},
     config::{CoreSection, CoreType, database::Profile},
-    scripts::{
-        self, ActionRequest, ActionResult, ExecPhase, OutputMode, ScriptConfig, StatusReport,
-    },
-    service::{self, CoreReloadOutcome},
+    scripts::{self, ActionRequest, ActionResult, ExecPhase, OutputMode, ScriptConfig},
+    service,
 };
 use anyhow::{Result, ensure};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    thread,
-};
+use std::{path::Path, sync::Arc, thread};
 
-use super::bus::{UiMsg, UiRx, UiTx};
+use super::event::{CommandEvent, ScriptTarget, UiMsg, UiRx, UiTx};
 use super::term::{CancelToken, TerminalClient};
-
-#[derive(Debug)]
-pub struct ScriptTarget {
-    pub core: CoreType,
-    pub id: String,
-    pub path: Option<PathBuf>,
-    pub copy: bool,
-    pub changes_service: bool,
-}
-
-#[derive(Debug)]
-pub enum CommandEvent {
-    Script {
-        target: ScriptTarget,
-        result: Result<ActionResult>,
-    },
-    Status {
-        core: CoreType,
-        result: Result<StatusReport>,
-    },
-    Checked {
-        name: String,
-        result: Result<()>,
-    },
-    CoreSwitched {
-        src: CoreType,
-        dst: CoreType,
-        result: Result<()>,
-    },
-    ProfileApplied {
-        core: CoreType,
-        saved: bool,
-        result: Result<CoreReloadOutcome>,
-    },
-    Failed {
-        error: String,
-    },
-}
 
 enum Job {
     Script(CoreType, ActionRequest),
@@ -191,7 +147,7 @@ struct Active {
     worker: thread::JoinHandle<()>,
 }
 
-pub struct Commands {
+pub(in crate::tui) struct Commands {
     scripts: Arc<ScriptConfig>,
     sections: Arc<[CoreSection; 2]>,
     tx: UiTx,
@@ -203,7 +159,7 @@ pub struct Commands {
 }
 
 impl Commands {
-    pub(in crate::tui) fn new(
+    pub fn new(
         scripts: Arc<ScriptConfig>,
         sections: [CoreSection; 2],
         tx: UiTx,
@@ -223,17 +179,13 @@ impl Commands {
     }
 
     #[cfg(test)]
-    pub(in crate::tui) fn new_for_test(
-        scripts: Arc<ScriptConfig>,
-        tx: UiTx,
-        term: TerminalClient,
-    ) -> Self {
+    pub fn new_for_test(scripts: Arc<ScriptConfig>, tx: UiTx, term: TerminalClient) -> Self {
         Self::new(
             scripts,
             [CoreSection::default(), CoreSection::default()],
             tx,
             term,
-            CancelToken::new().unwrap(),
+            CancelToken::new(),
         )
     }
 
@@ -242,46 +194,41 @@ impl Commands {
     }
 
     pub fn submit(&mut self, core: CoreType, request: ActionRequest) -> Result<()> {
-        self.enqueue(Job::Script(core, request))
+        self.enqueue(Job::Script(core, request), false)
     }
 
     pub fn switch_core(&mut self, src: CoreType, dst: CoreType) -> Result<()> {
         ensure!(src != dst, "Already using {dst}");
-        self.enqueue(Job::SwitchCore(src, dst))
+        self.enqueue(Job::SwitchCore(src, dst), false)
     }
 
     pub fn check_profile(&mut self, profile: Profile) -> Result<()> {
-        self.enqueue(Job::Check(profile))
+        self.enqueue(Job::Check(profile), false)
     }
 
     pub fn apply_profile(&mut self, profile: Profile, require_check: bool) -> Result<()> {
-        self.enqueue(Job::ApplyProfile {
-            profile,
-            require_check,
-        })
+        self.enqueue(
+            Job::ApplyProfile {
+                profile,
+                require_check,
+            },
+            false,
+        )
     }
 
     /// Re-apply an updated active profile: preempts a background `status_core` query immediately
     /// or queues in `pending_user` if another user command is active.
     pub fn apply_profile_background(&mut self, profile: Profile) -> Result<()> {
-        ensure!(!self.closing, "Commands are shutting down");
-        let job = Job::ApplyProfile {
-            profile,
-            require_check: false,
-        };
-        if let Some(active) = &mut self.active {
-            if active.query {
-                active.discard = true;
-                self.cancel.cancel();
-            }
-            self.pending_user = Some(job);
-            return Ok(());
-        }
-        self.start(job);
-        Ok(())
+        self.enqueue(
+            Job::ApplyProfile {
+                profile,
+                require_check: false,
+            },
+            true,
+        )
     }
 
-    fn enqueue(&mut self, job: Job) -> Result<()> {
+    fn enqueue(&mut self, job: Job, queue_if_busy: bool) -> Result<()> {
         ensure!(!self.closing, "Commands are shutting down");
         if let Some(active) = &mut self.active {
             if job.is_copy()
@@ -289,14 +236,18 @@ impl Commands {
             {
                 return Ok(());
             }
-            if active.query && !job.is_query() && self.pending_user.is_none() {
+            if active.query && !job.is_query() && (queue_if_busy || self.pending_user.is_none()) {
                 active.discard = true;
                 self.cancel.cancel();
                 self.pending_user = Some(job);
                 return Ok(());
             }
+            if queue_if_busy {
+                self.pending_user = Some(job);
+                return Ok(());
+            }
+            anyhow::bail!("Another command is running");
         }
-        ensure!(!self.is_busy(), "Another command is running");
         self.start(job);
         Ok(())
     }
@@ -328,7 +279,7 @@ impl Commands {
 
     /// Reap the finished worker when `UiMsg::CommandDone` arrives.
     /// Returns `None` if the worker was a preempted query whose result must be discarded.
-    pub(in crate::tui) fn finish(&mut self, event: CommandEvent) -> Option<CommandEvent> {
+    pub fn finish(&mut self, event: CommandEvent) -> Option<CommandEvent> {
         let active = self.active.take()?;
         let _ = active.worker.join();
         if active.discard {
@@ -340,7 +291,7 @@ impl Commands {
     }
 
     /// Launch any queued `pending_user` job after `App` has processed the prior `CommandEvent`.
-    pub(in crate::tui) fn start_pending(&mut self) {
+    pub fn start_pending(&mut self) {
         if !self.closing
             && self.active.is_none()
             && let Some(job) = self.pending_user.take()
@@ -359,9 +310,8 @@ impl Commands {
         self.cancel();
     }
 
-    /// Event-driven shutdown: cancels any in-flight command and waits on `UiRx` for completion
-    /// without polling sleeps.
-    pub(in crate::tui) async fn shutdown(&mut self, rx: &mut UiRx) {
+    /// Event-driven shutdown: cancels any in-flight command and waits on `UiRx` for completion.
+    pub async fn shutdown(&mut self, rx: &mut UiRx) {
         self.begin_shutdown();
         while self.is_busy() {
             match rx.recv().await {
@@ -413,15 +363,7 @@ pub(in crate::tui) fn present(
     target: &ScriptTarget,
     result: Result<ActionResult>,
 ) -> Result<Option<&'static str>> {
-    present_action(tx, target, result?)
-}
-
-pub(in crate::tui) fn present_action(
-    tx: &UiTx,
-    target: &ScriptTarget,
-    result: ActionResult,
-) -> Result<Option<&'static str>> {
-    let ActionResult::Completed { display, process } = result else {
+    let ActionResult::Completed { display, process } = result? else {
         return Ok(None);
     };
     let presented = scripts::forward_completed_output(display, process)?;
@@ -456,7 +398,8 @@ pub(in crate::tui) fn present_action(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::bus::UiBus;
+    use crate::scripts::StatusReport;
+    use crate::tui::event::UiBus;
     use crate::tui::term::Coordinator;
     use std::sync::mpsc;
 
@@ -507,7 +450,6 @@ mod tests {
                 commands.finish(event).is_none(),
                 "preempted report must not reach App"
             );
-            // Queued user job should now be active.
             assert!(commands.is_busy());
             commands.shutdown(&mut rx).await;
             assert!(!commands.is_busy());

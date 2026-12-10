@@ -1,11 +1,14 @@
-//! Shared case-insensitive list/table filter and visible-index cursor helpers.
+//! Shared case-insensitive list/table filter, visible-index cursor helpers, and `FilteredList`.
 
 use ratatui::widgets::{ListState, TableState};
+
+use crate::tui::page::ActionCx;
+use crate::tui::popup::prelude::{FzfFinder, Input};
 
 /// Case-insensitive substring filter storing both original text (for display) and pre-lowercased
 /// text (for fast matching).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Filter {
+pub(in crate::tui) struct Filter {
     raw: String,
     lower: String,
 }
@@ -69,15 +72,116 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorMove {
+pub(in crate::tui) enum CursorMove {
     Up,
     Down,
     First,
     Last,
 }
 
+/// Shared filter + `FzfFinder` jump state across all filterable list/table tabs.
+#[derive(Clone, Debug)]
+pub(in crate::tui) struct FilteredList<K = String> {
+    pub filter: Filter,
+    pub jump_target: Option<K>,
+}
+
+impl<K> Default for FilteredList<K> {
+    fn default() -> Self {
+        Self {
+            filter: Filter::default(),
+            jump_target: None,
+        }
+    }
+}
+
+impl<K> FilteredList<K> {
+    pub fn visible_indices<T>(
+        &self,
+        items: &[T],
+        matches: impl Fn(&Filter, &T) -> bool,
+    ) -> Vec<usize> {
+        visible_indices(items, |item| matches(&self.filter, item))
+    }
+
+    pub fn resolve_list_jump<T>(
+        &mut self,
+        items: &[T],
+        visible: &[usize],
+        state: &mut ListState,
+        key_eq: impl Fn(&T, &K) -> bool,
+    ) {
+        if let Some(target) = self.jump_target.take()
+            && let Some(src_idx) = items.iter().position(|item| key_eq(item, &target))
+            && let Some(vis_idx) = visible_position(visible, src_idx)
+        {
+            state.select(Some(vis_idx));
+        }
+        clamp_list_state(state, visible.len());
+    }
+
+    pub fn resolve_table_jump<T>(
+        &mut self,
+        items: &[T],
+        visible: &[usize],
+        state: &mut TableState,
+        key_eq: impl Fn(&T, &K) -> bool,
+    ) {
+        if let Some(target) = self.jump_target.take() {
+            let found = items
+                .iter()
+                .position(|item| key_eq(item, &target))
+                .and_then(|src_idx| visible_position(visible, src_idx));
+            state.select(found);
+        }
+    }
+
+    /// Open the modal `"Filter"` input prompt and apply the entered filter query if confirmed.
+    pub fn prompt_search<P: 'static>(cx: &mut ActionCx<'_, P>, slot: fn(&mut P) -> &mut Self)
+    where
+        K: 'static,
+    {
+        let ui = cx.ui().clone();
+        cx.spawn_opt(async move {
+            let text = Input::new()
+                .with_title("Filter".to_owned())
+                .send(&ui)
+                .await
+                .ok()?;
+            let filter = Filter::new(text);
+            Some(move |page: &mut P| slot(page).filter = filter)
+        });
+    }
+
+    /// Open `FzfFinder` over `(display_text, identity_key)` pairs and store the selected `K` in `jump_target`.
+    pub fn prompt_fzf<P: 'static>(
+        cx: &mut ActionCx<'_, P>,
+        title: impl Into<String>,
+        candidates: Vec<(String, K)>,
+        slot: fn(&mut P) -> &mut Self,
+    ) where
+        K: Send + 'static,
+    {
+        let title = title.into();
+        let (names, keys): (Vec<String>, Vec<K>) = candidates.into_iter().unzip();
+        let ui = cx.ui().clone();
+        cx.spawn(async move {
+            let selected = FzfFinder::new(names)
+                .with_title(title)
+                .send(&ui)
+                .await
+                .unwrap_or_default();
+            let target = selected.and_then(|pos| keys.into_iter().nth(pos));
+            move |page: &mut P| slot(page).jump_target = target
+        });
+    }
+}
+
 /// Collect source indices of items matching `predicate`.
-pub fn visible_indices<T>(items: &[T], mut predicate: impl FnMut(&T) -> bool) -> Vec<usize> {
+pub(in crate::tui) fn visible_indices<T>(
+    items: &[T],
+    mut predicate: impl FnMut(&T) -> bool,
+) -> Vec<usize> {
     items
         .iter()
         .enumerate()
@@ -86,13 +190,16 @@ pub fn visible_indices<T>(items: &[T], mut predicate: impl FnMut(&T) -> bool) ->
 }
 
 /// Locate a source index inside a sorted slice of visible indices.
-pub fn visible_position(visible: &[usize], source_index: usize) -> Option<usize> {
+pub(in crate::tui) fn visible_position(visible: &[usize], source_index: usize) -> Option<usize> {
     visible.iter().position(|&idx| idx == source_index)
 }
 
 /// Map a visible selection cursor back to its source index, clamping out-of-range selections to
 /// match ratatui's widget clamping when a list shrinks under the cursor.
-pub fn selected_visible_index(selected: Option<usize>, visible: &[usize]) -> Option<usize> {
+pub(in crate::tui) fn selected_visible_index(
+    selected: Option<usize>,
+    visible: &[usize],
+) -> Option<usize> {
     let idx = selected?;
     if visible.is_empty() {
         return None;
@@ -101,7 +208,10 @@ pub fn selected_visible_index(selected: Option<usize>, visible: &[usize]) -> Opt
 }
 
 /// Clamp a cursor selection to `0..visible_len`, auto-selecting `0` when non-empty.
-pub fn clamp_selection(selected: Option<usize>, visible_len: usize) -> Option<usize> {
+pub(in crate::tui) fn clamp_selection(
+    selected: Option<usize>,
+    visible_len: usize,
+) -> Option<usize> {
     if visible_len == 0 {
         None
     } else {
@@ -110,7 +220,7 @@ pub fn clamp_selection(selected: Option<usize>, visible_len: usize) -> Option<us
 }
 
 /// Compute the next visible selection after a cursor movement.
-pub fn move_selection(
+pub(in crate::tui) fn move_selection(
     selected: Option<usize>,
     visible_len: usize,
     direction: CursorMove,
@@ -127,19 +237,27 @@ pub fn move_selection(
     })
 }
 
-pub fn clamp_list_state(state: &mut ListState, visible_len: usize) {
+pub(in crate::tui) fn clamp_list_state(state: &mut ListState, visible_len: usize) {
     state.select(clamp_selection(state.selected(), visible_len));
 }
 
-pub fn clamp_table_state(state: &mut TableState, visible_len: usize) {
+pub(in crate::tui) fn clamp_table_state(state: &mut TableState, visible_len: usize) {
     state.select(clamp_selection(state.selected(), visible_len));
 }
 
-pub fn move_list_cursor(state: &mut ListState, visible_len: usize, direction: CursorMove) {
+pub(in crate::tui) fn move_list_cursor(
+    state: &mut ListState,
+    visible_len: usize,
+    direction: CursorMove,
+) {
     state.select(move_selection(state.selected(), visible_len, direction));
 }
 
-pub fn move_table_cursor(state: &mut TableState, visible_len: usize, direction: CursorMove) {
+pub(in crate::tui) fn move_table_cursor(
+    state: &mut TableState,
+    visible_len: usize,
+    direction: CursorMove,
+) {
     state.select(move_selection(state.selected(), visible_len, direction));
 }
 

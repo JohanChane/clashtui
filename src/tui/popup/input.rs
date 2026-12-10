@@ -7,8 +7,8 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
-pub struct Input {
-    pub buffer: String,
+pub(in crate::tui) struct Input {
+    pub(super) buffer: String,
     cursor: usize,
 }
 
@@ -82,15 +82,6 @@ impl Input {
     }
     pub fn with_title(self, title: String) -> MsgBuilder<Self> {
         MsgBuilder::new(self, title)
-    }
-    pub(in crate::tui) async fn prompt_filter(
-        ui: &UiTx,
-    ) -> Result<crate::tui::widget::filter::Filter, tokio::sync::oneshot::error::RecvError> {
-        Self::new()
-            .with_title("Filter".to_owned())
-            .send(ui)
-            .await
-            .map(crate::tui::widget::filter::Filter::new)
     }
 }
 

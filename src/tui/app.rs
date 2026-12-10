@@ -1,40 +1,46 @@
 mod actions;
-mod hub;
 
-use hub::Hub;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::*;
-pub(in crate::tui) use actions::{AppAction, km};
+pub(in crate::tui) use actions::{Action, AppAction, keymaps, load_keymaps};
 #[cfg(test)]
-pub(in crate::tui) use actions::{GlobalAction, TabTarget};
-use bus::{UiBus, UiMsg, UiTx};
+pub(in crate::tui) use actions::{default_keymaps, keymaps_from_config};
+use event::{
+    CommandEvent, CoreEvent, Event, FileEvent, LeaseRequest, ProbeOutcome, ScriptTarget,
+    SignalEvent, UiBus, UiMsg, UiTx,
+};
 use popup::{Confirm, PopUp};
-use std::sync::Arc;
-use tab::TuiTab;
+use tab::Tab;
 use widget::help::HelpPanel;
 
-const ANIMATION_RATE: std::time::Duration = std::time::Duration::from_millis(100);
-const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(4);
+const ANIMATION_RATE: Duration = Duration::from_millis(100);
+const NOTICE_DURATION: Duration = Duration::from_secs(4);
 const MAX_INPUT_BATCH: usize = 128;
+const LOGS_TAB_INDEX: usize = 4;
 
 enum MsgOutcome {
     None,
     #[cfg(unix)]
     FullRedraw,
-    Lease(term::LeaseRequest),
+    #[cfg(unix)]
+    Suspend,
+    Lease(LeaseRequest),
 }
 
-pub struct App {
+pub(in crate::tui) struct App {
     tx: UiTx,
-    hub: Hub,
+    tabs: [Tab; 7],
+    shown: usize,
     monitor: monitor::CoreMonitor,
     commands: commands::Commands,
-    notice: Option<(String, std::time::Instant)>,
-    last_spinner_step: std::time::Instant,
+    notice: Option<(String, Instant)>,
+    last_spinner_step: Instant,
     popup: PopUp,
     help: HelpPanel,
-    input: key::Matcher<'static>,
-    keymaps: &'static key::Keymaps,
+    input: key::Matcher<'static, Action>,
+    keymaps: &'static key::Keymaps<Action>,
     switched_core: Option<crate::config::CoreType>,
     quit: bool,
 }
@@ -46,16 +52,17 @@ impl App {
         monitor: monitor::CoreMonitor,
         commands: commands::Commands,
         tx: UiTx,
-        keymaps: &'static key::Keymaps,
+        keymaps: &'static key::Keymaps<Action>,
     ) -> Self {
         let view = monitor.view();
         Self {
-            hub: Hub::new(core, scripts, tx.clone(), view),
+            tabs: Tab::all(core, scripts, tx.clone(), view),
+            shown: 0,
             monitor,
             commands,
             tx,
             notice: None,
-            last_spinner_step: std::time::Instant::now(),
+            last_spinner_step: Instant::now(),
             popup: PopUp::default(),
             help: HelpPanel::default(),
             input: key::Matcher::new(keymaps),
@@ -75,7 +82,7 @@ impl App {
     async fn serve_async(scripts: Arc<crate::scripts::ScriptConfig>) -> anyhow::Result<()> {
         let (tx, mut rx) = UiBus::channel();
         let (mut coordinator, term_client) = term::Coordinator::new(tx.clone());
-        let cancel = term::CancelToken::new()?;
+        let cancel = term::CancelToken::new();
 
         let core = crate::config::CONFIG.current_core();
         let sections = [
@@ -87,14 +94,19 @@ impl App {
             Arc::clone(&scripts),
             sections,
             tx.clone(),
-            term_client.clone(),
+            term_client,
             cancel.clone(),
         );
-        let mut app = Self::new(core, scripts, monitor, commands, tx.clone(), key::keymaps());
-        app.hub.start();
+        let mut app = Self::new(core, scripts, monitor, commands, tx.clone(), keymaps());
+        app.start_tabs();
 
         let mut session = term::TerminalSession::enter()?;
-        let mut signals = signals::Signals::start(cancel.clone(), tx.clone(), term_client)?;
+        let _signals = signals::Signals::start(
+            cancel.clone(),
+            tx.clone(),
+            #[cfg(unix)]
+            coordinator.external_flag(),
+        )?;
         let mut events = input::InputReader::start();
         let mut terminal = term::SyncTerminal::new()?;
 
@@ -113,7 +125,7 @@ impl App {
                     Tick,
                 }
 
-                let next_wake = app.next_wakeup(std::time::Instant::now());
+                let next_wake = app.next_wakeup(Instant::now());
                 let wake = {
                     use std::future::Future;
                     use std::task::Poll;
@@ -133,9 +145,7 @@ impl App {
                         if let Poll::Ready(Some(msg)) = msg_fut.as_mut().poll(cx) {
                             return Poll::Ready(LoopWake::Msg(msg));
                         }
-                        if sleep_fut.as_mut().poll(cx).is_ready()
-                            || app.hub.poll_tasks(cx).is_ready()
-                        {
+                        if sleep_fut.as_mut().poll(cx).is_ready() || app.poll_tasks(cx).is_ready() {
                             return Poll::Ready(LoopWake::Tick);
                         }
                         Poll::Pending
@@ -171,6 +181,8 @@ impl App {
                     LoopWake::Msg(msg) => {
                         #[cfg(unix)]
                         let mut full_redraw = false;
+                        #[cfg(unix)]
+                        let mut suspend_req = false;
                         let mut lease_req = None;
                         let mut next_msg = Some(msg);
                         while let Some(current) = next_msg {
@@ -178,6 +190,11 @@ impl App {
                                 MsgOutcome::None => {}
                                 #[cfg(unix)]
                                 MsgOutcome::FullRedraw => full_redraw = true,
+                                #[cfg(unix)]
+                                MsgOutcome::Suspend => {
+                                    suspend_req = true;
+                                    break;
+                                }
                                 MsgOutcome::Lease(request) => {
                                     lease_req = Some(request);
                                     break;
@@ -191,7 +208,14 @@ impl App {
                             terminal.clear()?;
                         } else {
                             #[cfg(unix)]
-                            if full_redraw {
+                            if suspend_req {
+                                if let Err(error) = coordinator.suspend(&mut events, &cancel).await
+                                {
+                                    log::warn!("Could not suspend terminal: {error:#}");
+                                }
+                                terminal.autoresize()?;
+                                terminal.clear()?;
+                            } else if full_redraw {
                                 terminal.autoresize()?;
                                 terminal.clear()?;
                             }
@@ -212,10 +236,8 @@ impl App {
         coordinator.close();
         app.commands.shutdown(&mut rx).await;
         rx.close();
-        if events.has_worker() {
-            std::future::poll_fn(|cx| events.poll_finished(cx)).await;
-        }
-        signals.shutdown().await;
+        events.shutdown();
+        drop(_signals);
         drop(terminal);
         let restore_res = session.restore();
         log::trace!("App Exit");
@@ -223,8 +245,35 @@ impl App {
         restore_res
     }
 
-    /// Handle one `UiMsg` inside a drained batch. Returns `MsgOutcome::Lease` when the
-    /// main loop must pause input and hand the terminal off to an external interactive process.
+    fn start_tabs(&mut self) {
+        for tab in &mut self.tabs {
+            tab.deliver(&Event::Init);
+        }
+        self.tabs[self.shown].deliver(&Event::Shown);
+    }
+
+    fn dispatch_event(&mut self, event: &Event) {
+        debug_assert!(matches!(event, Event::Core(_) | Event::File(_)));
+        self.tabs[self.shown].deliver(event);
+        if matches!(event, Event::Core(CoreEvent::StatusChanged(_))) {
+            for (idx, tab) in self.tabs.iter_mut().enumerate() {
+                if idx != self.shown {
+                    tab.deliver_background(event);
+                }
+            }
+        }
+    }
+
+    fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        for tab in &mut self.tabs {
+            if tab.poll_tasks(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+        }
+        std::task::Poll::Pending
+    }
+
+    /// Handle one `UiMsg` inside a drained batch.
     fn handle_ui_msg(&mut self, msg: UiMsg) -> MsgOutcome {
         match msg {
             UiMsg::Broadcast(event) => self.on_event(event),
@@ -238,28 +287,34 @@ impl App {
             UiMsg::TerminalLease(request) => return MsgOutcome::Lease(request),
             UiMsg::Signal(sig) => match sig {
                 #[cfg(unix)]
-                signals::SignalEvent::Continue => return MsgOutcome::FullRedraw,
-                signals::SignalEvent::Shutdown => self.quit = true,
+                SignalEvent::Suspend => return MsgOutcome::Suspend,
+                #[cfg(unix)]
+                SignalEvent::Continue => return MsgOutcome::FullRedraw,
+                SignalEvent::Shutdown => self.quit = true,
             },
-            UiMsg::LogsArrived => {}
+            UiMsg::Logs {
+                session_id,
+                entries,
+            } => {
+                self.tabs[LOGS_TAB_INDEX].append_logs(session_id, entries);
+            }
         }
         MsgOutcome::None
     }
 
-    fn on_core_probed(&mut self, outcome: monitor::ProbeOutcome) {
+    fn on_core_probed(&mut self, outcome: ProbeOutcome) {
         if let Some(status) = self.monitor.apply_probe(outcome) {
-            self.on_event(event::Event::Core(event::CoreEvent::StatusChanged(status)));
+            self.on_event(Event::Core(CoreEvent::StatusChanged(status)));
         }
     }
 
-    fn on_command_done(&mut self, event: commands::CommandEvent) {
+    fn on_command_done(&mut self, event: CommandEvent) {
         let Some(event) = self.commands.finish(event) else {
             return;
         };
         if self.switched_core.is_some() {
             return;
         }
-        use commands::CommandEvent;
         match event {
             CommandEvent::CoreSwitched { src, dst, result } => {
                 self.core_switch_done(src, dst, &result);
@@ -285,15 +340,13 @@ impl App {
             CommandEvent::Failed { error } => Confirm::err(&self.tx, error),
             CommandEvent::Status { core, result } => {
                 if let Some(status) = self.monitor.record_status(core, self.poll_scope(), &result) {
-                    self.on_event(event::Event::Core(event::CoreEvent::StatusChanged(status)));
+                    self.on_event(Event::Core(CoreEvent::StatusChanged(status)));
                 }
             }
         }
         self.commands.start_pending();
     }
 
-    /// Handles one terminal event and reports whether more already-queued events
-    /// can be drained in the same frame before syncing and rendering.
     fn handle_terminal_event(
         &mut self,
         ev: crossterm::event::Event,
@@ -304,8 +357,6 @@ impl App {
         let popup_depth = self.popup.len();
         match ev {
             Event::Key(key_event) if key_event.kind.is_press() => {
-                #[cfg(debug_assertions)]
-                the_egg(key_event.code);
                 let key = key_event.into();
                 self.handle_key_event(&key);
                 *dirty = true;
@@ -345,10 +396,8 @@ impl App {
     }
 
     /// Popups capture text input; all page/global shortcuts share one compiled map.
-    /// Help can start a global-only chord, which retains its candidates until completion.
     fn handle_key_event(&mut self, kv: &Key) {
         log::debug!("K: {kv:?}");
-        // This final notice owns every key, including Tab, Esc and Ctrl-C.
         if self.switched_core.is_some() {
             self.quit = true;
             return;
@@ -366,7 +415,7 @@ impl App {
             self.popup.handle_key_event(kv);
             return;
         }
-        let scope = self.hub.shown().input_scope();
+        let scope = self.tabs[self.shown].input_scope();
         let map_scope = if self.help.is_active() {
             self.input.cancel();
             if !self.input.starts_chord(key::Scope::App, kv) {
@@ -380,8 +429,8 @@ impl App {
         };
         if let key::Match::Execute(action) = self.input.feed(kv, scope, map_scope) {
             match action {
-                key::Action::App(action) => self.handle_action(action),
-                action => self.hub.shown().handle_action(action, &mut self.commands),
+                Action::App(action) => self.handle_action(action),
+                action => self.tabs[self.shown].handle_action(action, &mut self.commands),
             }
         }
     }
@@ -393,34 +442,35 @@ impl App {
             .constraints([Constraint::Length(3), Constraint::Fill(1)])
             .split(f.area());
 
-        let scope = self.hub.shown().input_scope();
+        let scope = self.tabs[self.shown].input_scope();
         let maps = self.keymaps;
         let hints = self.input.hints(scope);
-        let shown = self.hub.shown_index() as u8;
-        render_tabbar(tab_titles(self.hub.titles()), shown, f, chunks[0]);
+        render_tabbar(
+            tab_titles(self.tabs.iter().map(Tab::title)),
+            self.shown,
+            f,
+            chunks[0],
+        );
 
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         let active_notice = self
             .notice
             .as_ref()
             .filter(|(message, until)| *until > now && !message.trim().is_empty())
             .map(|(message, _)| message.as_str());
 
-        self.hub
-            .shown()
-            .render(f, chunks[1], active_notice.is_some());
+        self.tabs[self.shown].render(f, chunks[1], active_notice.is_some());
 
         if let Some(message) = active_notice {
             widget::footer::render_notice(f, chunks[1], message);
         }
-
         if let Some(hints) = hints {
             widget::which::render(f, &hints);
         }
         if self.help.is_active() {
-            self.help.render(f, self.hub.shown().title(), maps, scope);
+            self.help
+                .render(f, self.tabs[self.shown].title(), maps, scope);
         }
-
         if self.popup.check() {
             self.popup.render(f);
         }
@@ -429,69 +479,76 @@ impl App {
         }
     }
 
-    fn switch_tab(&mut self, new_index: u8) {
-        if new_index as usize == self.hub.shown_index() {
+    fn switch_tab(&mut self, new_index: usize) {
+        if new_index == self.shown {
             return;
         }
         self.input.cancel();
-        self.hub.show(new_index as usize);
+        self.tabs[self.shown].deliver(&Event::Hidden);
+        self.shown = new_index;
+        self.tabs[self.shown].deliver(&Event::Shown);
     }
 
-    fn on_event(&mut self, event: event::Event) {
+    fn on_event(&mut self, event: Event) {
         if self.switched_core.is_some() {
             return;
         }
-        if let event::Event::File(event::FileEvent::ActiveProfileUpdated(profile)) = event {
+        if let Event::File(FileEvent::ActiveProfileUpdated(profile)) = event {
             if let Err(error) = self.commands.apply_profile_background(profile) {
                 Confirm::err(&self.tx, format!("Apply failed: {error:#}"));
             }
             return;
         }
         self.monitor.on_event(&event);
-        self.hub.dispatch(&event);
+        self.dispatch_event(&event);
     }
 
     fn handle_action(&mut self, action: AppAction) {
+        if let Some(target) = action.tab_index() {
+            self.switch_tab(target);
+            return;
+        }
         match action {
-            AppAction::Tab(target) => self.switch_tab(target as u8),
             AppAction::TabNext | AppAction::TabPrev => {
-                let count = self.hub.len();
+                let count = self.tabs.len();
                 let offset = if action == AppAction::TabPrev {
                     count - 1
                 } else {
                     1
                 };
-                self.switch_tab(((self.hub.shown_index() + offset) % count) as u8);
+                self.switch_tab((self.shown + offset) % count);
             }
-            AppAction::Quit => {
-                self.quit = true;
-            }
+            AppAction::Quit => self.quit = true,
             AppAction::Help => self.help.toggle(),
-            AppAction::Global(action) => {
-                if let Err(error) = action.execute(&mut self.commands, &self.tx) {
+            AppAction::OpenClashtuiCoreDir
+            | AppAction::OpenCoreConfigDir
+            | AppAction::RestartCoreService
+            | AppAction::CloseAllConnections => {
+                if let Err(error) = action.execute_global(&mut self.commands, &self.tx) {
                     Confirm::err(&self.tx, format!("{error:#}"));
                 }
             }
+            _ => unreachable!(),
         }
     }
 
     fn poll_scope(&self) -> monitor::PollScope {
-        self.hub.shown_ref().poll_scope()
+        self.tabs[self.shown].poll_scope()
     }
 
     fn show_notice(&mut self, message: impl Into<String>) {
-        self.notice = Some((message.into(), std::time::Instant::now() + NOTICE_DURATION));
+        self.notice = Some((message.into(), Instant::now() + NOTICE_DURATION));
     }
 
     fn invalidate_monitor(&mut self, core: crate::config::CoreType) {
         if let Some(status) = self.monitor.invalidate(core) {
-            self.on_event(event::Event::Core(event::CoreEvent::StatusChanged(status)));
+            self.on_event(Event::Core(CoreEvent::StatusChanged(status)));
         }
     }
 
     fn finish_script_action(
         &mut self,
-        target: &commands::ScriptTarget,
+        target: &ScriptTarget,
         result: anyhow::Result<crate::scripts::ActionResult>,
     ) -> anyhow::Result<()> {
         if target.changes_service {
@@ -510,26 +567,26 @@ impl App {
         result: anyhow::Result<crate::service::CoreReloadOutcome>,
     ) {
         if saved {
-            self.tx.emit(event::FileEvent::ProfilesChanged);
+            self.tx.emit(FileEvent::ProfilesChanged);
         }
         match result {
             Ok(crate::service::CoreReloadOutcome::Saved) => {
                 self.show_notice(format!("Profile saved ({core} service is not running)"));
             }
             Ok(crate::service::CoreReloadOutcome::ReloadedApi) => {
-                self.tx.emit(event::CoreEvent::ConfigChanged);
+                self.tx.emit(CoreEvent::ConfigChanged);
             }
             Ok(crate::service::CoreReloadOutcome::ReloadedScript(action_result)) => {
                 self.invalidate_monitor(core);
-                let target = commands::ScriptTarget {
+                let target = ScriptTarget {
                     core,
                     id: crate::scripts::id::RELOAD_CORE.into(),
                     path: None,
                     copy: false,
                     changes_service: true,
                 };
-                match commands::present_action(&self.tx, &target, action_result) {
-                    Ok(_) => self.tx.emit(event::CoreEvent::ConfigChanged),
+                match commands::present(&self.tx, &target, Ok(action_result)) {
+                    Ok(_) => self.tx.emit(CoreEvent::ConfigChanged),
                     Err(error) => Confirm::err(
                         &self.tx,
                         format!(
@@ -543,16 +600,15 @@ impl App {
         }
     }
 
-    fn next_wakeup(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+    fn next_wakeup(&self, now: Instant) -> Option<Instant> {
         if self.switched_core.is_some() {
             return None;
         }
-        let anim = self.hub.is_animating().then(|| {
-            (self.last_spinner_step + ANIMATION_RATE)
-                .max(now + std::time::Duration::from_millis(16))
+        let anim = self.tabs[self.shown].is_animating().then(|| {
+            (self.last_spinner_step + ANIMATION_RATE).max(now + Duration::from_millis(16))
         });
         let notice = self.notice.as_ref().map(|(_, until)| *until);
-        let tick = self.hub.next_tick();
+        let tick = self.tabs[self.shown].next_tick();
         let poll = (!self.commands.is_busy())
             .then(|| self.monitor.next_poll_due(self.poll_scope()))
             .flatten();
@@ -563,7 +619,7 @@ impl App {
         if self.switched_core.is_some() {
             return;
         }
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         if self.notice.as_ref().is_some_and(|(_, until)| *until <= now) {
             self.notice = None;
         }
@@ -577,8 +633,12 @@ impl App {
         {
             log::warn!("{error:#}");
         }
-        self.hub.sync();
-        if self.hub.is_animating() && now.duration_since(self.last_spinner_step) >= ANIMATION_RATE {
+        for tab in &mut self.tabs {
+            tab.sync(now);
+        }
+        if self.tabs[self.shown].is_animating()
+            && now.duration_since(self.last_spinner_step) >= ANIMATION_RATE
+        {
             self.last_spinner_step = now;
         }
         if self.popup.check() {
@@ -651,10 +711,9 @@ fn tab_titles(titles: impl IntoIterator<Item = &'static str>) -> Vec<String> {
         .collect()
 }
 
-/// each item should represent for one tab
 fn render_tabbar(
     titles: impl IntoIterator<Item = String>,
-    selected: u8,
+    selected: usize,
     f: &mut ratatui::Frame,
     area: ratatui::layout::Rect,
 ) {
@@ -670,33 +729,11 @@ fn render_tabbar(
     let widget = Tabs::new(titles)
         .block(block)
         .highlight_style(theme.tabbar.highlight)
-        .select(Some(selected as usize));
+        .select(Some(selected));
     f.render_widget(widget, area);
 }
 
-/// Ha! Magic Code!
-#[cfg(debug_assertions)]
-fn the_egg(key: crossterm::event::KeyCode) {
-    use crossterm::event::KeyCode;
-    static INSTANCE: std::sync::Mutex<u8> = std::sync::Mutex::new(0);
-    let mut current = INSTANCE.lock().unwrap();
-    match *current {
-        0 | 1 if matches!(key, KeyCode::Up) => (),
-        2 | 3 if matches!(key, KeyCode::Down) => (),
-        4 | 6 if matches!(key, KeyCode::Left) => (),
-        5 | 7 if matches!(key, KeyCode::Right) => (),
-        8 | 10 if matches!(key, KeyCode::Char('b') | KeyCode::Char('B')) => (),
-        9 | 11 if matches!(key, KeyCode::Char('a') | KeyCode::Char('A')) => (),
-        _ => {
-            *current = 0;
-            return;
-        }
-    }
-    *current += 1;
-    if *current == 12 {
-        log::debug!("You've found the egg!")
-    }
-}
-
+#[cfg(test)]
+mod keymap_tests;
 #[cfg(test)]
 mod tests;

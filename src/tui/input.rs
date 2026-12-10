@@ -1,8 +1,9 @@
 use ratatui::crossterm::event::{self, Event};
 use std::io;
-use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex};
-use std::task::{Context, Poll};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
@@ -127,14 +128,26 @@ struct State {
 struct Control {
     state: Mutex<State>,
     changed: Condvar,
+    /// True only while the worker is parked waiting for space in a full input channel.
+    waiting_space: AtomicBool,
+}
+
+impl Control {
+    #[inline]
+    fn notify_if_waiting_space(&self) {
+        if self.waiting_space.load(Ordering::SeqCst) {
+            let _state = self.state.lock().unwrap();
+            self.changed.notify_all();
+        }
+    }
 }
 
 /// The only crossterm reader. Pause is acknowledged after any in-progress read
-/// finishes, so a terminal worker never competes with a detached EventStream.
+/// finishes, so a terminal worker never competes with a detached reader.
 pub(in crate::tui) struct InputReader {
     control: Arc<Control>,
     receiver: mpsc::Receiver<io::Result<Event>>,
-    worker: Option<tokio::task::JoinHandle<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl InputReader {
@@ -156,79 +169,106 @@ impl InputReader {
         let control = Arc::new(Control::default());
         let worker_control = control.clone();
         let (sender, receiver) = mpsc::channel(INPUT_CAPACITY);
-        let worker = tokio::task::spawn_blocking(move || {
-            let mut pending = None;
-            let mut failed = false;
-            loop {
-                let mut state = worker_control.state.lock().unwrap();
-                if state.stop {
-                    break;
-                }
-                if state.paused {
-                    pending = None;
-                    // Crossterm may have parsed several events from one OS read.
-                    // Discard that pre-handoff typeahead before acknowledging pause.
-                    // Check shutdown between batches without locking during reads.
-                    drop(state);
-                    let mut drained = false;
-                    let mut failure = None;
-                    for _ in 0..PAUSE_DRAIN_BATCH {
-                        match source(Duration::ZERO) {
-                            Ok(Some(_)) => {}
-                            Ok(None) => {
-                                drained = true;
-                                break;
-                            }
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
-                        }
-                    }
-                    state = worker_control.state.lock().unwrap();
-                    if let Some(error) = failure {
-                        log::warn!("Pause terminal input: {error}");
-                        state.stop = true;
-                        state.pause_ack = None;
-                    }
+        let worker = std::thread::Builder::new()
+            .name("clashtui-input".into())
+            .spawn(move || {
+                let mut pending = None;
+                let mut failed = false;
+                loop {
+                    let mut state = worker_control.state.lock().unwrap();
                     if state.stop {
                         break;
                     }
-                    if !drained {
+                    if state.paused {
+                        pending = None;
+                        // Crossterm may have parsed several events from one OS read.
+                        // Discard that pre-handoff typeahead before acknowledging pause.
+                        drop(state);
+                        let mut drained = false;
+                        let mut failure = None;
+                        for _ in 0..PAUSE_DRAIN_BATCH {
+                            match source(Duration::ZERO) {
+                                Ok(Some(_)) => {}
+                                Ok(None) => {
+                                    drained = true;
+                                    break;
+                                }
+                                Err(error) => {
+                                    failure = Some(error);
+                                    break;
+                                }
+                            }
+                        }
+                        state = worker_control.state.lock().unwrap();
+                        if let Some(error) = failure {
+                            log::warn!("Pause terminal input: {error}");
+                            state.stop = true;
+                            state.pause_ack = None;
+                        }
+                        if state.stop {
+                            break;
+                        }
+                        if !drained {
+                            continue;
+                        }
+                        if let Some(ack) = state.pause_ack.take() {
+                            let _ = ack.send(());
+                        }
+                        while state.paused && !state.stop {
+                            state = worker_control.changed.wait(state).unwrap();
+                        }
                         continue;
                     }
-                    if let Some(ack) = state.pause_ack.take() {
-                        let _ = ack.send(());
+                    if let Some(message) = pending.take() {
+                        match sender.try_send(message) {
+                            Ok(()) if failed => break,
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Closed(_)) => break,
+                            Err(mpsc::error::TrySendError::Full(message)) => {
+                                // Publish `waiting_space` under `state` lock, then retry once
+                                // so a concurrent `recv` between the first `try_send` and the store
+                                // cannot miss waking this thread.
+                                worker_control.waiting_space.store(true, Ordering::SeqCst);
+                                match sender.try_send(message) {
+                                    Ok(()) => {
+                                        worker_control
+                                            .waiting_space
+                                            .store(false, Ordering::Relaxed);
+                                        if failed {
+                                            break;
+                                        }
+                                    }
+                                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                                        worker_control
+                                            .waiting_space
+                                            .store(false, Ordering::Relaxed);
+                                        break;
+                                    }
+                                    Err(mpsc::error::TrySendError::Full(message)) => {
+                                        pending = Some(message);
+                                        let guard = worker_control.changed.wait(state).unwrap();
+                                        worker_control
+                                            .waiting_space
+                                            .store(false, Ordering::Relaxed);
+                                        drop(guard);
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                     }
-                    while state.paused && !state.stop {
-                        state = worker_control.changed.wait(state).unwrap();
-                    }
-                    continue;
-                }
-                if let Some(message) = pending.take() {
-                    match sender.try_send(message) {
-                        Ok(()) if failed => break,
-                        Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Closed(_)) => break,
-                        Err(mpsc::error::TrySendError::Full(message)) => {
-                            pending = Some(message);
-                            // next_event and control changes notify under the same mutex.
-                            drop(worker_control.changed.wait(state).unwrap());
-                            continue;
+                    drop(state);
+                    match source(CONTROL_LATENCY) {
+                        Ok(Some(event)) => pending = Some(Ok(event)),
+                        Ok(None) => {}
+                        Err(error) => {
+                            failed = true;
+                            pending = Some(Err(error));
                         }
                     }
                 }
-                drop(state);
-                match source(CONTROL_LATENCY) {
-                    Ok(Some(event)) => pending = Some(Ok(event)),
-                    Ok(None) => {}
-                    Err(error) => {
-                        failed = true;
-                        pending = Some(Err(error));
-                    }
-                }
-            }
-        });
+            })
+            .expect("spawn input reader thread");
         Self {
             control,
             receiver,
@@ -238,22 +278,18 @@ impl InputReader {
 
     pub(in crate::tui) async fn next_event(&mut self) -> Option<io::Result<Event>> {
         let event = self.receiver.recv().await;
+        self.control.notify_if_waiting_space();
+        if event.is_none()
+            && let Some(worker) = self.worker.take()
         {
-            let _state = self.control.state.lock().unwrap();
-            self.control.changed.notify_all();
-        }
-        if event.is_none() && self.worker.is_some() {
-            std::future::poll_fn(|cx| self.poll_finished(cx)).await;
+            let _ = worker.join();
         }
         event
     }
 
     pub(in crate::tui) fn try_next_event(&mut self) -> Option<io::Result<Event>> {
         let event = self.receiver.try_recv().ok()?;
-        {
-            let _state = self.control.state.lock().unwrap();
-            self.control.changed.notify_all();
-        }
+        self.control.notify_if_waiting_space();
         Some(event)
     }
 
@@ -301,23 +337,10 @@ impl InputReader {
         self.control.changed.notify_all();
     }
 
-    pub(in crate::tui) fn has_worker(&self) -> bool {
-        self.worker.is_some()
-    }
-
-    pub(in crate::tui) fn poll_finished(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        let Some(worker) = self.worker.as_mut() else {
-            return Poll::Pending;
-        };
-        match Pin::new(worker).poll(cx) {
-            Poll::Ready(result) => {
-                self.worker = None;
-                if let Err(error) = result {
-                    log::warn!("Terminal input worker: {error}");
-                }
-                Poll::Ready(())
-            }
-            Poll::Pending => Poll::Pending,
+    pub(in crate::tui) fn shutdown(&mut self) {
+        self.begin_shutdown();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
@@ -332,7 +355,7 @@ impl Drop for InputReader {
 mod tests {
     use super::*;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn pause_waits_for_in_progress_read_before_acknowledging() {
@@ -367,13 +390,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(input.receiver.is_empty());
-            input.begin_shutdown();
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                std::future::poll_fn(|cx| input.poll_finished(cx)),
-            )
-            .await
-            .unwrap();
+            input.shutdown();
+            assert!(input.worker.is_none());
         });
     }
 
@@ -418,13 +436,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(received, new_event);
-            input.begin_shutdown();
-            tokio::time::timeout(
-                Duration::from_secs(1),
-                std::future::poll_fn(|cx| input.poll_finished(cx)),
-            )
-            .await
-            .unwrap();
+            input.shutdown();
         });
     }
 
@@ -454,15 +466,9 @@ mod tests {
                 paused.try_recv(),
                 Err(oneshot::error::TryRecvError::Empty)
             ));
-            input.begin_shutdown();
+            input.shutdown();
             assert!(paused.await.is_err());
-            tokio::time::timeout(
-                Duration::from_secs(1),
-                std::future::poll_fn(|cx| input.poll_finished(cx)),
-            )
-            .await
-            .unwrap();
-            assert!(!input.has_worker());
+            assert!(input.worker.is_none());
         });
     }
 
@@ -506,7 +512,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
 
-        // Also cover the pure POLLIN + 0-byte EOF path (e.g. half-closed stream / BSD revoke).
         let (rx, tx) = io::pipe().unwrap();
         drop(tx);
         let pollin_eof = tty_guard::check_tty_revents(rx.as_raw_fd(), libc::POLLIN).unwrap_err();
@@ -547,7 +552,7 @@ mod tests {
                 .await
                 .expect("InputReader worker must terminate within 100ms after PTY EOF");
             assert!(end.is_none());
-            assert!(!input.has_worker());
+            assert!(input.worker.is_none());
         });
     }
 
@@ -593,13 +598,7 @@ mod tests {
                 );
             }
 
-            input.begin_shutdown();
-            tokio::time::timeout(
-                Duration::from_secs(1),
-                std::future::poll_fn(|cx| input.poll_finished(cx)),
-            )
-            .await
-            .unwrap();
+            input.shutdown();
         });
     }
 }

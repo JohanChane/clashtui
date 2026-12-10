@@ -6,11 +6,11 @@ use std::sync::OnceLock;
 
 #[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct StyleDef {
-    pub fg: Option<Color>,
-    pub bg: Option<Color>,
+struct StyleDef {
+    fg: Option<Color>,
+    bg: Option<Color>,
     #[serde(default)]
-    pub bold: bool,
+    bold: bool,
 }
 
 impl From<StyleDef> for Style {
@@ -31,45 +31,45 @@ impl From<StyleDef> for Style {
 
 #[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct SectionPaletteDef {
-    pub border: Option<StyleDef>,
-    pub highlight: Option<StyleDef>,
-    pub text: Option<StyleDef>,
-    pub muted: Option<StyleDef>,
-    pub node_link: Option<StyleDef>,
-    pub node_file: Option<StyleDef>,
-    pub node_tcp: Option<StyleDef>,
-    pub node_udp: Option<StyleDef>,
+struct SectionPaletteDef {
+    border: Option<StyleDef>,
+    highlight: Option<StyleDef>,
+    text: Option<StyleDef>,
+    muted: Option<StyleDef>,
+    node_link: Option<StyleDef>,
+    node_file: Option<StyleDef>,
+    node_tcp: Option<StyleDef>,
+    node_udp: Option<StyleDef>,
 }
 
 #[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct TabbarDef {
-    pub text: Option<StyleDef>,
-    pub highlight: Option<StyleDef>,
+struct TabbarDef {
+    text: Option<StyleDef>,
+    highlight: Option<StyleDef>,
 }
 
 #[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct PopupDef {
-    pub border: Option<StyleDef>,
-    pub text: Option<StyleDef>,
+struct PopupDef {
+    border: Option<StyleDef>,
+    text: Option<StyleDef>,
 }
 
 #[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct ThemeFile {
-    pub tabbar: TabbarDef,
-    pub popup: PopupDef,
-    pub finder: SectionPaletteDef,
-    pub default: SectionPaletteDef,
-    pub status: Option<SectionPaletteDef>,
-    pub file: Option<SectionPaletteDef>,
-    pub proxies: Option<SectionPaletteDef>,
-    pub connections: Option<SectionPaletteDef>,
-    pub logs: Option<SectionPaletteDef>,
-    pub settings: Option<SectionPaletteDef>,
-    pub srvctl: Option<SectionPaletteDef>,
+struct ThemeFile {
+    tabbar: TabbarDef,
+    popup: PopupDef,
+    finder: SectionPaletteDef,
+    default: SectionPaletteDef,
+    status: Option<SectionPaletteDef>,
+    file: Option<SectionPaletteDef>,
+    proxies: Option<SectionPaletteDef>,
+    connections: Option<SectionPaletteDef>,
+    logs: Option<SectionPaletteDef>,
+    settings: Option<SectionPaletteDef>,
+    srvctl: Option<SectionPaletteDef>,
 }
 
 // ---- Resolved runtime types ----
@@ -89,7 +89,7 @@ fn resolve_style(
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ComputedSectionTheme {
+pub(in crate::tui) struct ComputedSectionTheme {
     pub border: Style,
     pub highlight: Style,
     pub text: Style,
@@ -122,7 +122,7 @@ impl ComputedSectionTheme {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Tabbar {
+pub(in crate::tui) struct Tabbar {
     pub text: Style,
     pub highlight: Style,
 }
@@ -145,7 +145,7 @@ impl Tabbar {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Popup {
+pub(in crate::tui) struct Popup {
     pub border: Style,
     pub text: Style,
 }
@@ -170,7 +170,7 @@ impl Popup {
 // ---- Global theme ----
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Theme {
+pub(in crate::tui) struct Theme {
     pub tabbar: Tabbar,
     pub popup: Popup,
     pub finder: ComputedSectionTheme,
@@ -250,11 +250,11 @@ fn make_finder_palette() -> SectionPaletteDef {
 }
 
 fn build_default_theme() -> Theme {
-    Theme::from(ThemeFile::default())
+    Theme::from_file(ThemeFile::default())
 }
 
-impl From<ThemeFile> for Theme {
-    fn from(file: ThemeFile) -> Self {
+impl Theme {
+    fn from_file(file: ThemeFile) -> Self {
         let builtin = make_default_palette();
         let finder_builtin = make_finder_palette();
         let empty = SectionPaletteDef::default();
@@ -283,7 +283,7 @@ impl From<ThemeFile> for Theme {
 
 static GLOBAL_THEME: OnceLock<Theme> = OnceLock::new();
 
-pub(crate) fn parse_theme_for_core(
+fn parse_theme_for_core(
     mut value: serde_yml::Mapping,
     core: crate::config::CoreType,
 ) -> anyhow::Result<Theme> {
@@ -301,10 +301,10 @@ pub(crate) fn parse_theme_for_core(
     }
 
     let theme_file: ThemeFile = serde_yml::from_value(serde_yml::Value::Mapping(value))?;
-    Ok(Theme::from(theme_file))
+    Ok(Theme::from_file(theme_file))
 }
 
-pub(crate) fn load_theme(path: &std::path::Path) -> anyhow::Result<Theme> {
+fn load_theme(path: &std::path::Path) -> anyhow::Result<Theme> {
     let file = std::fs::File::open(path)?;
     let value = serde_yml::from_reader::<_, Option<serde_yml::Mapping>>(file)?.unwrap_or_default();
     parse_theme_for_core(value, crate::config::CONFIG.current_core())
@@ -358,7 +358,7 @@ proxies:
   node_link: { fg: "#123456" }
 "##;
         let file: ThemeFile = serde_yml::from_str(yaml).unwrap();
-        let theme = Theme::from(file);
+        let theme = Theme::from_file(file);
         let builtin = build_default_theme();
 
         // Omitted tabbar, popup, finder, and untouched fields retain built-in defaults!

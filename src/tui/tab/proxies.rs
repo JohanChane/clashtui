@@ -1,16 +1,12 @@
-pub mod content;
-pub mod handlers;
-pub mod render;
-pub mod tree;
+mod content;
+mod handlers;
+mod render;
+mod tree;
 
 use super::dev::*;
-use content::Proxies;
+pub(in crate::tui) use content::Proxies;
 
-newtype_tab!(ProxiesTab(Proxies), Proxies);
-
-key_map!(
-    Proxies,
-    Action,
+pub(in crate::tui) fn default_bindings() -> DefaultBindings<Action> {
     DefaultBindings::new()
         .with_keys([
             (KeyCode::Up, Action::MoveUp),
@@ -31,18 +27,18 @@ key_map!(
         .with_chords(
             KeyCode::Char('s'),
             [
-                (KeyCode::Char('n'), Action::Sort(Sort::ByName)),
-                (KeyCode::Char('d'), Action::Sort(Sort::ByDelay)),
-                (KeyCode::Char('r'), Action::Sort(Sort::Reset)),
-            ]
+                (KeyCode::Char('n'), Action::SortByName),
+                (KeyCode::Char('d'), Action::SortByDelay),
+                (KeyCode::Char('r'), Action::ResetSort),
+            ],
         )
         .with_chords(
             KeyCode::Char('S'),
             [
-                (KeyCode::Char('n'), Action::Sort(Sort::GlobalByName)),
-                (KeyCode::Char('d'), Action::Sort(Sort::GlobalByDelay)),
-                (KeyCode::Char('r'), Action::Sort(Sort::GlobalReset)),
-            ]
+                (KeyCode::Char('n'), Action::GlobalSortByName),
+                (KeyCode::Char('d'), Action::GlobalSortByDelay),
+                (KeyCode::Char('r'), Action::GlobalResetSort),
+            ],
         )
         .with_chords(
             KeyCode::Char('a'),
@@ -50,9 +46,9 @@ key_map!(
                 (KeyCode::Char('f'), Action::CollapseAll),
                 (KeyCode::Char('e'), Action::ExpandAll),
                 (KeyCode::Char('t'), Action::TestAllDelay),
-            ]
+            ],
         )
-);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
@@ -71,24 +67,12 @@ pub(in crate::tui) enum Action {
     Search,
     FzfFind,
     GroupSelect,
-    #[serde(untagged)]
-    Sort(Sort),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-pub(in crate::tui) enum Sort {
-    #[serde(rename = "ResetSort")]
-    Reset,
-    #[serde(rename = "SortByName")]
-    ByName,
-    #[serde(rename = "SortByDelay")]
-    ByDelay,
-    #[serde(rename = "GlobalResetSort")]
-    GlobalReset,
-    #[serde(rename = "GlobalSortByName")]
-    GlobalByName,
-    #[serde(rename = "GlobalSortByDelay")]
-    GlobalByDelay,
+    ResetSort,
+    SortByName,
+    SortByDelay,
+    GlobalResetSort,
+    GlobalSortByName,
+    GlobalSortByDelay,
 }
 
 impl Document for Action {
@@ -110,12 +94,12 @@ impl Document for Action {
             Self::Search => FILTER,
             Self::FzfFind => "Find proxy",
             Self::GroupSelect => "Group select",
-            Self::Sort(Sort::ByDelay) => "Sort by delay",
-            Self::Sort(Sort::ByName) => "Sort by name",
-            Self::Sort(Sort::Reset) => "Reset sort",
-            Self::Sort(Sort::GlobalByDelay) => "Global sort by delay",
-            Self::Sort(Sort::GlobalByName) => "Global sort by name",
-            Self::Sort(Sort::GlobalReset) => "Global reset sort",
+            Self::SortByDelay => "Sort by delay",
+            Self::SortByName => "Sort by name",
+            Self::ResetSort => "Reset sort",
+            Self::GlobalSortByDelay => "Global sort by delay",
+            Self::GlobalSortByName => "Global sort by name",
+            Self::GlobalResetSort => "Global reset sort",
         }
     }
 }
