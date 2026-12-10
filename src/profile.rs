@@ -562,6 +562,205 @@ fn save_profile_selection_with(
     Ok((core, out_path))
 }
 
+pub(crate) fn human_bytes(bytes: u64) -> String {
+    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    let mut size = bytes as f64;
+    let mut unit_idx = 0;
+    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit_idx += 1;
+    }
+    if unit_idx == 0 {
+        format!("{size:.0} {}", UNITS[unit_idx])
+    } else {
+        format!("{size:.1} {}", UNITS[unit_idx])
+    }
+}
+
+/// Traffic usage info parsed from `subscription-userinfo` HTTP header.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TrafficInfo {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    pub expire: u64,
+}
+
+/// Parse `subscription-userinfo` header value (`upload=123; download=456; total=789; expire=...`).
+pub(crate) fn parse_traffic_info(header_value: &str) -> TrafficInfo {
+    let mut info = TrafficInfo::default();
+    for part in header_value.split(';') {
+        if let Some((key, value)) = part.trim().split_once('=') {
+            let value: u64 = value.trim().parse().unwrap_or(0);
+            match key.trim() {
+                "upload" => info.upload = value,
+                "download" => info.download = value,
+                "total" => info.total = value,
+                "expire" => info.expire = value,
+                _ => {}
+            }
+        }
+    }
+    info
+}
+
+fn traffic_percentage(used: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        (used as f64 / total as f64 * 100.0).min(100.0)
+    }
+}
+
+fn format_traffic_entry(name: &str, url: &str, info: &TrafficInfo) -> [String; 2] {
+    let domain = http::extract_domain(url).unwrap_or(url);
+    let used = info.upload + info.download;
+    let total_str = if info.total == 0 {
+        "unlimited".to_owned()
+    } else {
+        format!(
+            "{} ({:.0}%)",
+            human_bytes(info.total),
+            traffic_percentage(used, info.total)
+        )
+    };
+    [
+        format!("[{name}] {domain}"),
+        format!("  [Used: {} / {}]", human_bytes(used), total_str),
+    ]
+}
+
+pub(crate) fn fetch_traffic_info(url: &str, with_proxy: bool) -> Option<TrafficInfo> {
+    http::fetch_subscription_userinfo(url, with_proxy)
+        .ok()
+        .flatten()
+        .map(|header| parse_traffic_info(&header))
+}
+
+/// Collect formatted traffic lines for a profile and its proxy-provider URLs, reusing `cached`
+/// entries where available and returning newly fetched `(url, TrafficInfo)` pairs for caching.
+pub(crate) fn collect_profile_traffic(
+    name: &str,
+    cached: &std::collections::HashMap<String, TrafficInfo>,
+) -> (Vec<String>, Vec<(String, TrafficInfo)>) {
+    let pf = CONFIG.profile_for_core(name);
+    let with_proxy = pf.as_ref().is_some_and(|p| p.update_with_proxy);
+
+    let mut lines = Vec::new();
+    let mut urls_to_fetch: Vec<(String, String)> = Vec::new();
+
+    if let Some(ref p) = pf
+        && let ProfileType::Url(ref url) = p.kind
+    {
+        if let Some(info) = cached.get(url) {
+            lines.extend(format_traffic_entry(name, url, info));
+        } else {
+            urls_to_fetch.push((name.to_owned(), url.clone()));
+        }
+    }
+
+    let mut pp_urls: Vec<(String, String)> = Vec::new();
+    if let Some(ref p) = pf {
+        if let Ok(groups) = template::read_profile_ppg_for_core(p.core, name) {
+            for providers in groups.values() {
+                for (pp_name, pp_url) in providers {
+                    if !pp_urls.iter().any(|(_, u)| u == pp_url) {
+                        pp_urls.push((pp_name.clone(), pp_url.clone()));
+                    }
+                }
+            }
+        }
+        if p.core == CoreType::Mihomo
+            && let Ok(content) = std::fs::read_to_string(p.local_path())
+            && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
+        {
+            for resource in mapping.extract(&[ResourceSection::ProxyProvider]) {
+                if !pp_urls.iter().any(|(_, u)| u == &resource.url) {
+                    pp_urls.push((resource.name, resource.url));
+                }
+            }
+        }
+    }
+
+    for (pp_name, pp_url) in pp_urls {
+        if !urls_to_fetch.iter().any(|(_, u)| u == &pp_url) {
+            urls_to_fetch.push((pp_name, pp_url));
+        }
+    }
+
+    let fetched = http::parallel_map(
+        urls_to_fetch,
+        http::DEFAULT_CONCURRENCY,
+        |(entry_name, entry_url)| {
+            fetch_traffic_info(&entry_url, with_proxy).map(|info| (entry_name, entry_url, info))
+        },
+    );
+
+    let mut new_entries = Vec::new();
+    for (entry_name, entry_url, info) in fetched.into_iter().flatten() {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend(format_traffic_entry(&entry_name, &entry_url, &info));
+        new_entries.push((entry_url, info));
+    }
+
+    if lines.is_empty() {
+        lines.push("No traffic data available.".to_owned());
+    }
+    (lines, new_entries)
+}
+
+pub(crate) fn subscription_url(kind: &ProfileType) -> Result<&str> {
+    match kind {
+        ProfileType::Url(url) if !url.is_empty() => Ok(url),
+        _ => bail!("Selected profile has no subscription URL"),
+    }
+}
+
+pub(crate) fn display_duration(t: std::time::Duration) -> String {
+    use std::time::Duration;
+    if t < Duration::from_secs(60) {
+        "just now".to_owned()
+    } else if t < Duration::from_secs(3600) {
+        format!("{} mins ago", t.as_secs() / 60)
+    } else if t < Duration::from_secs(3600 * 24) {
+        format!("{} hours ago", t.as_secs() / 3600)
+    } else {
+        format!("{} days ago", t.as_secs() / (3600 * 24))
+    }
+}
+
+pub(crate) fn list_profiles_with_summary() -> (Vec<String>, Vec<String>) {
+    let mut composed: Vec<(String, String)> = CONFIG
+        .profiles_for_core()
+        .into_iter()
+        .map(|pf| {
+            let is_singbox = pf.core == CoreType::Singbox;
+            let domain = match &pf.kind {
+                ProfileType::File => "local import".to_owned(),
+                ProfileType::Url(url) => http::extract_domain(url).unwrap_or("unknown").to_owned(),
+                ProfileType::Template { .. } => "template".to_owned(),
+            };
+            let mtime = pf
+                .mtime_elapsed()
+                .map(display_duration)
+                .unwrap_or_else(|| "Unknown".to_owned());
+            let no_pp_str = if is_singbox {
+                "N/A"
+            } else if pf.no_pp {
+                "nopp"
+            } else {
+                ""
+            };
+            let pxy_str = if pf.update_with_proxy { "proxy" } else { "" };
+            (pf.name, format!("{domain}|{mtime}|{no_pp_str}|{pxy_str}"))
+        })
+        .collect();
+    composed.sort_unstable();
+    composed.into_iter().unzip()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1006,6 +1205,101 @@ esac
         assert!(
             err.to_string()
                 .contains("--without-proxyprovider only applies to the active profile")
+        );
+    }
+
+    #[test]
+    fn subscription_copy_preserves_url_and_rejects_profiles_without_one() {
+        let url = "https://example.test/订阅?token=a%2Fb&next=$literal#fragment";
+        assert_eq!(
+            subscription_url(&ProfileType::Url(url.into())).unwrap(),
+            url
+        );
+        for kind in [
+            ProfileType::File,
+            ProfileType::Template {
+                template: "test.yaml".into(),
+            },
+            ProfileType::Url(String::new()),
+        ] {
+            assert!(
+                subscription_url(&kind)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("no subscription URL")
+            );
+        }
+    }
+
+    #[test]
+    fn parse_traffic_info_handles_valid_partial_and_malformed_headers() {
+        let full = parse_traffic_info("upload=1000; download=2000; total=5000; expire=1234567890");
+        assert_eq!(
+            (full.upload, full.download, full.total, full.expire),
+            (1000, 2000, 5000, 1234567890)
+        );
+
+        let spaced = parse_traffic_info(" upload = 1024 ; foo = bar ; invalid ; download = 2048 ");
+        assert_eq!(
+            (spaced.upload, spaced.download, spaced.total, spaced.expire),
+            (1024, 2048, 0, 0)
+        );
+
+        let bad = parse_traffic_info("upload=abc; download=200");
+        assert_eq!((bad.upload, bad.download), (0, 200));
+
+        let empty = parse_traffic_info("");
+        assert_eq!(
+            (empty.upload, empty.download, empty.total, empty.expire),
+            (0, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn traffic_formatting_units_and_percentages() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1023 B");
+        assert_eq!(human_bytes(1536), "1.5 KB");
+        assert_eq!(human_bytes(1_048_576), "1.0 MB");
+        assert_eq!(human_bytes(1_073_741_824), "1.0 GB");
+        assert_eq!(human_bytes(1_099_511_627_776), "1.0 TB");
+
+        assert!((traffic_percentage(50, 200) - 25.0).abs() < 0.01);
+        assert_eq!(traffic_percentage(100, 0), 0.0);
+        assert_eq!(traffic_percentage(200, 100), 100.0);
+
+        let limited = parse_traffic_info("upload=123456789; download=987654321; total=5368709120");
+        assert_eq!(
+            format_traffic_entry("sub", "https://sub.example.com/path", &limited),
+            [
+                "[sub] sub.example.com".to_owned(),
+                "  [Used: 1.0 GB / 5.0 GB (21%)]".to_owned(),
+            ]
+        );
+
+        let unlimited = parse_traffic_info("upload=5242880; download=0; total=0");
+        assert_eq!(
+            format_traffic_entry("bak", "https://pp.example.com/sub", &unlimited),
+            [
+                "[bak] pp.example.com".to_owned(),
+                "  [Used: 5.0 MB / unlimited]".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn display_duration_formats_past_elapsed_times() {
+        use std::time::Duration;
+        assert_eq!(display_duration(Duration::ZERO), "just now");
+        assert_eq!(display_duration(Duration::from_secs(59)), "just now");
+        assert_eq!(display_duration(Duration::from_secs(60)), "1 mins ago");
+        assert_eq!(display_duration(Duration::from_secs(3599)), "59 mins ago");
+        assert_eq!(display_duration(Duration::from_secs(3600)), "1 hours ago");
+        assert_eq!(display_duration(Duration::from_secs(86399)), "23 hours ago");
+        assert_eq!(display_duration(Duration::from_secs(86400)), "1 days ago");
+        assert_eq!(
+            display_duration(Duration::from_secs(86400 * 5)),
+            "5 days ago"
         );
     }
 }

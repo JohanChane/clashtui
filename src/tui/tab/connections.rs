@@ -4,11 +4,13 @@ use ratatui::widgets::{Cell, Row, Table, TableState};
 use std::collections::HashMap;
 use std::time::Duration;
 
-newtype_tab!(ConnectionsTab(Connections), Connections);
+pub(in crate::tui) fn close_all_connections(ui: &UiTx) -> anyhow::Result<()> {
+    connection::terminate_all_connections()?;
+    ui.emit(CoreEvent::ConnectionsClosed);
+    Ok(())
+}
 
-key_map!(
-    Connections,
-    Action,
+pub(in crate::tui) fn default_bindings() -> DefaultBindings<Action> {
     DefaultBindings::new()
         .with_keys([
             (KeyCode::Up, Action::MoveUp),
@@ -23,26 +25,26 @@ key_map!(
         .with_chords(KeyCode::Char('g'), [(KeyCode::Char('g'), Action::GoTop)])
         .with_chords(
             KeyCode::Char('d'),
-            [(KeyCode::Char('d'), Action::Terminate)]
+            [(KeyCode::Char('d'), Action::Terminate)],
         )
         .with_chords(
             KeyCode::Char('a'),
-            [(KeyCode::Char('c'), Action::TerminateAll)]
+            [(KeyCode::Char('c'), Action::TerminateAll)],
         )
         .with_chords(
             KeyCode::Char('s'),
             [
-                (KeyCode::Char('h'), Action::SortBy(SortColumn::Host)),
-                (KeyCode::Char('l'), Action::SortBy(SortColumn::Rule)),
-                (KeyCode::Char('c'), Action::SortBy(SortColumn::Chains)),
-                (KeyCode::Char('n'), Action::SortBy(SortColumn::Download)),
-                (KeyCode::Char('u'), Action::SortBy(SortColumn::Upload)),
-                (KeyCode::Char('d'), Action::SortBy(SortColumn::DlSpeed)),
-                (KeyCode::Char('s'), Action::SortBy(SortColumn::UlSpeed)),
+                (KeyCode::Char('h'), Action::SortByHost),
+                (KeyCode::Char('l'), Action::SortByRule),
+                (KeyCode::Char('c'), Action::SortByChains),
+                (KeyCode::Char('n'), Action::SortByDownload),
+                (KeyCode::Char('u'), Action::SortByUpload),
+                (KeyCode::Char('d'), Action::SortByDlSpeed),
+                (KeyCode::Char('s'), Action::SortByUlSpeed),
                 (KeyCode::Char('r'), Action::ResetSort),
-            ]
+            ],
         )
-);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
@@ -56,8 +58,28 @@ pub(in crate::tui) enum Action {
     Search,
     TogglePause,
     FzfFind,
-    #[serde(untagged)]
-    SortBy(SortColumn),
+    SortByHost,
+    SortByRule,
+    SortByChains,
+    SortByDownload,
+    SortByUpload,
+    SortByDlSpeed,
+    SortByUlSpeed,
+}
+
+impl Action {
+    fn sort_column(self) -> Option<SortColumn> {
+        match self {
+            Self::SortByHost => Some(SortColumn::Host),
+            Self::SortByRule => Some(SortColumn::Rule),
+            Self::SortByChains => Some(SortColumn::Chains),
+            Self::SortByDownload => Some(SortColumn::Download),
+            Self::SortByUpload => Some(SortColumn::Upload),
+            Self::SortByDlSpeed => Some(SortColumn::DlSpeed),
+            Self::SortByUlSpeed => Some(SortColumn::UlSpeed),
+            _ => None,
+        }
+    }
 }
 
 impl Document for Action {
@@ -70,15 +92,13 @@ impl Document for Action {
             Self::GoBottom => GO_BOTTOM,
             Self::Terminate => "Close",
             Self::TerminateAll => "Close all",
-            Self::SortBy(col) => match col {
-                SortColumn::Host => "Sort by Host",
-                SortColumn::Rule => "Sort by Rule",
-                SortColumn::Chains => "Sort by Chains",
-                SortColumn::Download => "Sort by Download",
-                SortColumn::Upload => "Sort by Upload",
-                SortColumn::DlSpeed => "Sort by Dl Speed",
-                SortColumn::UlSpeed => "Sort by Ul Speed",
-            },
+            Self::SortByHost => "Sort by Host",
+            Self::SortByRule => "Sort by Rule",
+            Self::SortByChains => "Sort by Chains",
+            Self::SortByDownload => "Sort by Download",
+            Self::SortByUpload => "Sort by Upload",
+            Self::SortByDlSpeed => "Sort by Dl Speed",
+            Self::SortByUlSpeed => "Sort by Ul Speed",
             Self::ResetSort => "Reset Sort",
             Self::Search => FILTER,
             Self::TogglePause => PAUSE,
@@ -87,21 +107,14 @@ impl Document for Action {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-pub(in crate::tui) enum SortColumn {
-    #[serde(rename = "SortByHost")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortColumn {
     Host,
-    #[serde(rename = "SortByRule")]
     Rule,
-    #[serde(rename = "SortByChains")]
     Chains,
-    #[serde(rename = "SortByDownload")]
     Download,
-    #[serde(rename = "SortByUpload")]
     Upload,
-    #[serde(rename = "SortByDlSpeed")]
     DlSpeed,
-    #[serde(rename = "SortByUlSpeed")]
     UlSpeed,
 }
 
@@ -131,14 +144,13 @@ struct DisplayRow {
 }
 
 #[derive(Default)]
-struct Connections {
+pub(in crate::tui) struct Connections {
     conns: Vec<Conn>,
     display_rows: Vec<DisplayRow>,
-    jump_target: Option<String>,
+    list: FilteredList<String>,
     error: Option<String>,
     last_bytes: HashMap<String, (u64, u64)>,
     sort_state: SortState,
-    filter: Filter,
     paused: bool,
 }
 
@@ -216,14 +228,6 @@ fn build_display_rows(conns: &[Conn], speeds: &[(u64, u64)]) -> Vec<DisplayRow> 
         .collect()
 }
 
-const HOST_COL: &str = "Host";
-const RULE_COL: &str = "Rule";
-const CHAINS_COL: &str = "Chains";
-const DL_COL: &str = "Download";
-const UL_COL: &str = "Upload";
-const DLSPD_COL: &str = "DL Speed";
-const ULSPD_COL: &str = "UL Speed";
-
 fn sort_header(sort_state: SortState, column: SortColumn, base: &str) -> String {
     if sort_state.column == Some(column) {
         let arrow = if sort_state.direction == SortDirection::Descending {
@@ -260,119 +264,98 @@ impl Page for Connections {
     }
 
     fn on_action(&mut self, action: Action, cx: &mut ActionCx<'_, Self>, state: &mut Self::State) {
+        if let Some(col) = action.sort_column() {
+            self.toggle_sort(col);
+            return;
+        }
         match action {
             Action::MoveUp => {
-                let len = self.visible_indices().len();
-                filter::move_table_cursor(state, len, CursorMove::Up);
+                filter::move_table_cursor(state, self.visible_indices().len(), CursorMove::Up)
             }
             Action::MoveDown => {
-                let len = self.visible_indices().len();
-                filter::move_table_cursor(state, len, CursorMove::Down);
+                filter::move_table_cursor(state, self.visible_indices().len(), CursorMove::Down)
             }
             Action::GoTop => {
-                let len = self.visible_indices().len();
-                filter::move_table_cursor(state, len, CursorMove::First);
+                filter::move_table_cursor(state, self.visible_indices().len(), CursorMove::First)
             }
             Action::GoBottom => {
-                let len = self.visible_indices().len();
-                filter::move_table_cursor(state, len, CursorMove::Last);
+                filter::move_table_cursor(state, self.visible_indices().len(), CursorMove::Last)
             }
             Action::Terminate => {
                 let Some(display_row) = self.selected_row(state) else {
                     return;
                 };
                 let id = display_row.id.clone();
-                async move {
-                    let result = tokio::task::spawn_blocking(move || {
+                cx.spawn_opt(async move {
+                    let info = tokio::task::spawn_blocking(move || {
                         let _ = connection::terminate_connection(&id);
                         connection::get_connections()
                     })
                     .await
-                    .unwrap();
-                    let info = tri!(result, or_cancel);
-                    wrapper(move |content: &mut Connections| {
+                    .unwrap()
+                    .ok()?;
+                    Some(move |content: &mut Self| {
                         content.replace_after_terminate(info.connections.unwrap_or_default());
                     })
-                }
-                .spawn_at(cx);
+                });
             }
             Action::TerminateAll => {
                 let visible = self.visible_indices();
                 if visible.is_empty() {
                     return;
                 }
-                if !self.filter.is_active() {
+                if !self.list.filter.is_active() {
                     let ui = cx.ui().clone();
-                    async move {
+                    cx.spawn_task(async move {
                         let ui_bg = ui.clone();
-                        tri!(
-                            &ui,
-                            tokio::task::spawn_blocking(move || ops::connections::close_all(
-                                &ui_bg
-                            ))
-                            .await
-                            .unwrap()
-                        );
-                        do_nothing()
-                    }
-                    .spawn_at(cx);
+                        if let Err(e) =
+                            tokio::task::spawn_blocking(move || close_all_connections(&ui_bg))
+                                .await
+                                .unwrap()
+                        {
+                            Confirm::err(&ui, e);
+                        }
+                    });
                 } else {
                     let ids: Vec<String> = visible
                         .into_iter()
                         .map(|idx| self.display_rows[idx].id.clone())
                         .collect();
-                    async move {
-                        let result = tokio::task::spawn_blocking(move || {
+                    cx.spawn_opt(async move {
+                        let info = tokio::task::spawn_blocking(move || {
                             for id in &ids {
                                 let _ = connection::terminate_connection(id);
                             }
                             connection::get_connections()
                         })
                         .await
-                        .unwrap();
-                        let info = tri!(result, or_cancel);
-                        wrapper(move |content: &mut Connections| {
+                        .unwrap()
+                        .ok()?;
+                        Some(move |content: &mut Self| {
                             content.replace_after_terminate(info.connections.unwrap_or_default());
                         })
-                    }
-                    .spawn_at(cx);
+                    });
                 }
             }
-            Action::SortBy(col) => self.toggle_sort(col),
             Action::ResetSort => {
                 self.sort_state = SortState::default();
                 self.apply_sort();
             }
-            Action::Search => {
-                let ui = cx.ui().clone();
-                async move {
-                    let filter = tri!(Input::prompt_filter(&ui).await, or_cancel);
-                    wrapper(move |content: &mut Connections| {
-                        content.filter = filter;
-                    })
-                }
-                .spawn_at(cx);
-            }
+            Action::Search => FilteredList::prompt_search(cx, |c| &mut c.list),
             Action::TogglePause => {
                 self.paused = !self.paused;
             }
             Action::FzfFind => {
-                let (names, ids) = self.finder_snapshot();
-                let ui = cx.ui().clone();
-                async move {
-                    let selected = FzfFinder::new(names)
-                        .with_title("Find Connection")
-                        .send(&ui)
-                        .await
-                        .unwrap_or_default();
-                    wrapper(move |content: &mut Connections| {
-                        if let Some(id) = selected.and_then(|pos| ids.get(pos)) {
-                            content.jump_target = Some(id.clone());
-                        }
-                    })
-                }
-                .spawn_at(cx);
+                let candidates = self.finder_candidates();
+                FilteredList::prompt_fzf(cx, "Find Connection", candidates, |c| &mut c.list);
             }
+            Action::SortByHost
+            | Action::SortByRule
+            | Action::SortByChains
+            | Action::SortByDownload
+            | Action::SortByUpload
+            | Action::SortByDlSpeed
+            | Action::SortByUlSpeed => unreachable!(),
         }
     }
 
@@ -395,7 +378,7 @@ impl Page for Connections {
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.display_rows.is_empty() {
             let block = Footer::new()
-                .filter(&self.filter)
+                .filter(&self.list.filter)
                 .paused(self.paused)
                 .apply(base_block, cx.notice_active);
             let widget =
@@ -441,7 +424,7 @@ impl Page for Connections {
             })
             .collect();
 
-        let count_text = if self.filter.is_active() {
+        let count_text = if self.list.filter.is_active() {
             format!(
                 "{}/{} conns{}",
                 visible.len(),
@@ -453,26 +436,25 @@ impl Page for Connections {
         };
 
         let block = Footer::new()
-            .filter(&self.filter)
+            .filter(&self.list.filter)
             .paused(self.paused)
             .right_text(count_text)
             .apply(base_block, cx.notice_active);
 
         let header_style = section.border;
         let header_cells = [
-            sort_header(self.sort_state, SortColumn::Host, HOST_COL),
-            sort_header(self.sort_state, SortColumn::Rule, RULE_COL),
-            sort_header(self.sort_state, SortColumn::Chains, CHAINS_COL),
-            sort_header(self.sort_state, SortColumn::Download, DL_COL),
-            sort_header(self.sort_state, SortColumn::Upload, UL_COL),
-            sort_header(self.sort_state, SortColumn::DlSpeed, DLSPD_COL),
-            sort_header(self.sort_state, SortColumn::UlSpeed, ULSPD_COL),
+            sort_header(self.sort_state, SortColumn::Host, "Host"),
+            sort_header(self.sort_state, SortColumn::Rule, "Rule"),
+            sort_header(self.sort_state, SortColumn::Chains, "Chains"),
+            sort_header(self.sort_state, SortColumn::Download, "Download"),
+            sort_header(self.sort_state, SortColumn::Upload, "Upload"),
+            sort_header(self.sort_state, SortColumn::DlSpeed, "DL Speed"),
+            sort_header(self.sort_state, SortColumn::UlSpeed, "UL Speed"),
         ]
         .into_iter()
         .map(|h| Cell::from(h).style(header_style));
 
         let header = Row::new(header_cells).height(1);
-
         let widths = [
             ratatui::prelude::Constraint::Min(30),
             ratatui::prelude::Constraint::Max(15),
@@ -494,8 +476,8 @@ impl Page for Connections {
 
 impl Connections {
     fn visible_indices(&self) -> Vec<usize> {
-        filter::visible_indices(&self.display_rows, |r| {
-            self.filter.matches_any([
+        self.list.visible_indices(&self.display_rows, |f, r| {
+            f.matches_any([
                 r.host.as_str(),
                 r.rule.as_str(),
                 r.chains.as_str(),
@@ -504,7 +486,7 @@ impl Connections {
         })
     }
 
-    fn finder_snapshot(&self) -> (Vec<String>, Vec<String>) {
+    fn finder_candidates(&self) -> Vec<(String, String)> {
         self.visible_indices()
             .into_iter()
             .map(|idx| {
@@ -514,7 +496,7 @@ impl Connections {
                     r.id.clone(),
                 )
             })
-            .unzip()
+            .collect()
     }
 
     fn selected_row(&self, state: &TableState) -> Option<&DisplayRow> {
@@ -524,15 +506,8 @@ impl Connections {
     }
 
     fn apply_finder_target(&mut self, visible: &[usize], state: &mut TableState) {
-        // Resolve after all callbacks, immediately before rendering the current list.
-        if let Some(id) = self.jump_target.take() {
-            let found = self
-                .display_rows
-                .iter()
-                .position(|row| row.id == id)
-                .and_then(|src| filter::visible_position(visible, src));
-            state.select(found);
-        }
+        self.list
+            .resolve_table_jump(&self.display_rows, visible, state, |row, id| &row.id == id);
     }
 
     fn reload(&mut self, cx: &mut EventCx<'_, Self>) {
@@ -543,18 +518,15 @@ impl Connections {
             self.error = Some(reason);
             return;
         }
-        async {
-            let info = tri!(
-                tokio::task::spawn_blocking(connection::get_connections)
-                    .await
-                    .unwrap(),
-                or_set
-            );
-            wrapper(|content: &mut Self| {
-                content.update_snapshot(info.connections.unwrap_or_default());
-            })
-        }
-        .spawn_at(cx);
+        cx.spawn(async {
+            let result = tokio::task::spawn_blocking(connection::get_connections)
+                .await
+                .unwrap();
+            move |content: &mut Self| match result {
+                Ok(info) => content.update_snapshot(info.connections.unwrap_or_default()),
+                Err(e) => content.error = Some(e.to_string()),
+            }
+        });
     }
 
     fn update_snapshot(&mut self, conns: Vec<Conn>) {
@@ -609,61 +581,18 @@ impl Connections {
             return;
         };
         let descending = self.sort_state.direction == SortDirection::Descending;
-        match column {
-            SortColumn::Host => {
-                if descending {
-                    self.display_rows.sort_by(|a, b| b.host.cmp(&a.host));
-                } else {
-                    self.display_rows.sort_by(|a, b| a.host.cmp(&b.host));
-                }
-            }
-            SortColumn::Rule => {
-                if descending {
-                    self.display_rows.sort_by(|a, b| b.rule.cmp(&a.rule));
-                } else {
-                    self.display_rows.sort_by(|a, b| a.rule.cmp(&b.rule));
-                }
-            }
-            SortColumn::Chains => {
-                if descending {
-                    self.display_rows.sort_by(|a, b| b.chains.cmp(&a.chains));
-                } else {
-                    self.display_rows.sort_by(|a, b| a.chains.cmp(&b.chains));
-                }
-            }
-            SortColumn::Download => {
-                if descending {
-                    self.display_rows
-                        .sort_by_key(|a| std::cmp::Reverse(a.download));
-                } else {
-                    self.display_rows.sort_by_key(|a| a.download);
-                }
-            }
-            SortColumn::Upload => {
-                if descending {
-                    self.display_rows
-                        .sort_by_key(|a| std::cmp::Reverse(a.upload));
-                } else {
-                    self.display_rows.sort_by_key(|a| a.upload);
-                }
-            }
-            SortColumn::DlSpeed => {
-                if descending {
-                    self.display_rows
-                        .sort_by_key(|a| std::cmp::Reverse(a.dl_speed));
-                } else {
-                    self.display_rows.sort_by_key(|a| a.dl_speed);
-                }
-            }
-            SortColumn::UlSpeed => {
-                if descending {
-                    self.display_rows
-                        .sort_by_key(|a| std::cmp::Reverse(a.ul_speed));
-                } else {
-                    self.display_rows.sort_by_key(|a| a.ul_speed);
-                }
-            }
-        }
+        self.display_rows.sort_by(|a, b| {
+            let ord = match column {
+                SortColumn::Host => a.host.cmp(&b.host),
+                SortColumn::Rule => a.rule.cmp(&b.rule),
+                SortColumn::Chains => a.chains.cmp(&b.chains),
+                SortColumn::Download => a.download.cmp(&b.download),
+                SortColumn::Upload => a.upload.cmp(&b.upload),
+                SortColumn::DlSpeed => a.dl_speed.cmp(&b.dl_speed),
+                SortColumn::UlSpeed => a.ul_speed.cmp(&b.ul_speed),
+            };
+            if descending { ord.reverse() } else { ord }
+        });
     }
 }
 
@@ -711,13 +640,13 @@ mod tests {
         };
         let mut state = TableState::default();
         let selected_id = content.display_rows[0].id.clone();
-        content.jump_target = Some(selected_id.clone());
+        content.list.jump_target = Some(selected_id.clone());
         content.display_rows.swap(0, 1);
         let visible = content.visible_indices();
         content.apply_finder_target(&visible, &mut state);
         assert_eq!(state.selected(), Some(1));
 
-        content.jump_target = Some(selected_id);
+        content.list.jump_target = Some(selected_id);
         content.display_rows.pop();
         let visible = content.visible_indices();
         content.apply_finder_target(&visible, &mut state);
@@ -737,18 +666,21 @@ mod tests {
 
         let mut content = Connections {
             display_rows: vec![r0, r1, r2, r3],
-            filter: Filter::new("github"),
+            list: FilteredList {
+                filter: Filter::new("github"),
+                jump_target: None,
+            },
             ..Connections::default()
         };
-        let (names, ids) = content.finder_snapshot();
+        let (names, ids): (Vec<_>, Vec<_>) = content.finder_candidates().into_iter().unzip();
         assert_eq!(ids, vec!["c1", "c3"]);
         assert_eq!(names.len(), 2);
 
         let mut state = TableState::default();
-        content.jump_target = Some(ids[1].clone());
+        content.list.jump_target = Some(ids[1].clone());
         let visible = content.visible_indices();
         content.apply_finder_target(&visible, &mut state);
-        assert_eq!(content.filter.raw(), "github");
+        assert_eq!(content.list.filter.raw(), "github");
         assert_eq!(state.selected(), Some(1));
         assert_eq!(
             content.selected_row(&state).map(|r| r.id.as_str()),
@@ -771,7 +703,7 @@ mod tests {
                 })
                 .collect(),
         );
-        content.filter.set("target");
+        content.list.filter.set("target");
         let mut state = TableState::default().with_selected(Some(0));
         assert_eq!(
             content.selected_row(&state).map(|r| r.id.as_str()),
@@ -785,8 +717,7 @@ mod tests {
             Some("id-15")
         );
 
-        // Clear filter and scroll past the first screen: TableState offset stays persisted.
-        content.filter.clear();
+        content.list.filter.clear();
         state.select(Some(19));
         let monitor = MonitorView::default();
         let cx = RenderCx {
@@ -817,7 +748,6 @@ mod tests {
         ]);
         assert_eq!(content.last_bytes.len(), 2);
 
-        // Next tick: "b" grew, "a" closed, "c" opened.
         content.update_snapshot(vec![
             conn("b", "b.example.com", 350, 90),
             conn("c", "c.example.com", 500, 100),
@@ -828,7 +758,6 @@ mod tests {
         assert_eq!(content.display_rows[0].ul_speed, 40);
         assert_eq!(content.display_rows[1].dl_speed, 0);
 
-        // Sorting and resetting sort must neither mutate last_bytes nor zero out speeds.
         let snapshot_bytes = content.last_bytes.clone();
         content.toggle_sort(SortColumn::Host); // Descending: c, b
         assert_eq!(content.display_rows[0].id, "c");
@@ -837,16 +766,21 @@ mod tests {
         content.toggle_sort(SortColumn::Host); // Ascending: b, c
         assert_eq!(content.display_rows[0].id, "b");
         assert_eq!(content.display_rows[0].dl_speed, 250);
+
+        content.toggle_sort(SortColumn::DlSpeed); // Descending: b (250), c (0)
+        assert_eq!(content.display_rows[0].id, "b");
+        content.toggle_sort(SortColumn::DlSpeed); // Ascending: c (0), b (250)
+        assert_eq!(content.display_rows[0].id, "c");
+
         content.sort_state = SortState::default();
         content.apply_sort();
         assert_eq!(content.display_rows[0].id, "b");
         assert_eq!(content.display_rows[1].id, "c");
         assert_eq!(content.last_bytes, snapshot_bytes);
 
-        // Offline reload clears last_bytes along with conns and display_rows.
         let monitor = MonitorView::default();
         assert!(monitor.status().ready().is_err());
-        let mut host = crate::tui::page::Host::new(content, UiTx::noop(), monitor);
+        let mut host = Host::new(content, UiTx::noop(), monitor);
         host.deliver(&Event::Shown);
         assert!(host.page().last_bytes.is_empty());
         assert!(host.page().display_rows.is_empty());
@@ -856,11 +790,12 @@ mod tests {
     fn footer_separates_reversed_badges_from_plain_count_and_handles_empty_error() {
         use ratatui::style::Modifier;
 
-        let mut filter = Filter::default();
-        filter.set("same");
         let mut content = Connections {
             display_rows: vec![row("1"), row("2")],
-            filter,
+            list: FilteredList {
+                filter: Filter::new("same"),
+                jump_target: None,
+            },
             paused: true,
             sort_state: SortState {
                 column: Some(SortColumn::DlSpeed),
@@ -901,11 +836,12 @@ mod tests {
                 .contains(Modifier::REVERSED)
         );
 
-        let mut err_filter = Filter::default();
-        err_filter.set("api");
         let mut err_content = Connections {
             error: Some("Core is not running".into()),
-            filter: err_filter,
+            list: FilteredList {
+                filter: Filter::new("api"),
+                jump_target: None,
+            },
             paused: true,
             ..Connections::default()
         };

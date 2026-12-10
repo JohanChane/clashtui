@@ -6,26 +6,7 @@ use crate::{
 use ratatui::{text::Span, widgets::ListItem};
 use std::sync::Arc;
 
-newtype_tab!(CoreSrvCtlTab(SrvCtlContent), Srvctl, custom);
-
-impl CoreSrvCtlTab {
-    pub(in crate::tui) fn new(
-        core: CoreType,
-        scripts: Arc<ScriptConfig>,
-        ui: UiTx,
-        monitor: MonitorView,
-    ) -> Self {
-        Self(crate::tui::page::Host::new(
-            SrvCtlContent::new(core, scripts),
-            ui,
-            monitor,
-        ))
-    }
-}
-
-key_map!(
-    Srvctl,
-    Action,
+pub(in crate::tui) fn default_bindings() -> DefaultBindings<Action> {
     DefaultBindings::new().with_keys([
         (KeyCode::Enter, Action::Execute),
         (KeyCode::Up, Action::MoveUp),
@@ -33,7 +14,7 @@ key_map!(
         (KeyCode::Char('k'), Action::MoveUp),
         (KeyCode::Char('j'), Action::MoveDown),
     ])
-);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
@@ -53,14 +34,14 @@ impl Document for Action {
     }
 }
 
-struct SrvCtlContent {
+pub(in crate::tui) struct SrvCtl {
     scripts: Arc<ScriptConfig>,
     entries: Vec<ActionDefinition>,
     core: CoreType,
 }
 
-impl SrvCtlContent {
-    fn new(core: CoreType, scripts: Arc<ScriptConfig>) -> Self {
+impl SrvCtl {
+    pub fn new(core: CoreType, scripts: Arc<ScriptConfig>) -> Self {
         Self {
             scripts,
             entries: Vec::new(),
@@ -69,7 +50,7 @@ impl SrvCtlContent {
     }
 }
 
-impl Page for SrvCtlContent {
+impl Page for SrvCtl {
     type Action = Action;
     type State = ListState;
     const TITLE: &str = "CoreSrvCtl";
@@ -168,11 +149,12 @@ impl Page for SrvCtlContent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::event::UiBus;
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
     fn renders_menu_entries_and_submits_switch_core() {
-        let (tx, _rx) = crate::tui::bus::UiBus::channel();
+        let (tx, _rx) = UiBus::channel();
         let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let scripts = Arc::new(
             crate::scripts::config::parse(
@@ -186,8 +168,8 @@ mod tests {
         );
         let mut commands =
             crate::tui::commands::Commands::new_for_test(Arc::clone(&scripts), tx.clone(), client);
-        let mut host = crate::tui::page::Host::new(
-            SrvCtlContent::new(CoreType::Mihomo, scripts),
+        let mut host = Host::new(
+            SrvCtl::new(CoreType::Mihomo, scripts),
             tx,
             MonitorView::default(),
         );
@@ -211,7 +193,7 @@ mod tests {
     fn footer_pads_dual_core_status_between_border_and_corner() {
         use ratatui::style::Modifier;
 
-        let mut content = SrvCtlContent::new(CoreType::Mihomo, ScriptConfig::test_config());
+        let mut content = SrvCtl::new(CoreType::Mihomo, ScriptConfig::test_config());
         let mut state = ListState::default();
         let monitor = MonitorView::default();
         let cx = RenderCx {

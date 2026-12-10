@@ -1,13 +1,11 @@
 use super::*;
 use crate::config::{CoreSection, CoreType};
 use crate::test_support::{TempDir, block_on};
-use crate::tui::key::{self, Keymaps, Match, Matcher, Scope};
+use crate::tui::event::{UiBus, UiMsg, UiRx};
+use crate::tui::key::{Keymaps, Match, Matcher, Scope};
 use crate::tui::monitor::{CoreMonitor, MonitorView};
 use crate::tui::term::{CancelToken, Coordinator};
-use crate::tui::{
-    buffer_row, buffer_text,
-    bus::{UiBus, UiMsg, UiRx},
-};
+use crate::tui::{buffer_row, buffer_text};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -26,7 +24,7 @@ impl TestHarness {
     ) -> Self {
         let (tx, rx) = UiBus::channel();
         let (coordinator, client) = Coordinator::new(tx.clone());
-        let cancel = CancelToken::new().unwrap();
+        let cancel = CancelToken::new();
         let commands = commands::Commands::new(
             Arc::clone(&scripts),
             [CoreSection::default(), CoreSection::default()],
@@ -34,7 +32,7 @@ impl TestHarness {
             client,
             cancel,
         );
-        let app = App::new(core, scripts, monitor, commands, tx, key::default_keymaps());
+        let app = App::new(core, scripts, monitor, commands, tx, default_keymaps());
         Self {
             app,
             rx,
@@ -161,7 +159,7 @@ fn offline_profile_apply_shows_bottom_notice_without_popup() {
     assert!(row.ends_with('┘'), "bottom row: {row:?}");
 
     // Switch to Logs tab: notice stays embedded bottom-left without erasing right-aligned state.
-    h.app.switch_tab(TabTarget::Logs as u8);
+    h.app.switch_tab(AppAction::TabLogs.tab_index().unwrap());
     terminal.draw(|f| h.app.render(f)).unwrap();
     let row = buffer_row(&terminal, 9);
     assert!(
@@ -181,12 +179,12 @@ fn offline_profile_apply_shows_bottom_notice_without_popup() {
     assert!(row.ends_with("─  PAUSED  info ┘"), "bottom row: {row:?}");
 }
 
-fn resolve_global(map: &Keymaps, keys: &[&str]) -> Option<AppAction> {
+fn resolve_global(map: &Keymaps<Action>, keys: &[&str]) -> Option<AppAction> {
     let mut input = Matcher::new(map);
     let mut action = None;
     for text in keys {
         action = match input.feed(&text.parse().unwrap(), Scope::App, Scope::App) {
-            Match::Execute(key::Action::App(action)) => Some(action),
+            Match::Execute(Action::App(action)) => Some(action),
             _ => None,
         };
     }
@@ -208,13 +206,13 @@ fn tabbar_uses_indices_with_rebound_and_unbound_shortcuts() {
     .unwrap();
     let mut config = serde_yml::Mapping::new();
     config.insert("app".into(), app);
-    let maps = key::Keymaps::from_config(config, "mihomo").unwrap();
+    let maps = keymaps_from_config(config, "mihomo").unwrap();
     for (keys, target) in [
-        (vec!["1"], TabTarget::Logs),
-        (vec!["8"], TabTarget::Status),
-        (vec!["z", "f"], TabTarget::File),
+        (vec!["1"], AppAction::TabLogs),
+        (vec!["8"], AppAction::TabStatus),
+        (vec!["z", "f"], AppAction::TabFile),
     ] {
-        assert_eq!(resolve_global(&maps, &keys), Some(AppAction::Tab(target)));
+        assert_eq!(resolve_global(&maps, &keys), Some(target));
     }
     for key in ["2", "5", "6"] {
         assert!(resolve_global(&maps, &[key]).is_none());
@@ -293,7 +291,6 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     );
     assert_eq!(view.service_status(other), None);
     assert!(!h.app.commands.is_busy());
-    // Real offline 0 Hz assertion: with api_unreachable STILL true, no timer wakeup is scheduled!
     assert!(view.api_unreachable());
     assert_eq!(
         h.app.next_wakeup(Instant::now()),
@@ -309,7 +306,8 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     assert!(!h.app.commands.is_busy());
 
     // 4. Entering CoreSrvCtl polls current core first, then other core immediately after.
-    h.app.switch_tab(TabTarget::CoreSrvCtl as u8);
+    h.app
+        .switch_tab(AppAction::TabCoreSrvCtl.tab_index().unwrap());
     let before = Instant::now();
     h.app.sync();
     assert!(h.app.commands.is_busy());
@@ -335,7 +333,7 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     assert!(h.app.commands.is_busy());
     assert_eq!(h.app.monitor.next_status_core(), other);
 
-    h.app.switch_tab(TabTarget::Status as u8);
+    h.app.switch_tab(AppAction::TabStatus.tab_index().unwrap());
     h.drain_commands().await;
     assert_eq!(view.service_status(current), None);
     assert_eq!(view.service_status(other), None);
@@ -346,7 +344,7 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     // 6. File tab never polls status_core even while API is unreachable, and clears cached status.
     view.set_api_unreachable(true);
     view.set_service_status(current, Some(Ok(ServiceState::Inactive)));
-    h.app.switch_tab(TabTarget::File as u8);
+    h.app.switch_tab(AppAction::TabFile.tab_index().unwrap());
     h.app.sync();
     h.app.sync();
     assert_eq!(view.service_status(current), None);
@@ -354,7 +352,7 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     assert!(!h.app.commands.is_busy());
 
     // 7. Recovering API on non-CoreSrvCtl tab clears stale service_status cache.
-    h.app.switch_tab(TabTarget::Status as u8);
+    h.app.switch_tab(AppAction::TabStatus.tab_index().unwrap());
     view.set_service_status(current, Some(Ok(ServiceState::Inactive)));
     view.set_api_unreachable(false);
     h.app.sync();
@@ -362,19 +360,19 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     assert!(!h.app.commands.is_busy());
 
     // 8. Real offline 0 Hz schedule across ALL non-CoreSrvCtl tabs with api_unreachable == true!
-    h.app.hub.start();
+    h.app.start_tabs();
     view.set_api_unreachable(true);
     view.set_service_status(current, Some(Ok(ServiceState::Inactive)));
     view.set_status(event::CoreStatus::Stopped);
     for offline_tab in [
-        TabTarget::Status,
-        TabTarget::Proxies,
-        TabTarget::Connections,
-        TabTarget::File,
-        TabTarget::Logs,
-        TabTarget::Settings,
+        AppAction::TabStatus,
+        AppAction::TabProxies,
+        AppAction::TabConnections,
+        AppAction::TabFile,
+        AppAction::TabLogs,
+        AppAction::TabSettings,
     ] {
-        h.app.switch_tab(offline_tab as u8);
+        h.app.switch_tab(offline_tab.tab_index().unwrap());
         h.app.sync();
         h.drain_commands().await;
         assert_eq!(
@@ -388,7 +386,7 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
         version: "test".into(),
     };
     view.set_api_unreachable(false);
-    h.app.switch_tab(TabTarget::Status as u8);
+    h.app.switch_tab(AppAction::TabStatus.tab_index().unwrap());
     h.app.sync();
     view.set_status(ready.clone());
     let now = Instant::now();
@@ -400,11 +398,11 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     assert!(status_wake >= now + Duration::from_secs(4));
 
     for (tab, min_delay) in [
-        (TabTarget::Proxies, Duration::from_secs(4)),
-        (TabTarget::Connections, Duration::from_millis(500)),
+        (AppAction::TabProxies, Duration::from_secs(4)),
+        (AppAction::TabConnections, Duration::from_millis(500)),
     ] {
         view.set_status(event::CoreStatus::Stopped);
-        h.app.switch_tab(tab as u8);
+        h.app.switch_tab(tab.tab_index().unwrap());
         h.app.sync();
         assert_eq!(h.app.next_wakeup(Instant::now()), None);
         view.set_status(ready.clone());
@@ -417,8 +415,12 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
         assert!(wake >= now + min_delay);
     }
 
-    for quiet_tab in [TabTarget::File, TabTarget::Logs, TabTarget::Settings] {
-        h.app.switch_tab(quiet_tab as u8);
+    for quiet_tab in [
+        AppAction::TabFile,
+        AppAction::TabLogs,
+        AppAction::TabSettings,
+    ] {
+        h.app.switch_tab(quiet_tab.tab_index().unwrap());
         h.app.sync();
         assert_eq!(
             h.app.next_wakeup(Instant::now()),
@@ -431,7 +433,6 @@ async fn status_polling_is_on_demand_and_truly_zero_hz_while_offline_async() {
     let notice_until = h.app.notice.as_ref().unwrap().1;
     assert_eq!(h.app.next_wakeup(Instant::now()), Some(notice_until));
 
-    // Popups arrive directly on UiBus without needing a timer.
     Confirm::err(&h.app.tx, "popup wake check");
     let msg = tokio::time::timeout(Duration::from_millis(50), h.rx.recv())
         .await
@@ -517,7 +518,7 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_as
 
     let (tx, mut rx) = UiBus::channel();
     let (coordinator, client) = Coordinator::new(tx.clone());
-    let cancel = CancelToken::new().unwrap();
+    let cancel = CancelToken::new();
     let probe_url = url.clone();
     let monitor = CoreMonitor::start_with(CoreType::Mihomo, tx.clone(), move || {
         crate::api::core_detect::probe_from(&probe_url, None, 2)
@@ -536,7 +537,7 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_as
         monitor,
         commands,
         tx,
-        key::default_keymaps(),
+        default_keymaps(),
     );
 
     async fn pump_until_status(
@@ -561,7 +562,6 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_as
         .expect("timed out waiting for expected CoreStatus")
     }
 
-    // Ready on startup -> API reachable, zero Status tasks submitted.
     pump_until_status(&mut app, &mut rx, &view, |s| {
         matches!(s, CoreStatus::Ready { .. })
     })
@@ -571,7 +571,6 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_as
     assert!(!app.commands.is_busy());
     assert_eq!(view.service_status(CoreType::Mihomo), None);
 
-    // Mismatch -> still API reachable, zero Status tasks submitted.
     mode.store(MODE_SINGBOX, Ordering::Release);
     app.on_event(Event::Core(CoreEvent::ConfigChanged));
     pump_until_status(&mut app, &mut rx, &view, |s| {
@@ -588,7 +587,6 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_as
     app.sync();
     assert!(!app.commands.is_busy());
 
-    // API goes offline -> Unreachable & api_unreachable = true; status_core transitions immediately to Stopped.
     mode.store(MODE_OFFLINE, Ordering::Release);
     let started = Instant::now();
     app.on_event(Event::Core(CoreEvent::ConfigChanged));
@@ -607,7 +605,6 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_as
         started.elapsed()
     );
 
-    // External startup makes API Ready -> App::sync clears stale Inactive cache.
     mode.store(MODE_MIHOMO, Ordering::Release);
     app.on_event(Event::Core(CoreEvent::ConfigChanged));
     pump_until_status(&mut app, &mut rx, &view, |s| {
@@ -618,7 +615,6 @@ async fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped_as
     app.sync();
     assert_eq!(view.service_status(CoreType::Mihomo), None);
 
-    // Subsequent API failure while process is alive must report Unreachable, NOT stale Stopped.
     std::fs::write(&state_file, "active\n").unwrap();
     mode.store(MODE_OFFLINE, Ordering::Release);
     app.on_event(Event::Core(CoreEvent::ConfigChanged));
@@ -655,8 +651,6 @@ fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_ke
         crate::scripts::ScriptConfig::test_config(),
     );
 
-    // Outside a popup, normal key presses stop the batch and mark dirty,
-    // while ignored non-press events keep draining without marking dirty.
     let mut resized = false;
     let mut dirty = false;
     assert!(!h.app.handle_terminal_event(
@@ -694,7 +688,6 @@ fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_ke
     assert!(!dirty);
     assert!(h.app.help.is_active());
 
-    // Dismiss help panel.
     assert!(!h.app.handle_terminal_event(
         Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
         &mut resized,
@@ -703,7 +696,6 @@ fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_ke
     assert!(dirty);
     assert!(!h.app.help.is_active());
 
-    // Inside an Input popup, typing and pasting continue draining until Enter closes the popup.
     let mut rx = popup::prelude::Input::new()
         .with_title("URL or File Path".into())
         .send(&h.app.tx);
@@ -741,7 +733,6 @@ fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_ke
     }
     assert_eq!(h.app.popup.len(), 1);
 
-    // Closing the popup stops draining so trailing keys never bleed into the underlying page.
     dirty = false;
     assert!(!h.app.handle_terminal_event(
         Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),

@@ -1,29 +1,35 @@
-#[macro_use]
-mod key;
 mod app;
-mod bus;
-pub(crate) mod commands;
+mod commands;
 mod event;
 mod input;
+mod key;
 mod monitor;
-mod ops;
 mod page;
 mod popup;
 mod signals;
 mod tab;
 mod term;
 mod theme;
-mod utils;
-mod widget;
+mod widget {
+    pub(in crate::tui) mod filter;
+    pub(in crate::tui) mod footer;
+    pub(in crate::tui) mod help;
+    pub(in crate::tui) mod which;
+}
 
 pub(in crate::tui) use ratatui::crossterm;
 
 use key::Key;
 
+pub(in crate::tui) fn spinner_char(frame: u8) -> char {
+    const FRAMES: [char; 4] = ['|', '/', '-', '\\'];
+    FRAMES[(frame as usize) % FRAMES.len()]
+}
+
 /// Initialize scripts, keymaps, and theme, then run the TUI event loop.
 pub fn run() -> anyhow::Result<()> {
     let scripts = std::sync::Arc::new(crate::scripts::config::load(crate::config::CONFIG.root())?);
-    key::load()?;
+    app::load_keymaps()?;
     theme::Theme::load()?;
     app::App::serve(scripts)
 }

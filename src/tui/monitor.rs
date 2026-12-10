@@ -9,8 +9,7 @@ use tokio::task::JoinHandle;
 use crate::api::core_detect;
 use crate::config::CoreType;
 use crate::scripts::{ServiceState, StatusReport};
-use crate::tui::bus::UiTx;
-use crate::tui::event::{CoreEvent, CoreStatus, Event};
+use crate::tui::event::{CoreEvent, CoreStatus, Event, ProbeOutcome, UiTx};
 
 const PERIOD: Duration = Duration::from_secs(2);
 const STATUS_POLL_PERIOD: Duration = Duration::from_secs(5);
@@ -74,13 +73,6 @@ impl MonitorView {
     }
 }
 
-/// Raw outcome of a background `/version` probe sent over `UiBus` to `App`.
-#[derive(Clone, Debug)]
-pub(in crate::tui) struct ProbeOutcome {
-    result: Result<(CoreType, String), String>,
-    settling: bool,
-}
-
 /// Reasons to wake the background probe task.
 enum Wake {
     /// A service command ran: enter the rapid confirmation window.
@@ -115,9 +107,7 @@ impl CoreMonitor {
         let (wake, woken) = unbounded_channel();
         let probe_fn: Arc<dyn Fn() -> anyhow::Result<(CoreType, String)> + Send + Sync> =
             Arc::new(probe_fn);
-        let task = tokio::runtime::Handle::try_current()
-            .ok()
-            .map(|rt| rt.spawn(run(woken, tx, probe_fn)));
+        let task = Some(tokio::spawn(run(woken, tx, probe_fn)));
         Self {
             core,
             view: MonitorView::default(),

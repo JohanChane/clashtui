@@ -12,7 +12,7 @@ struct Binding<A> {
     desc: Option<String>,
 }
 
-pub struct ResolvedBinding<A> {
+pub(in crate::tui) struct ResolvedBinding<A> {
     pub on: KeySequence,
     // Keep explicit unbindings so input fallbacks cannot revive them.
     pub action: Option<A>,
@@ -29,11 +29,22 @@ impl<A> ResolvedBinding<A> {
     }
 }
 
+fn deserialize_required_action<'de, D, A>(
+    deserializer: D,
+) -> std::result::Result<Option<A>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    A: serde::Deserialize<'de>,
+{
+    <Option<A> as serde::Deserialize>::deserialize(deserializer)
+}
+
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
+#[serde(deny_unknown_fields, bound(deserialize = "A: serde::Deserialize<'de>"))]
+struct Entry<A> {
     on: Value,
-    action: Value,
+    #[serde(deserialize_with = "deserialize_required_action")]
+    action: Option<A>,
     #[serde(default)]
     desc: Option<String>,
 }
@@ -54,16 +65,6 @@ fn parse_on(value: Value) -> Result<KeySequence> {
     }
 }
 
-fn optional_action<A: DeserializeOwned>(value: Value) -> Result<Option<A>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::String(name) => serde_yml::from_value(Value::String(name.clone()))
-            .with_context(|| format!("unknown action `{name}` for this scope"))
-            .map(Some),
-        _ => bail!("`action` must be a plain action name (e.g. Edit), or null to unbind"),
-    }
-}
-
 fn parse_entries<A: DeserializeOwned>(value: Value) -> Result<Vec<Binding<A>>> {
     match value {
         Value::Null => Ok(Vec::new()),
@@ -72,10 +73,10 @@ fn parse_entries<A: DeserializeOwned>(value: Value) -> Result<Vec<Binding<A>>> {
             .enumerate()
             .map(|(i, value)| {
                 let parse = || -> Result<Binding<A>> {
-                    let entry: Entry = serde_yml::from_value(value)?;
+                    let entry: Entry<A> = serde_yml::from_value(value)?;
                     Ok(Binding {
                         on: parse_on(entry.on)?,
-                        action: optional_action(entry.action).context("invalid action")?,
+                        action: entry.action,
                         desc: entry.desc,
                     })
                 };
@@ -86,14 +87,11 @@ fn parse_entries<A: DeserializeOwned>(value: Value) -> Result<Vec<Binding<A>>> {
     }
 }
 
-// Check for duplicates (e.g. 's' => Search/Import) before building HashMaps,
-// where insertion would otherwise overwrite a conflicting action.
-fn validate<A>(bindings: &[Binding<A>]) -> Result<()> {
+/// Reject duplicate `on` sequences in user overrides before replacing built-in defaults.
+/// Prefix conflicts and `Esc` chord rules are checked once during `Keymaps::from_bindings`.
+fn validate_unique_overrides<A>(bindings: &[Binding<A>]) -> Result<()> {
     let mut seen = HashMap::new();
     for (i, binding) in bindings.iter().enumerate() {
-        if binding.action.is_some() {
-            binding.on.validate_action()?;
-        }
         if let Some(previous) = seen.insert(binding.on, i) {
             bail!(
                 "duplicate key binding `{}` in entries #{} and #{}",
@@ -103,42 +101,32 @@ fn validate<A>(bindings: &[Binding<A>]) -> Result<()> {
             );
         }
     }
-    for binding in bindings.iter().filter(|b| b.action.is_some()) {
-        if let KeySequence::Chord([first, _]) = binding.on
-            && let Some(index) = seen.get(&KeySequence::Single(first))
-            && bindings[*index].action.is_some()
-        {
-            bail!(
-                "prefix conflict: `{}` is both a single-key binding and the first key of `{}`",
-                first,
-                super::notation::format_sequence(binding.on.as_slice())
-            );
-        }
-    }
     Ok(())
 }
 
 /// Apply overrides, retaining unbound keys as fallback guards.
-pub fn resolve<A>(defaults: DefaultBindings<A>, overrides: Value) -> Result<Vec<ResolvedBinding<A>>>
+pub(in crate::tui) fn resolve<A>(
+    defaults: DefaultBindings<A>,
+    overrides: Value,
+) -> Result<Vec<ResolvedBinding<A>>>
 where
     A: DeserializeOwned + Document,
 {
-    let defaults: Vec<_> = defaults
-        .bindings
-        .into_iter()
-        .map(|(on, action)| Binding {
-            on,
-            action: Some(action),
-            desc: None,
-        })
-        .collect();
-    validate(&defaults).context("invalid built-in defaults")?;
     let mut bindings = parse_entries(overrides)?;
-    // Duplicate user entries must not disappear when defaults are replaced.
-    validate(&bindings)?;
+    validate_unique_overrides(&bindings)?;
+
     let replaced: HashSet<_> = bindings.iter().map(|b| b.on).collect();
-    bindings.extend(defaults.into_iter().filter(|b| !replaced.contains(&b.on)));
-    validate(&bindings)?;
+    bindings.extend(
+        defaults
+            .bindings
+            .into_iter()
+            .filter(|(on, _)| !replaced.contains(on))
+            .map(|(on, action)| Binding {
+                on,
+                action: Some(action),
+                desc: None,
+            }),
+    );
 
     Ok(bindings
         .into_iter()
@@ -157,7 +145,7 @@ where
 }
 
 /// Select core-specific overrides and resolve nested file scopes to typed scopes.
-pub fn sections(mut map: Mapping, core: &str) -> Result<HashMap<Scope, Value>> {
+pub(in crate::tui) fn sections(mut map: Mapping, core: &str) -> Result<HashMap<Scope, Value>> {
     let mut selected = None;
     for name in ["mihomo", "sing-box"] {
         if let Some(value) = map.remove(name) {

@@ -1,16 +1,13 @@
-//! Page runtime. Host owns the page, widget state, task sets, and Tick schedule.
-
-mod split;
+//! Page runtime. `Host` owns the page, widget state, async task sets, and `Tick` schedule.
 
 use std::future::Future;
+use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
 use ratatui::prelude::{Frame, Rect};
 
-pub(in crate::tui) use split::{Side, Split};
-
-use crate::tui::bus::UiTx;
-use crate::tui::event::Event;
+use crate::tui::commands::Commands;
+use crate::tui::event::{Event, UiTx};
 use crate::tui::monitor::{MonitorView, PollScope};
 
 pub(in crate::tui) type CallBack<P> = Box<dyn FnOnce(&mut P) + Send>;
@@ -22,13 +19,13 @@ pub(in crate::tui) struct RenderCx<'a> {
     pub notice_active: bool,
 }
 
-/// A page with its own Action, key scope, and event handling.
+/// A page with its own `Action`, widget `State`, and lifecycle/event handling.
 pub(in crate::tui) trait Page: Sized + 'static {
     type Action: Copy;
-    /// Widget state used for rendering, such as ListState or TableState.
+    /// Widget state used for rendering, such as `ListState` or `TableState`.
     type State: Default;
     const TITLE: &'static str;
-    /// Tick interval while visible. None disables periodic refreshes.
+    /// Tick interval while visible. `None` disables periodic refreshes.
     const TICK: Option<Duration> = None;
 
     fn poll_scope(&self) -> PollScope {
@@ -38,6 +35,7 @@ pub(in crate::tui) trait Page: Sized + 'static {
     fn tick_enabled(&self, _monitor: &MonitorView) -> bool {
         true
     }
+
     fn is_animating(&self) -> bool {
         false
     }
@@ -51,7 +49,7 @@ pub(in crate::tui) trait Page: Sized + 'static {
         cx: &mut ActionCx<'_, Self>,
         state: &mut Self::State,
     );
-    /// Single-page tabs always pass focused = true.
+    /// Single-page tabs always pass `focused = true`.
     fn render(
         &mut self,
         f: &mut Frame,
@@ -74,85 +72,73 @@ impl<P: 'static> EventCx<'_, P> {
     pub fn ui(&self) -> &UiTx {
         self.ui
     }
+
     pub fn monitor(&self) -> &MonitorView {
         self.monitor
     }
-    pub fn spawn(&mut self, task: impl Future<Output = CallBack<P>> + Send + 'static) {
-        self.tasks.spawn(task);
+
+    /// Spawn an async task returning a callback applied to `P` on the UI thread.
+    pub fn spawn<F, Fut>(&mut self, task: Fut)
+    where
+        F: FnOnce(&mut P) + Send + 'static,
+        Fut: Future<Output = F> + Send + 'static,
+    {
+        self.tasks.spawn(async move {
+            let cb = task.await;
+            Box::new(cb) as CallBack<P>
+        });
+    }
+
+    /// Spawn an async task returning `Option<callback>` (e.g. a cancellable popup workflow).
+    pub fn spawn_opt<F, Fut>(&mut self, task: Fut)
+    where
+        F: FnOnce(&mut P) + Send + 'static,
+        Fut: Future<Output = Option<F>> + Send + 'static,
+    {
+        self.tasks.spawn(async move {
+            match task.await {
+                Some(cb) => Box::new(cb) as CallBack<P>,
+                None => Box::new(|_: &mut P| {}) as CallBack<P>,
+            }
+        });
+    }
+
+    /// Spawn a background async task that does not mutate page state on completion.
+    pub fn spawn_task<Fut>(&mut self, task: Fut)
+    where
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.tasks.spawn(async move {
+            task.await;
+            Box::new(|_: &mut P| {}) as CallBack<P>
+        });
     }
 }
 
-/// Action-handler context: extends [`EventCx`] with access to external [`Commands`].
+/// Action-handler context: composes [`EventCx`] and adds access to external [`Commands`].
 pub(in crate::tui) struct ActionCx<'a, P> {
-    tasks: &'a mut FutureSet<P>,
-    commands: &'a mut crate::tui::commands::Commands,
-    ui: &'a UiTx,
-    monitor: &'a MonitorView,
+    event: EventCx<'a, P>,
+    commands: &'a mut Commands,
+}
+
+impl<'a, P> Deref for ActionCx<'a, P> {
+    type Target = EventCx<'a, P>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.event
+    }
+}
+
+impl<'a, P> DerefMut for ActionCx<'a, P> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.event
+    }
 }
 
 impl<P: 'static> ActionCx<'_, P> {
-    pub fn commands(&mut self) -> &mut crate::tui::commands::Commands {
+    pub fn commands(&mut self) -> &mut Commands {
         self.commands
     }
-    pub fn ui(&self) -> &UiTx {
-        self.ui
-    }
-    pub fn monitor(&self) -> &MonitorView {
-        self.monitor
-    }
-    pub fn spawn(&mut self, task: impl Future<Output = CallBack<P>> + Send + 'static) {
-        self.tasks.spawn(task);
-    }
-    /// Borrow this context as an [`EventCx`] when invoking shared refresh helpers from an action.
-    pub fn as_event(&mut self) -> EventCx<'_, P> {
-        EventCx {
-            tasks: self.tasks,
-            ui: self.ui,
-            monitor: self.monitor,
-        }
-    }
-}
-
-/// Shared spawning capability implemented by [`EventCx`] and [`ActionCx`].
-pub(in crate::tui) trait TaskSpawner<P: 'static> {
-    fn spawn_task(&mut self, task: impl Future<Output = CallBack<P>> + Send + 'static);
-}
-
-impl<P: 'static> TaskSpawner<P> for EventCx<'_, P> {
-    fn spawn_task(&mut self, task: impl Future<Output = CallBack<P>> + Send + 'static) {
-        self.spawn(task);
-    }
-}
-
-impl<P: 'static> TaskSpawner<P> for ActionCx<'_, P> {
-    fn spawn_task(&mut self, task: impl Future<Output = CallBack<P>> + Send + 'static) {
-        self.spawn(task);
-    }
-}
-
-/// Preserve the suffix syntax: `async { .. }.spawn_at(cx)`
-pub(in crate::tui) trait FutureSetExt<P: 'static>:
-    Future<Output = CallBack<P>> + Send + Sized + 'static
-{
-    fn spawn_at(self, cx: &mut impl TaskSpawner<P>) {
-        cx.spawn_task(self);
-    }
-}
-
-impl<F, P> FutureSetExt<P> for F
-where
-    F: Future<Output = CallBack<P>> + Send + 'static,
-    P: 'static,
-{
-}
-
-/// Wrap a closure to [`CallBack`], used to wrap the return function of a future.
-pub(in crate::tui) fn wrapper<P>(f: impl FnOnce(&mut P) + 'static + Send) -> CallBack<P> {
-    Box::new(f)
-}
-
-pub(in crate::tui) fn do_nothing<P>() -> CallBack<P> {
-    wrapper(|_| ())
 }
 
 /// Page runtime.
@@ -161,9 +147,9 @@ pub(in crate::tui) struct Host<P: Page> {
     state: P::State,
     ui: UiTx,
     monitor: MonitorView,
-    /// Tasks spawned by on_event. The next Tick waits for all of them to finish.
+    /// Tasks spawned by `on_event`. The next `Tick` waits for all of them to finish.
     event_tasks: FutureSet<P>,
-    /// Tasks spawned by on_action (popups, latency tests, etc.). They do not affect Tick.
+    /// Tasks spawned by `on_action` (popups, latency tests, etc.). They do not delay `Tick`.
     action_tasks: FutureSet<P>,
     shown: bool,
     next_tick: Option<Instant>,
@@ -194,6 +180,10 @@ impl<P: Page> Host<P> {
         self.page.poll_scope()
     }
 
+    pub fn parts_mut(&mut self) -> (&mut P, &mut P::State) {
+        (&mut self.page, &mut self.state)
+    }
+
     /// Deliver a lifecycle or broadcast event.
     pub fn deliver(&mut self, event: &Event) {
         if let Event::Shown | Event::Hidden = event {
@@ -218,16 +208,14 @@ impl<P: Page> Host<P> {
         }
     }
 
-    pub fn handle_action(
-        &mut self,
-        action: P::Action,
-        commands: &mut crate::tui::commands::Commands,
-    ) {
+    pub fn handle_action(&mut self, action: P::Action, commands: &mut Commands) {
         let mut cx = ActionCx {
-            tasks: &mut self.action_tasks,
+            event: EventCx {
+                tasks: &mut self.action_tasks,
+                ui: &self.ui,
+                monitor: &self.monitor,
+            },
             commands,
-            ui: &self.ui,
-            monitor: &self.monitor,
         };
         self.page.on_action(action, &mut cx, &mut self.state);
     }
@@ -240,19 +228,16 @@ impl<P: Page> Host<P> {
         self.page.render(f, area, &mut self.state, focused, &cx);
     }
 
-    /// Called each frame: apply completed task callbacks, then check whether Tick is due.
+    /// Called each frame: apply completed task callbacks, then check whether `Tick` is due.
     pub fn sync(&mut self, now: Instant) {
         for tasks in [&mut self.event_tasks, &mut self.action_tasks] {
             while let Some(done) = tasks.try_join_next() {
-                // As before, only cancellation or panic causes a task error.
                 done.unwrap()(&mut self.page);
             }
         }
         self.poll_tick(now);
     }
 
-    /// Fixed delay: while visible, wait TICK after all on_event tasks finish before delivering Tick.
-    /// Use two task sets instead of tagging tasks: Tick only checks whether event_tasks is empty.
     fn poll_tick(&mut self, now: Instant) {
         let Some(period) = P::TICK else { return };
         if !self.shown || !self.page.tick_enabled(&self.monitor) || !self.event_tasks.is_empty() {
@@ -381,7 +366,7 @@ mod tests {
             let (finish, wait) = tokio::sync::oneshot::channel::<()>();
             host.event_tasks.spawn(async move {
                 wait.await.unwrap();
-                wrapper(|page: &mut Probe| page.completed = true)
+                Box::new(|page: &mut Probe| page.completed = true) as CallBack<Probe>
             });
             host.action_tasks.spawn(std::future::pending());
             let completed_at = now + Duration::from_secs(10);

@@ -2,7 +2,7 @@ use super::dev::*;
 use ratatui::{style::Stylize, text::Span, widgets::Paragraph};
 
 /// Used to display message without reply
-pub struct Confirm {
+pub(in crate::tui) struct Confirm {
     dismiss_on_any_key: bool,
 }
 

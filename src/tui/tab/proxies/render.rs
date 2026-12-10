@@ -26,7 +26,7 @@ pub(super) fn render(
 
     if content.tree.is_empty() {
         let block = Footer::new()
-            .filter(&content.filter)
+            .filter(&content.list.filter)
             .apply(base_block, notice_active);
         let msg = spinner_str
             .as_deref()
@@ -46,23 +46,16 @@ pub(super) fn render(
     } else if let Some(ref error) = content.error {
         footer = footer.left(error.as_str());
     }
-    footer = footer.filter(&content.filter);
+    footer = footer.filter(&content.list.filter);
 
     if let Some(node_idx) = filter::selected_visible_index(state.selected(), &visible)
-        && let Some(node) = all_nodes.get(node_idx)
+        && let Some(gname) = content.resolve_group_for_sort(node_idx)
+        && let Some(idx) = content.tree.find_folder_index(&gname)
     {
-        let group_resolved: Option<&str> = match node.node_type {
-            NodeType::Folder => Some(node.name.as_str()),
-            NodeType::Link | NodeType::File => node.parent.as_deref(),
-        };
-        if let Some(gname) = group_resolved
-            && let Some(idx) = content.tree.find_folder_index(gname)
-        {
-            match content.tree.nodes[idx].sort_mode {
-                SortMode::ByDelay => footer = footer.right_text("sort: delay"),
-                SortMode::ByName => footer = footer.right_text("sort: name"),
-                SortMode::None => {}
-            }
+        match content.tree.nodes[idx].sort_mode {
+            SortMode::ByDelay => footer = footer.right_text("sort: delay"),
+            SortMode::ByName => footer = footer.right_text("sort: name"),
+            SortMode::None => {}
         }
     }
 
@@ -93,7 +86,7 @@ pub(super) fn render(
             let style = match node.node_type {
                 NodeType::Folder => section.border,
                 NodeType::Link => section.node_link,
-                _ => section.node_file,
+                NodeType::File => section.node_file,
             };
 
             let mut spans = vec![Span::styled(
@@ -101,8 +94,8 @@ pub(super) fn render(
                 style,
             )];
 
-            if !node.proxy_type.is_empty() {
-                spans.push(Span::styled(format!("[{}]", node.proxy_type), style));
+            if let Some(badge) = node.type_badge() {
+                spans.push(Span::styled(badge, style));
             }
 
             if node.node_type != NodeType::Folder {
@@ -114,13 +107,8 @@ pub(super) fn render(
                 }
             }
 
-            if let Some(d) = node.delay {
-                let delay_str = if d == 0 {
-                    "  FAIL".to_owned()
-                } else {
-                    format!("  {}ms", d)
-                };
-                spans.push(Span::styled(delay_str, style));
+            if let Some(delay) = node.delay_badge() {
+                spans.push(Span::styled(delay, style));
             }
             if node.ambiguous {
                 spans.push(Span::styled("  (ambiguous name)", style));
@@ -186,15 +174,15 @@ mod tests {
         let mut tree = ProxyTree::build(catalog.clone());
         let folder = tree.find_folder_index("Select").unwrap();
         tree.nodes[folder].sort_mode = SortMode::ByDelay;
-        let mut filter = Filter::default();
-        filter.set("select");
         let content = Proxies {
             tree,
             proxies: catalog,
             error: Some("Multiple proxies named node; test the parent group instead".into()),
-            filter,
+            list: FilteredList {
+                filter: Filter::new("select"),
+                jump_target: None,
+            },
             testing_since: None,
-            ..Default::default()
         };
 
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
@@ -219,7 +207,6 @@ mod tests {
         );
         assert!(!buf[(sort_start, 11)].modifier.contains(Modifier::REVERSED));
 
-        // Short global notice suppresses the long left error, preventing trailing residue.
         terminal
             .draw(|frame| {
                 render(&content, frame, frame.area(), &mut state, true);

@@ -2,22 +2,22 @@ use crate::api::proxies::ProxyCatalog;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum SortMode {
+pub(super) enum SortMode {
     #[default]
     None,
     ByName,
     ByDelay,
 }
 
-#[derive(Clone, PartialEq, Debug)]
-pub enum NodeType {
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum NodeType {
     Folder,
     Link,
     File,
 }
 
 #[derive(Clone)]
-pub struct NodeItem {
+pub(super) struct NodeItem {
     pub name: String,
     pub depth: usize,
     pub node_type: NodeType,
@@ -32,15 +32,37 @@ pub struct NodeItem {
     pub udp: bool,
 }
 
+impl NodeItem {
+    pub fn group_name(&self) -> Option<&str> {
+        match self.node_type {
+            NodeType::Folder => Some(self.name.as_str()),
+            NodeType::Link | NodeType::File => self.parent.as_deref(),
+        }
+    }
+
+    pub fn type_badge(&self) -> Option<String> {
+        (!self.proxy_type.is_empty()).then(|| format!("[{}]", self.proxy_type))
+    }
+
+    pub fn delay_badge(&self) -> Option<String> {
+        self.delay.map(|d| {
+            if d == 0 {
+                "  FAIL".to_owned()
+            } else {
+                format!("  {d}ms")
+            }
+        })
+    }
+}
+
 #[derive(Default)]
-pub struct ProxyTree {
+pub(super) struct ProxyTree {
     pub nodes: Vec<NodeItem>,
 }
 
 impl ProxyTree {
     #[cfg(test)]
-    pub fn build(response: ProxyCatalog) -> Self {
-        let proxies = response;
+    pub fn build(proxies: ProxyCatalog) -> Self {
         let mut tree = ProxyTree::default();
         tree.rebuild_from_proxies(&proxies);
         tree
@@ -66,7 +88,7 @@ impl ProxyTree {
         let mut top: Vec<&str> = proxies
             .primary
             .iter()
-            .filter(|(_, p)| !p.hidden && p.all.as_ref().map(|a| !a.is_empty()).unwrap_or(false))
+            .filter(|(_, p)| !p.hidden && p.all.as_ref().is_some_and(|a| !a.is_empty()))
             .map(|(name, _)| name.as_str())
             .collect();
 
@@ -91,40 +113,26 @@ impl ProxyTree {
 
         for name in &top {
             let sort_mode = sort_map.get(*name).copied().unwrap_or(SortMode::None);
-            Self::push_entry(
-                &mut nodes,
-                name,
-                None,
-                None,
-                0,
-                proxies,
-                &expanded_map,
-                sort_mode,
-            );
+            Self::push_entry(&mut nodes, name, proxies, &expanded_map, sort_mode);
         }
 
         self.nodes = nodes;
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn push_entry(
         nodes: &mut Vec<NodeItem>,
         name: &str,
-        parent: Option<String>,
-        parent_now: Option<&str>,
-        depth: usize,
         proxies: &ProxyCatalog,
         expanded_map: &HashMap<String, bool>,
         sort_mode: SortMode,
     ) {
-        let proxy = match proxies.primary.get(name) {
-            Some(p) => p,
-            None => return,
+        let Some(proxy) = proxies.primary.get(name) else {
+            return;
         };
         if proxy.hidden {
             return;
         }
-        let has_kids = proxy.all.as_ref().map(|a| !a.is_empty()).unwrap_or(false);
+        let has_kids = proxy.all.as_ref().is_some_and(|a| !a.is_empty());
         let node_type = if has_kids {
             NodeType::Folder
         } else {
@@ -134,14 +142,14 @@ impl ProxyTree {
 
         nodes.push(NodeItem {
             name: name.to_owned(),
-            depth,
+            depth: 0,
             node_type,
             proxy_type: proxy.proxy_type.clone(),
             delay: None,
             ambiguous: false,
-            parent,
+            parent: None,
             expanded,
-            is_now: parent_now == Some(name),
+            is_now: false,
             sort_mode,
             tcp: proxy.tcp,
             udp: proxy.udp,
@@ -172,9 +180,8 @@ impl ProxyTree {
             for kid in &ordered_kids {
                 let resolved = proxies.resolve(kid);
                 let kid_proxy = resolved.as_ref().ok().map(|p| p.proxy);
-                let is_group = kid_proxy
-                    .map(|p| p.all.as_ref().map(|a| !a.is_empty()).unwrap_or(false))
-                    .unwrap_or(false);
+                let is_group =
+                    kid_proxy.is_some_and(|p| p.all.as_ref().is_some_and(|a| !a.is_empty()));
                 let ntype = if is_group {
                     NodeType::Link
                 } else {
@@ -182,7 +189,7 @@ impl ProxyTree {
                 };
                 nodes.push(NodeItem {
                     name: (*kid).clone(),
-                    depth: depth + 1,
+                    depth: 1,
                     node_type: ntype,
                     proxy_type: kid_proxy.map(|p| p.proxy_type.clone()).unwrap_or_default(),
                     delay: resolve_delay(kid.as_str(), proxies),
@@ -191,8 +198,8 @@ impl ProxyTree {
                     expanded: false,
                     is_now: my_now == Some(kid.as_str()),
                     sort_mode: SortMode::None,
-                    tcp: kid_proxy.map(|p| p.tcp).unwrap_or(false),
-                    udp: kid_proxy.map(|p| p.udp).unwrap_or(false),
+                    tcp: kid_proxy.is_some_and(|p| p.tcp),
+                    udp: kid_proxy.is_some_and(|p| p.udp),
                 });
             }
         }
@@ -244,22 +251,19 @@ impl ProxyTree {
 }
 
 fn pick_delay(r: Option<&crate::api::proxies::DelayRecord>) -> Option<u64> {
-    r.and_then(|r| if r.delay > 0 { Some(r.delay) } else { None })
+    r.and_then(|r| (r.delay > 0).then_some(r.delay))
 }
 
-pub fn resolve_delay(name: &str, proxies: &ProxyCatalog) -> Option<u64> {
+pub(super) fn resolve_delay(name: &str, proxies: &ProxyCatalog) -> Option<u64> {
     let proxy = proxies.resolve(name).ok()?.proxy;
     if let Some(d) = pick_delay(proxy.history.last()) {
         return Some(d);
     }
-    let has_kids = proxy.all.as_ref().map(|a| !a.is_empty()).unwrap_or(false);
+    let has_kids = proxy.all.as_ref().is_some_and(|a| !a.is_empty());
     if has_kids && let Some(d) = resolve_now_delay(name, proxies) {
         return Some(d);
     }
-    if !proxy.history.is_empty() {
-        return Some(0);
-    }
-    None
+    (!proxy.history.is_empty()).then_some(0)
 }
 
 fn resolve_now_delay(start: &str, proxies: &ProxyCatalog) -> Option<u64> {
@@ -270,7 +274,7 @@ fn resolve_now_delay(start: &str, proxies: &ProxyCatalog) -> Option<u64> {
             return None;
         }
         let proxy = proxies.resolve(current.as_str()).ok()?.proxy;
-        let has_kids = proxy.all.as_ref().map(|a| !a.is_empty()).unwrap_or(false);
+        let has_kids = proxy.all.as_ref().is_some_and(|a| !a.is_empty());
         if !has_kids {
             return pick_delay(proxy.history.last());
         }
@@ -378,8 +382,7 @@ mod tests {
             "/tests/apidata/mihomo/proxies.json"
         );
         let data = std::fs::read_to_string(path).expect("Failed to read fixture");
-        let response: ProxyCatalog = serde_json::from_str(&data).expect("Failed to parse fixture");
-        response
+        serde_json::from_str(&data).expect("Failed to parse fixture")
     }
 
     #[test]
@@ -396,7 +399,7 @@ mod tests {
         let top_count = proxies
             .primary
             .iter()
-            .filter(|(_, p)| !p.hidden && p.all.as_ref().map(|a| !a.is_empty()).unwrap_or(false))
+            .filter(|(_, p)| !p.hidden && p.all.as_ref().is_some_and(|a| !a.is_empty()))
             .count();
         let folder_count = tree
             .nodes
@@ -455,7 +458,7 @@ mod tests {
     #[test]
     fn node_types_are_correct() {
         let proxies = load_fixture();
-        let tree = ProxyTree::build(proxies.clone());
+        let tree = ProxyTree::build(proxies);
         for node in &tree.nodes {
             match node.node_type {
                 NodeType::Folder => assert!(
@@ -497,16 +500,7 @@ mod tests {
         let mut nodes = Vec::new();
         let mut expanded = HashMap::new();
         expanded.insert("Entry".to_string(), true);
-        ProxyTree::push_entry(
-            &mut nodes,
-            "Entry",
-            None,
-            None,
-            0,
-            &proxies,
-            &expanded,
-            SortMode::None,
-        );
+        ProxyTree::push_entry(&mut nodes, "Entry", &proxies, &expanded, SortMode::None);
 
         let children: Vec<_> = nodes.iter().skip(1).filter(|n| n.depth == 1).collect();
         assert_eq!(children.len(), child_count);
@@ -635,16 +629,7 @@ mod tests {
 
         let mut nodes = Vec::new();
         for name in ["both", "tcp_only", "none"] {
-            ProxyTree::push_entry(
-                &mut nodes,
-                name,
-                None,
-                None,
-                0,
-                &proxies,
-                &HashMap::new(),
-                SortMode::None,
-            );
+            ProxyTree::push_entry(&mut nodes, name, &proxies, &HashMap::new(), SortMode::None);
         }
         assert_eq!(
             nodes
@@ -664,9 +649,6 @@ mod tests {
         ProxyTree::push_entry(
             &mut expanded_nodes,
             "Parent",
-            None,
-            None,
-            0,
             &proxies,
             &expanded,
             SortMode::None,
@@ -692,15 +674,13 @@ mod tests {
             "/tests/apidata/sing-box/proxies.json"
         );
         let data = std::fs::read_to_string(path).expect("Failed to read sing-box fixture");
-        let response: ProxyCatalog =
-            serde_json::from_str(&data).expect("Failed to parse sing-box fixture");
-        response
+        serde_json::from_str(&data).expect("Failed to parse sing-box fixture")
     }
 
     #[test]
     fn singbox_tree_builds_correct_top_level_groups() {
         let proxies = load_singbox_fixture();
-        let tree = ProxyTree::build(proxies.clone());
+        let tree = ProxyTree::build(proxies);
         let top_names: Vec<&str> = tree.nodes.iter().map(|n| n.name.as_str()).collect();
         assert!(top_names.contains(&"Entry"));
         assert!(top_names.contains(&"Select-hajimi"));
@@ -713,10 +693,9 @@ mod tests {
         let proxies = load_singbox_fixture();
         let mut tree = ProxyTree::build(proxies.clone());
         tree.expand_all(&proxies);
-        let tcp_child = tree.nodes.iter().find(|n| n.name == "tcp-node");
-        assert!(tcp_child.is_some());
-        assert!(tcp_child.unwrap().tcp);
-        assert!(!tcp_child.unwrap().udp);
+        let tcp_child = tree.nodes.iter().find(|n| n.name == "tcp-node").unwrap();
+        assert!(tcp_child.tcp);
+        assert!(!tcp_child.udp);
     }
 
     #[test]
@@ -724,9 +703,8 @@ mod tests {
         let proxies = load_fixture();
         let mut tree = ProxyTree::build(proxies.clone());
         tree.expand_all(&proxies);
-        let tcp = tree.nodes.iter().find(|n| n.name == "tcp-only");
-        assert!(tcp.is_some());
-        assert!(tcp.unwrap().tcp);
-        assert!(!tcp.unwrap().udp);
+        let tcp = tree.nodes.iter().find(|n| n.name == "tcp-only").unwrap();
+        assert!(tcp.tcp);
+        assert!(!tcp.udp);
     }
 }

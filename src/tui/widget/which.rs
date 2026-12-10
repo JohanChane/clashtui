@@ -7,12 +7,12 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
 };
 
-/// Choices come from the same immutable context map used by App's matcher.
-pub fn render(f: &mut Frame, hints: &ChordView<'_>) {
+/// Choices come from the same immutable context map used by `App`'s matcher.
+pub(in crate::tui) fn render<A>(f: &mut Frame, hints: &ChordView<'_, A>) {
     render_panel(f, f.area(), hints, Theme::get().popup.text);
 }
 
-fn render_panel(f: &mut Frame, area: Rect, hints: &ChordView<'_>, accent: Style) {
+fn render_panel<A>(f: &mut Frame, area: Rect, hints: &ChordView<'_, A>, accent: Style) {
     if hints.bindings().is_empty() || area.width < 3 || area.height < 3 {
         return;
     }
@@ -72,17 +72,31 @@ fn render_panel(f: &mut Frame, area: Rect, hints: &ChordView<'_>, accent: Style)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::key::{
+        Document, KeySequence, Keymaps, Scope, ScopedAction, config::ResolvedBinding,
+    };
     use ratatui::{Terminal, backend::TestBackend};
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Stub;
+
+    impl Document for Stub {
+        fn get_doc(&self) -> &'static str {
+            "Stub"
+        }
+    }
+
+    impl ScopedAction for Stub {
+        fn scope(self) -> Scope {
+            Scope::Logs
+        }
+    }
+
     fn screen(width: u16, height: u16, area: Option<Rect>, count: usize) -> String {
-        use crate::tui::{
-            key::{Action, KeySequence, Keymaps, Scope, config::ResolvedBinding},
-            tab::logs,
-        };
         let bindings = (0..count)
             .map(|i| ResolvedBinding {
                 on: KeySequence::Chord(["g".parse().unwrap(), i.to_string().parse().unwrap()]),
-                action: Some(Action::Logs(logs::Action::Clear)),
+                action: Some(Stub),
                 desc: format!("Custom action {i}"),
             })
             .collect();

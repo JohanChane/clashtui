@@ -1,14 +1,13 @@
 use crate::tui::key::{BindingView, Key, Keymaps, Scope};
+use crate::tui::theme::Theme;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
-use crate::tui::theme::Theme;
-
 #[derive(Default)]
-pub struct HelpPanel {
+pub(in crate::tui) struct HelpPanel {
     visible: bool,
     scroll: usize,
     max_scroll: usize,
@@ -47,16 +46,22 @@ impl HelpPanel {
         self.scroll = self.scroll.min(self.max_scroll);
     }
 
-    pub fn render(&mut self, f: &mut ratatui::Frame, title: &str, maps: &Keymaps, scope: Scope) {
+    pub fn render<A>(
+        &mut self,
+        f: &mut ratatui::Frame,
+        title: &str,
+        maps: &Keymaps<A>,
+        scope: Scope,
+    ) {
         self.render_content(f, title, maps.page_bindings(scope), maps.global_bindings());
     }
 
-    fn render_content(
+    fn render_content<A>(
         &mut self,
         f: &mut ratatui::Frame,
         tab_title: &str,
-        shortcuts: BindingView<'_>,
-        global_shortcuts: BindingView<'_>,
+        shortcuts: BindingView<'_, A>,
+        global_shortcuts: BindingView<'_, A>,
     ) {
         let area = f.area();
         let width = area.width.min(HELP_WIDTH);
@@ -108,7 +113,7 @@ impl HelpPanel {
             tab_cols,
             -(self.scroll as isize),
         );
-        let global_start = 1 + tab_rows + 1; // +1 for blank separator
+        let global_start = 1 + tab_rows + 1;
         render_shortcut_section(
             f,
             inner,
@@ -122,11 +127,11 @@ impl HelpPanel {
 
 const HELP_WIDTH: u16 = 80;
 
-fn render_shortcut_section(
+fn render_shortcut_section<A>(
     f: &mut ratatui::Frame,
     area: Rect,
     title: &str,
-    shortcuts: BindingView<'_>,
+    shortcuts: BindingView<'_, A>,
     cols: usize,
     first_row: isize,
 ) {
@@ -188,18 +193,54 @@ fn render_shortcut_section(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::key::{Document, KeySequence, ScopedAction, config::ResolvedBinding};
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn defaults() -> Keymaps {
-        Keymaps::from_config(serde_yml::Mapping::new(), "mihomo").unwrap()
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Stub {
+        Global,
+        Page,
+    }
+
+    impl Document for Stub {
+        fn get_doc(&self) -> &'static str {
+            "Stub"
+        }
+    }
+
+    impl ScopedAction for Stub {
+        fn scope(self) -> Scope {
+            match self {
+                Self::Global => Scope::App,
+                Self::Page => Scope::Proxies,
+            }
+        }
+    }
+
+    fn sample_maps() -> Keymaps<Stub> {
+        let page = ('a'..='z')
+            .map(|ch| ResolvedBinding {
+                on: KeySequence::Single(ch.to_string().parse().unwrap()),
+                action: Some(Stub::Page),
+                desc: format!("Page action {ch}"),
+            })
+            .collect();
+        let globals = (1..=15)
+            .map(|n| ResolvedBinding {
+                on: KeySequence::Single(format!("<F{n}>").parse().unwrap()),
+                action: Some(Stub::Global),
+                desc: format!("Global action {n}"),
+            })
+            .collect();
+        Keymaps::from_bindings([(Scope::Proxies, page), (Scope::App, globals)].into()).unwrap()
     }
 
     fn screen(
         panel: &mut HelpPanel,
         width: u16,
         height: u16,
-        page: BindingView<'_>,
-        globals: BindingView<'_>,
+        page: BindingView<'_, Stub>,
+        globals: BindingView<'_, Stub>,
     ) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
@@ -216,7 +257,7 @@ mod tests {
 
     #[test]
     fn default_help_can_reveal_every_binding_in_an_80_by_24_terminal() {
-        let maps = defaults();
+        let maps = sample_maps();
         let page = maps.page_bindings(Scope::Proxies);
         let globals = maps.global_bindings();
         let mut panel = HelpPanel::default();
@@ -246,7 +287,7 @@ mod tests {
 
     #[test]
     fn narrow_help_scrolls_both_sections_and_clamps_after_resize() {
-        let maps = defaults();
+        let maps = sample_maps();
         let page = maps.page_bindings(Scope::Proxies);
         let globals = maps.global_bindings();
         let mut panel = HelpPanel::default();
