@@ -328,8 +328,6 @@ fn envs_inject_and_override_child_environment_without_mutating_parent() {
     }
 }
 
-static SIGNAL_TEST_LOCK: Mutex<()> = Mutex::new(());
-
 #[test]
 fn signal_scope_forwards_interrupt_on_notify_and_drops_immediately() {
     let _serial = SIGNAL_TEST_LOCK

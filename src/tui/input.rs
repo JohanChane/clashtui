@@ -488,6 +488,15 @@ mod tests {
             )
         };
         assert_eq!(rc, 0, "openpty failed: {}", io::Error::last_os_error());
+        for fd in [master, slave] {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(flags >= 0, "fcntl(F_GETFD) failed");
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) },
+                0,
+                "fcntl(F_SETFD, FD_CLOEXEC) failed"
+            );
+        }
         unsafe {
             (
                 std::os::fd::OwnedFd::from_raw_fd(master),
@@ -506,6 +515,10 @@ mod tests {
         assert!(guard.ensure_alive().unwrap());
 
         drop(master);
+        let deadline = std::time::Instant::now() + Duration::from_millis(200);
+        while guard.ensure_alive().is_ok() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let err = poll_with_tty_guard(&guard, Duration::ZERO, |_| {
             panic!("poll_fn must not run once PTY master closed")
         })
