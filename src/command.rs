@@ -676,4 +676,7 @@ pub(crate) fn resolve_in_path(program: &OsStr) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
+pub(crate) static SIGNAL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests;

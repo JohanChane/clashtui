@@ -86,23 +86,29 @@ impl Signals {
         };
 
         let wake_cancel = cancel.clone();
-        let commands = match crate::command::signal_scope_with_wake(cancel.flag(), move || {
+        #[cfg(unix)]
+        let on_wake = move || {
             wake_cancel.notify();
             if crate::command::shutdown_requested() || extra_shutdown.load(Ordering::Acquire) {
                 tx.signal(SignalEvent::Shutdown);
                 return;
             }
-            #[cfg(unix)]
-            {
-                let is_ext = external.load(Ordering::Acquire);
-                if SUSPEND.swap(false, Ordering::SeqCst) && !is_ext {
-                    tx.signal(SignalEvent::Suspend);
-                }
-                if CONTINUE.swap(false, Ordering::SeqCst) && !is_ext {
-                    tx.signal(SignalEvent::Continue);
-                }
+            let is_ext = external.load(Ordering::Acquire);
+            if SUSPEND.swap(false, Ordering::SeqCst) && !is_ext {
+                tx.signal(SignalEvent::Suspend);
             }
-        }) {
+            if CONTINUE.swap(false, Ordering::SeqCst) && !is_ext {
+                tx.signal(SignalEvent::Continue);
+            }
+        };
+        #[cfg(not(unix))]
+        let on_wake = move || {
+            wake_cancel.notify();
+            if crate::command::shutdown_requested() || extra_shutdown.load(Ordering::Acquire) {
+                tx.signal(SignalEvent::Shutdown);
+            }
+        };
+        let commands = match crate::command::signal_scope_with_wake(cancel.flag(), on_wake) {
             Ok(guard) => guard,
             Err(err) => {
                 #[cfg(unix)]
@@ -134,14 +140,18 @@ impl Drop for Signals {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::tui::event::{UiBus, UiMsg};
     use std::time::Duration;
 
+    #[cfg(unix)]
     #[test]
     fn signals_forward_suspend_continue_respect_external_lease_and_shutdown() {
+        let _serial = crate::command::SIGNAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::test_support::block_on(async {
             let (tx, mut rx) = UiBus::channel();
             let external = Arc::new(AtomicBool::new(false));
@@ -180,6 +190,33 @@ mod tests {
             external.store(false, Ordering::Release);
 
             // 3. Shutdown wake sends SignalEvent::Shutdown directly from clashtui-signals.
+            shutdown.store(true, Ordering::Release);
+            crate::command::notify_signal();
+            let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+                .await
+                .expect("shutdown should emit SignalEvent::Shutdown")
+                .unwrap();
+            assert!(matches!(msg, UiMsg::Signal(SignalEvent::Shutdown)));
+        });
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn signals_forward_shutdown_on_wake() {
+        let _serial = crate::command::SIGNAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::test_support::block_on(async {
+            let (tx, mut rx) = UiBus::channel();
+            let cancel = CancelToken::new();
+            let shutdown = Arc::new(AtomicBool::new(false));
+            let _signals =
+                Signals::start_with_shutdown(cancel.clone(), tx, Arc::clone(&shutdown)).unwrap();
+
+            crate::command::notify_signal();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(rx.try_recv().is_none());
+
             shutdown.store(true, Ordering::Release);
             crate::command::notify_signal();
             let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
