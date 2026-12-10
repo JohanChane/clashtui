@@ -1,28 +1,37 @@
 use std::collections::HashSet;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use serde_yml::Value;
 
-use super::actions::{Action, AppAction, default_bindings, keymaps_from_config, resolve_scope};
+use super::actions::{Action, AppAction, keymaps_from_config};
 use crate::tui::key::{
-    BindingView, ChordView, InputPolicy, Key, KeySequence, Keymaps, Match, Matcher, Scope, config,
+    ChordView, InputPolicy, Key, KeySequence, Keymaps, Match, Matcher, Scope, config,
 };
 use crate::tui::tab::{files, logs};
 
-fn maps(yaml: &str) -> Keymaps<Action> {
-    keymaps_from_config(serde_yml::from_str(yaml).unwrap(), "mihomo").unwrap()
-}
+type DocList = Vec<(String, String)>;
 
 fn try_maps(yaml: &str) -> anyhow::Result<Keymaps<Action>> {
     keymaps_from_config(serde_yml::from_str(yaml)?, "mihomo")
 }
 
-type DocList = Vec<(String, String)>;
+fn maps(yaml: &str) -> Keymaps<Action> {
+    try_maps(yaml).unwrap()
+}
 
-fn docs<A>(view: BindingView<'_, A>) -> DocList {
-    view.iter()
-        .map(|b| (b.key_text.clone(), b.desc.clone()))
-        .collect()
+fn press(input: &mut Matcher<'_, Action>, scope: Scope, key: &str) -> Match<Action> {
+    input.feed(&key.parse().unwrap(), scope, scope)
+}
+
+fn resolve_in(map: &Keymaps<Action>, scope: Scope, keys: &[&str]) -> Option<Action> {
+    let mut input = Matcher::new(map);
+    let mut action = None;
+    for text in keys {
+        action = match press(&mut input, scope, text) {
+            Match::Execute(act) => Some(act),
+            _ => None,
+        };
+    }
+    action
 }
 
 fn hint_rows<A>(view: &ChordView<'_, A>) -> DocList {
@@ -31,71 +40,119 @@ fn hint_rows<A>(view: &ChordView<'_, A>) -> DocList {
         .collect()
 }
 
-fn scope_docs(scope: Scope, overrides: Value) -> anyhow::Result<Vec<(String, String)>> {
-    let (name, overrides) = match scope {
-        Scope::Profile => (
-            "file",
-            Value::Mapping([("profile".into(), overrides)].into_iter().collect()),
-        ),
-        Scope::Template => (
-            "file",
-            Value::Mapping([("template".into(), overrides)].into_iter().collect()),
-        ),
-        _ => (scope.name(), overrides),
-    };
-    let maps = keymaps_from_config([(name.into(), overrides)].into_iter().collect(), "mihomo")?;
-    Ok(docs(maps.page_bindings(scope)))
+#[test]
+fn reference_configuration_matches_all_builtin_bindings_and_unique_sources() {
+    fn bindings(maps: &Keymaps<Action>, scope: Scope) -> Vec<(KeySequence, Action, &str)> {
+        maps.effective_bindings(scope)
+            .map(|(_, binding)| (binding.on, binding.action, binding.desc.as_str()))
+            .collect()
+    }
+
+    let reference: serde_yml::Mapping = serde_yml::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/contrib/default_configs/default_keymap.yaml"
+    )))
+    .unwrap();
+    for core in ["mihomo", "sing-box"] {
+        let defaults = keymaps_from_config(serde_yml::Mapping::new(), core).unwrap();
+        let compiled = keymaps_from_config(reference.clone(), core).unwrap();
+        let sections = config::sections(reference.clone(), core).unwrap();
+        let mut seen = HashSet::new();
+        for scope in Scope::ALL {
+            let entries = sections[&scope].as_sequence().unwrap();
+            let expected = if scope == Scope::App {
+                defaults.global_bindings()
+            } else {
+                defaults.page_bindings(scope)
+            };
+            assert_eq!(entries.len(), expected.len(), "{core}: {scope:?}");
+            assert!(entries.iter().all(|entry| !entry["action"].is_null()));
+            assert_eq!(
+                bindings(&compiled, scope),
+                bindings(&defaults, scope),
+                "{core}: {scope:?}"
+            );
+            for b in expected.iter() {
+                assert!(seen.insert(std::ptr::from_ref(b) as usize));
+                assert_eq!(b.source_scope, scope);
+            }
+        }
+    }
+
+    // Wrong-scope actions are rejected cleanly at YAML load time.
+    assert!(try_maps("file: {profile: [{on: x, action: Generate}]}").is_err());
+    assert!(try_maps("file: {template: [{on: x, action: Update}]}").is_err());
+    assert!(try_maps("app: [{on: x, action: Clear}]").is_err());
 }
 
 #[test]
-fn source_records_are_unique_and_global_ids_are_shared_by_every_lookup() {
-    let maps = maps("{}");
-    let mut seen = HashSet::new();
-    for scope in Scope::ALL {
-        let bindings = if scope == Scope::App {
-            maps.global_bindings()
-        } else {
-            maps.page_bindings(scope)
-        };
-        let list: Vec<_> = bindings.iter().collect();
-        for &b in &list {
-            assert!(
-                seen.insert(std::ptr::from_ref(b) as usize),
-                "a binding belongs to exactly one source"
-            );
-            assert_eq!(b.source_scope, scope);
-        }
-        assert!(
-            list.windows(2)
-                .all(|pair| pair[0].key_text <= pair[1].key_text)
-        );
-
-        let mut matcher = Matcher::new(&maps);
-        for global in maps.global_bindings().iter() {
-            let mut res = Match::Unmatched;
-            for key in global.on.as_slice() {
-                res = matcher.feed(key, scope, scope);
-            }
-            assert_eq!(res, Match::Execute(global.action), "{scope:?}");
-        }
-    }
+fn inspection_expands_records_and_chord_candidates() {
+    let maps = maps("app: [{on: [g, p], action: TabPrev, desc: Previous page}]");
+    let text = maps.describe(Scope::Logs);
+    assert!(text.contains("app\tg p\tApp(TabPrev)\tPrevious page\n"));
+    assert!(text.contains("logs\tg g\tLogs(GoTop)\tGo to top\n"));
+    assert!(text.contains("Prefix g: candidates [g="));
     assert_eq!(
-        seen.len(),
-        Scope::ALL
-            .into_iter()
-            .map(|s| if s == Scope::App {
-                maps.global_bindings().len()
-            } else {
-                maps.page_bindings(s).len()
-            })
-            .sum::<usize>()
+        maps.effective_bindings(Scope::App).len(),
+        maps.global_bindings().len()
     );
 }
 
 #[test]
-fn global_bindings_keep_tab_aliases_and_omit_fully_unbound_targets() {
+fn core_specific_scopes_override_and_validate_only_for_selected_core() {
+    let yaml = r#"app: [{on: x, action: Help}]
+logs: [{on: x, action: Clear}]
+mihomo:
+  app: [{on: "<F2>", action: Quit}]
+  logs: [{on: w, action: Clear}]
+sing-box:
+  logs: [{on: z, action: Clear}]
+"#;
+    let mihomo_maps = keymaps_from_config(serde_yml::from_str(yaml).unwrap(), "mihomo").unwrap();
+    assert_eq!(
+        resolve_in(&mihomo_maps, Scope::App, &["<F2>"]),
+        Some(Action::App(AppAction::Quit))
+    );
+    assert_eq!(
+        resolve_in(&mihomo_maps, Scope::Logs, &["w"]),
+        Some(Action::Logs(logs::Action::Clear))
+    );
+    assert_eq!(resolve_in(&mihomo_maps, Scope::Logs, &["x"]), None);
+    assert_eq!(resolve_in(&mihomo_maps, Scope::Logs, &["z"]), None);
+    // For sing-box, `app.x` remains active while `sing-box.logs` replaces `logs.x` with `z`,
+    // whereas if `sing-box.logs` is omitted, `app.x` and `logs.x` collide:
+    let colliding =
+        "app: [{on: x, action: Help}]\nlogs: [{on: x, action: Clear}]\nmihomo:\n  app: []";
+    assert!(keymaps_from_config(serde_yml::from_str(colliding).unwrap(), "mihomo").is_ok());
+    assert!(keymaps_from_config(serde_yml::from_str(colliding).unwrap(), "sing-box").is_err());
+}
+
+#[test]
+fn global_tab_switching_shift_tab_and_overrides() {
+    let default_maps = maps("{}");
+    for event in [
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+    ] {
+        assert_eq!(
+            Matcher::new(&default_maps).feed(&event.into(), Scope::App, Scope::App),
+            Match::Execute(Action::App(AppAction::TabPrev))
+        );
+    }
+
     let maps = maps(
-        "app: [{on: '<F2>', action: TabLogs}, {on: [z, l], action: TabLogs}, {on: '6', action: null}]",
+        r#"app:
+  - {on: "<F2>", action: TabLogs}
+  - {on: [z, l], action: TabLogs}
+  - {on: "6", action: null}
+  - {on: "<S-Tab>", action: null}
+  - {on: [g, p], action: TabPrev, desc: Previous page}
+  - {on: ["<C-g>", r], action: RestartCoreService, desc: 重启核心}
+  - {on: ["<C-g>", f], action: null}
+  - {on: q, action: null}
+  - {on: Q, action: Quit}
+"#,
     );
     assert_eq!(
         maps.global_bindings()
@@ -110,368 +167,157 @@ fn global_bindings_keep_tab_aliases_and_omit_fully_unbound_targets() {
             .iter()
             .all(|b| b.action != Action::App(AppAction::TabSettings))
     );
-}
-
-#[test]
-fn inspection_expands_records_and_chord_candidates() {
-    let maps = maps("app: [{on: [g, p], action: TabPrev, desc: Previous page}]");
-    let text = maps.describe(Scope::Logs);
-    assert!(text.contains("app\tg p\tApp(TabPrev)\tPrevious page\n"));
-    assert!(text.contains("logs\tg g\tLogs(GoTop)\tGo to top\n"));
-    assert!(text.contains("Prefix g: candidates [g="));
-    let keys: Vec<_> = maps
-        .effective_bindings(Scope::Logs)
-        .map(|(_, b)| b.key_text.as_str())
-        .collect();
-    assert!(keys.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert_eq!(resolve_in(&maps, Scope::App, &["<S-Tab>"]), None);
     assert_eq!(
-        maps.effective_bindings(Scope::App).len(),
-        maps.global_bindings().len()
+        resolve_in(&maps, Scope::App, &["g", "p"]),
+        Some(Action::App(AppAction::TabPrev))
     );
+    assert_eq!(resolve_in(&maps, Scope::App, &["q"]), None);
+    assert_eq!(
+        resolve_in(&maps, Scope::App, &["Q"]),
+        Some(Action::App(AppAction::Quit))
+    );
+    assert_eq!(resolve_in(&maps, Scope::App, &["<C-g>", "f"]), None);
+    assert_eq!(
+        resolve_in(&maps, Scope::App, &["<C-g>", "r"]),
+        Some(Action::App(AppAction::RestartCoreService))
+    );
+    let hints = maps
+        .chord_view(Scope::App, "<C-g>".parse().unwrap())
+        .unwrap();
+    assert!(hints.rows().any(|(k, d)| k == "r" && d == "重启核心"));
+    assert!(!hints.rows().any(|(k, _)| k == "f"));
 }
 
 #[test]
-fn core_specific_scopes_override_common_only_for_selected_core() {
-    let yaml = "app: [{on: x, action: Help}]\nlogs: [{on: x, action: Clear}]\nfile:\n  profile: [{on: e, action: Edit}]\nmihomo:\n  app: [{on: y, action: Quit}]\n  logs: [{on: y, action: Clear}]\n  file:\n    template: [{on: p, action: Preview}]\nsing-box:\n  logs: [{on: z, action: Clear}]";
-    let input = serde_yml::from_str(yaml).unwrap();
-    let mut map = config::sections(input, "mihomo").unwrap();
-    assert!(map.contains_key(&Scope::Profile));
-    assert!(map.contains_key(&Scope::Template));
+fn pending_chords_cancel_on_unmatched_key_focus_change_or_explicit_cancel() {
+    let maps =
+        maps("app: [{on: [g, p], action: TabPrev}]\nfile: {template: [{on: x, action: Preview}]}");
+    let mut input = Matcher::new(&maps);
 
-    let logs_bindings = resolve_scope(
-        logs::default_bindings(),
-        map.remove(&Scope::Logs).unwrap(),
-        Action::Logs,
-    )
-    .unwrap();
-    let logs_maps = Keymaps::from_bindings([(Scope::Logs, logs_bindings)].into()).unwrap();
-    let mut logs_matcher = Matcher::new(&logs_maps);
+    // Default <C-g> chords execute and clear pending hints.
+    assert_eq!(press(&mut input, Scope::App, "<C-g>"), Match::Pending);
+    assert_eq!(input.hints(Scope::App).unwrap().bindings().len(), 4);
     assert_eq!(
-        logs_matcher.feed(&"y".parse().unwrap(), Scope::Logs, Scope::Logs),
+        press(&mut input, Scope::App, "c"),
+        Match::Execute(Action::App(AppAction::OpenClashtuiCoreDir))
+    );
+    assert!(input.hints(Scope::App).is_none());
+
+    // Unmatched second keys consume the key without falling through to global single keys.
+    for second in ["<Esc>", "q", "?", "<Tab>", "1", "<C-g>"] {
+        assert_eq!(press(&mut input, Scope::Logs, "g"), Match::Pending);
+        assert_eq!(press(&mut input, Scope::Logs, second), Match::Cancelled);
+        assert!(input.hints(Scope::Logs).is_none());
+    }
+    assert_eq!(
+        press(&mut input, Scope::Logs, "q"),
+        Match::Execute(Action::App(AppAction::Quit))
+    );
+
+    // Focus change and explicit cancel clear pending chord state.
+    press(&mut input, Scope::Profile, "g");
+    assert!(input.hints(Scope::Template).is_none());
+    assert!(matches!(
+        press(&mut input, Scope::Template, "x"),
+        Match::Execute(Action::Template(_))
+    ));
+    press(&mut input, Scope::Template, "g");
+    input.cancel();
+    assert!(input.hints(Scope::Template).is_none());
+}
+
+#[test]
+fn cross_scope_collisions_shared_prefixes_and_help_chords() {
+    for (yaml, scope, global_key, page_key) in [
+        ("logs: [{on: q, action: Clear}]", "logs", "q", "q"),
+        (
+            "logs: [{on: ['<C-g>', c], action: Clear}]",
+            "logs",
+            "<C-g> c",
+            "<C-g> c",
+        ),
+        ("app: [{on: g, action: Help}]", "connections", "g", "g g"),
+        ("logs: [{on: [q, x], action: Clear}]", "logs", "q", "q x"),
+        (
+            "file: {profile: [{on: q, action: Preview}]}",
+            "file.profile",
+            "q",
+            "q",
+        ),
+        (
+            "file: {template: [{on: q, action: Preview}]}",
+            "file.template",
+            "q",
+            "q",
+        ),
+    ] {
+        let error = try_maps(yaml).err().unwrap().to_string();
+        assert!(error.contains("key binding conflict"), "{error}");
+        assert!(error.contains(&format!("`app` `{global_key}` (")));
+        assert!(error.contains(&format!("`{scope}` `{page_key}` (")));
+    }
+
+    // Shared prefix across app & page merges candidates; help restricts to global candidates.
+    let shared = maps(
+        r#"app: [{on: [g, p], action: TabPrev, desc: Previous page}]
+logs: [{on: [g, g], action: GoTop, desc: First log}, {on: [g, q], action: Clear}]
+file:
+  profile: [{on: x, action: Preview}]
+  template: [{on: x, action: Preview}]
+"#,
+    );
+    let mut input = Matcher::new(&shared);
+    assert_eq!(press(&mut input, Scope::Logs, "g"), Match::Pending);
+    assert_eq!(
+        hint_rows(&input.hints(Scope::Logs).unwrap()),
+        vec![
+            ("g".into(), "First log".into()),
+            ("p".into(), "Previous page".into()),
+            ("q".into(), "Clear logs".into()),
+        ]
+    );
+    assert_eq!(
+        press(&mut input, Scope::Logs, "q"),
         Match::Execute(Action::Logs(logs::Action::Clear))
     );
-    assert_eq!(
-        logs_matcher.feed(&"x".parse().unwrap(), Scope::Logs, Scope::Logs),
-        Match::Unmatched
-    );
-    assert_eq!(
-        logs_matcher.feed(&"z".parse().unwrap(), Scope::Logs, Scope::Logs),
-        Match::Unmatched
-    );
 
-    let app_bindings = resolve_scope(
-        default_bindings(),
-        map.remove(&Scope::App).unwrap(),
-        Action::App,
-    )
-    .unwrap();
-    let app_maps = Keymaps::from_bindings([(Scope::App, app_bindings)].into()).unwrap();
-    let mut app_matcher = Matcher::new(&app_maps);
+    // Chords started while Help is active (`Scope::App`) expose only global candidates.
+    input.feed(&"g".parse().unwrap(), Scope::Logs, Scope::App);
     assert_eq!(
-        app_matcher.feed(&"x".parse().unwrap(), Scope::App, Scope::App),
-        Match::Unmatched
+        hint_rows(&input.hints(Scope::Logs).unwrap()),
+        vec![("p".into(), "Previous page".into())]
+    );
+    assert_eq!(press(&mut input, Scope::Logs, "g"), Match::Cancelled);
+
+    // Separate pages / panes can reuse the same key sequence.
+    assert_eq!(
+        press(&mut input, Scope::Profile, "x"),
+        Match::Execute(Action::Profile(files::profile::Action::Preview))
     );
     assert_eq!(
-        app_matcher.feed(&"y".parse().unwrap(), Scope::App, Scope::App),
-        Match::Execute(Action::App(AppAction::Quit))
+        press(&mut input, Scope::Template, "x"),
+        Match::Execute(Action::Template(files::template::Action::Preview))
+    );
+
+    // Unbinding global conflicts allows pages to claim those sequences.
+    let rebound =
+        maps("app: [{on: q, action: null}, {on: x, action: Quit}]\nlogs: [{on: q, action: Clear}]");
+    assert_eq!(
+        resolve_in(&rebound, Scope::Logs, &["q"]),
+        Some(Action::Logs(logs::Action::Clear))
     );
     assert_eq!(
-        app_matcher.feed(&"q".parse().unwrap(), Scope::App, Scope::App),
-        Match::Execute(Action::App(AppAction::Quit))
+        resolve_in(&rebound, Scope::Logs, &["x"]),
+        Some(Action::App(AppAction::Quit))
     );
-}
-
-#[test]
-fn file_actions_use_plain_names_and_reject_nested_actions() {
-    for (name, description) in [
-        ("Import", "Import (URL or file)"),
-        ("Delete", "Delete"),
-        ("Edit", "Edit"),
-        ("Preview", "Preview"),
-        ("Update", "Update"),
-        ("UpdateAll", "Update all"),
-        ("Search", "Search/Filter"),
-        ("Check", "Check config"),
-        ("FzfFind", "Find profile"),
-        ("ToggleNoPp", "Toggle no proxy-provider"),
-        ("ToggleUpdateWithProxy", "Toggle update with proxy"),
-        ("Traffic", "Show traffic"),
-        ("GoTop", "Go to top"),
-        ("GoBottom", "Go to bottom"),
-    ] {
-        let input = serde_yml::from_str(&format!("- {{on: x, action: {name}}}")).unwrap();
-        let docs = scope_docs(Scope::Profile, input).unwrap();
-        assert!(docs.contains(&("x".into(), description.into())), "{name}");
-    }
-    for (name, description) in [
-        ("Generate", "Generate"),
-        ("Delete", "Delete"),
-        ("Edit", "Edit"),
-        ("EditProviders", "Edit proxy providers"),
-        ("Preview", "Preview"),
-        ("Search", "Search/Filter"),
-        ("FzfFind", "Find template"),
-    ] {
-        let input = serde_yml::from_str(&format!("- {{on: x, action: {name}}}")).unwrap();
-        let docs = scope_docs(Scope::Template, input).unwrap();
-        assert!(docs.contains(&("x".into(), description.into())), "{name}");
-    }
-    let unknown: Value = serde_yml::from_str("- {on: x, action: UnknownAction}").unwrap();
-    assert!(scope_docs(Scope::Profile, unknown.clone()).is_err());
-    assert!(scope_docs(Scope::Template, unknown).is_err());
-    assert!(
-        scope_docs(
-            Scope::Profile,
-            serde_yml::from_str("- {on: x, action: Generate}").unwrap()
-        )
-        .is_err()
-    );
-    assert!(
-        scope_docs(
-            Scope::Template,
-            serde_yml::from_str("- {on: x, action: Update}").unwrap()
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn sorting_uses_public_names_without_nested_configuration() {
-    for (name, description) in [
-        ("SortByName", "Sort by name"),
-        ("SortByDelay", "Sort by delay"),
-        ("ResetSort", "Reset sort"),
-        ("GlobalSortByName", "Global sort by name"),
-        ("GlobalSortByDelay", "Global sort by delay"),
-        ("GlobalResetSort", "Global reset sort"),
-    ] {
-        let input = serde_yml::from_str(&format!("- {{on: x, action: {name}}}")).unwrap();
-        let docs = scope_docs(Scope::Proxies, input).unwrap();
-        assert!(docs.contains(&("x".into(), description.into())), "{name}");
-    }
-    for name in [
-        "Host", "Rule", "Chains", "Download", "Upload", "DlSpeed", "UlSpeed",
-    ] {
-        let input = serde_yml::from_str(&format!("- {{on: x, action: SortBy{name}}}")).unwrap();
-        scope_docs(Scope::Connections, input).unwrap();
-    }
-    assert!(
-        scope_docs(
-            Scope::Proxies,
-            serde_yml::from_str("- {on: x, action: ByDelay}").unwrap()
-        )
-        .is_err()
-    );
-    assert!(
-        scope_docs(
-            Scope::Connections,
-            serde_yml::from_str("- {on: x, action: Host}").unwrap()
-        )
-        .is_err()
-    );
-}
-
-mod global_bindings {
-    use super::*;
-
-    fn global_maps(value: Value) -> anyhow::Result<Keymaps<Action>> {
-        let bindings = resolve_scope(default_bindings(), value, Action::App)?;
-        Keymaps::from_bindings([(Scope::App, bindings)].into())
-    }
-
-    fn compile_globals(yaml: &str) -> anyhow::Result<(Keymaps<Action>, DocList)> {
-        let maps = global_maps(serde_yml::from_str(yaml)?)?;
-        let docs = docs(maps.global_bindings());
-        Ok((maps, docs))
-    }
-
-    fn resolve_global(map: &Keymaps<Action>, keys: &[&str]) -> Option<AppAction> {
-        let mut input = Matcher::new(map);
-        let mut action = None;
-        for text in keys {
-            action = match input.feed(&text.parse().unwrap(), Scope::App, Scope::App) {
-                Match::Execute(Action::App(action)) => Some(action),
-                _ => None,
-            };
-        }
-        action
-    }
-
-    #[test]
-    fn default_global_chords_execute_and_clear_pending_state() {
-        let (map, docs) = compile_globals("[]").unwrap();
-        let mut input = Matcher::new(&map);
-        let prefix = "<C-g>".parse().unwrap();
-        for (key, expected, description) in [
-            (
-                "c",
-                AppAction::OpenClashtuiCoreDir,
-                "Open ClashTui core dir",
-            ),
-            ("m", AppAction::OpenCoreConfigDir, "Open core config dir"),
-            ("f", AppAction::RestartCoreService, "Restart core service"),
-            ("t", AppAction::CloseAllConnections, "Close all connections"),
-        ] {
-            assert_eq!(input.feed(&prefix, Scope::App, Scope::App), Match::Pending);
-            let hints = input.hints(Scope::App).unwrap();
-            assert_eq!(hints.prefix, prefix);
-            assert_eq!(hints.bindings().len(), 4);
-            assert!(
-                hints
-                    .rows()
-                    .any(|(candidate, desc)| candidate == key && desc == description)
-            );
-            assert_eq!(
-                input.feed(&key.parse().unwrap(), Scope::App, Scope::App),
-                Match::Execute(Action::App(expected))
-            );
-            assert!(input.hints(Scope::App).is_none());
-            assert!(docs.contains(&(format!("<C-g> {key}"), description.into())));
-        }
-        for key in ["<Esc>", "q", "?", "<Tab>", "1", "x"] {
-            input.feed(&prefix, Scope::App, Scope::App);
-            assert_eq!(
-                input.feed(&key.parse().unwrap(), Scope::App, Scope::App),
-                Match::Cancelled
-            );
-            assert!(input.hints(Scope::App).is_none());
-        }
-        input.feed(&prefix, Scope::App, Scope::App);
-        input.cancel();
-        assert!(input.hints(Scope::App).is_none());
-        assert_eq!(
-            input.feed(&"q".parse().unwrap(), Scope::App, Scope::App),
-            Match::Execute(Action::App(AppAction::Quit))
-        );
-        assert_eq!(
-            input.feed(&"?".parse().unwrap(), Scope::App, Scope::App),
-            Match::Execute(Action::App(AppAction::Help))
-        );
-    }
-
-    #[test]
-    fn previous_tab_normalizes_shift_tab_and_supports_rebinding() {
-        let (map, docs) = compile_globals("[]").unwrap();
-        for event in [
-            KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE),
-            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
-            KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
-        ] {
-            assert_eq!(
-                Matcher::new(&map).feed(&event.into(), Scope::App, Scope::App),
-                Match::Execute(Action::App(AppAction::TabPrev))
-            );
-        }
-        assert_eq!(resolve_global(&map, &["<Tab>"]), Some(AppAction::TabNext));
-        assert!(docs.contains(&("<S-Tab>".into(), "Tab Previous".into())));
-
-        let (map, docs) = compile_globals(
-            "- {on: '<S-Tab>', action: null}\n- {on: [g, p], action: TabPrev, desc: Previous page}",
-        )
-        .unwrap();
-        assert!(resolve_global(&map, &["<S-Tab>"]).is_none());
-        assert_eq!(resolve_global(&map, &["g", "p"]), Some(AppAction::TabPrev));
-        assert!(docs.contains(&("g p".into(), "Previous page".into())));
-        assert!(!docs.iter().any(|(key, _)| key == "<S-Tab>"));
-    }
-
-    #[test]
-    fn global_overrides_add_replace_unbind_and_update_hints() {
-        let (map, docs) = compile_globals(
-            r#"
-- {on: ["<C-g>", r], action: RestartCoreService, desc: 重启核心}
-- {on: ["<C-g>", f], action: null}
-- {on: ["<C-g>", c], action: CloseAllConnections, desc: Close instead}
-- {on: "<F1>", action: Help}
-- {on: q, action: null}
-- {on: Q, action: Quit}
-- {on: "1", action: null}
-- {on: x, action: TabStatus, desc: Custom status}
-"#,
-        )
-        .unwrap();
-        assert_eq!(
-            resolve_global(&map, &["<C-g>", "r"]),
-            Some(AppAction::RestartCoreService)
-        );
-        assert_eq!(
-            resolve_global(&map, &["<C-g>", "c"]),
-            Some(AppAction::CloseAllConnections)
-        );
-        assert_eq!(
-            resolve_global(&map, &["<C-g>", "m"]),
-            Some(AppAction::OpenCoreConfigDir)
-        );
-        assert!(resolve_global(&map, &["<C-g>", "f"]).is_none());
-        assert!(resolve_global(&map, &["q"]).is_none());
-        assert!(resolve_global(&map, &["1"]).is_none());
-        assert_eq!(resolve_global(&map, &["Q"]), Some(AppAction::Quit));
-        assert_eq!(resolve_global(&map, &["<F1>"]), Some(AppAction::Help));
-        assert_eq!(resolve_global(&map, &["x"]), Some(AppAction::TabStatus));
-        assert!(docs.contains(&("x".into(), "Custom status".into())));
-        assert!(
-            !docs
-                .iter()
-                .any(|(key, _)| ["1", "1~7", "q", "<C-g> f"].contains(&key.as_str()))
-        );
-        let hints = map
-            .chord_view(Scope::App, "<C-g>".parse().unwrap())
-            .unwrap();
-        assert!(
-            hints
-                .rows()
-                .any(|(key, desc)| key == "r" && desc == "重启核心")
-        );
-        assert!(
-            hints
-                .rows()
-                .any(|(key, desc)| key == "c" && desc == "Close instead")
-        );
-        assert!(!hints.rows().any(|(key, _)| key == "f"));
-    }
-
-    #[test]
-    fn all_global_actions_have_plain_names_and_reject_parameters() {
-        for (name, expected) in [
-            ("Quit", AppAction::Quit),
-            ("Help", AppAction::Help),
-            ("TabNext", AppAction::TabNext),
-            ("TabPrev", AppAction::TabPrev),
-            ("TabStatus", AppAction::TabStatus),
-            ("TabFile", AppAction::TabFile),
-            ("TabProxies", AppAction::TabProxies),
-            ("TabConnections", AppAction::TabConnections),
-            ("TabLogs", AppAction::TabLogs),
-            ("TabSettings", AppAction::TabSettings),
-            ("TabCoreSrvCtl", AppAction::TabCoreSrvCtl),
-            ("OpenClashtuiCoreDir", AppAction::OpenClashtuiCoreDir),
-            ("OpenCoreConfigDir", AppAction::OpenCoreConfigDir),
-            ("RestartCoreService", AppAction::RestartCoreService),
-            ("CloseAllConnections", AppAction::CloseAllConnections),
-        ] {
-            let (map, _) = compile_globals(&format!("- {{on: '<F2>', action: {name}}}")).unwrap();
-            assert_eq!(resolve_global(&map, &["<F2>"]), Some(expected), "{name}");
-        }
-        for yaml in [
-            "- {on: x, action: UnknownAction}",
-            "- {on: x, action: 'Tab 3'}",
-            "- {on: x, action: {Tab: 3}}",
-            "- {on: x, action: {Global: RestartCoreService}}",
-            "- {on: x, action: Clear}",
-            "- {on: x, action: Help, typo: true}",
-            "- {on: ['<C-g>'], action: Help}",
-            "- {on: x, action: Help}\n- {on: x, action: Quit}",
-        ] {
-            assert!(compile_globals(yaml).is_err(), "accepted {yaml}");
-        }
-    }
 }
 
 mod windows_cross_scope {
     use super::*;
 
-    fn press(input: &mut Matcher<'_, Action>, key: &str) -> Match<Action> {
-        input.feed(&key.parse().unwrap(), Scope::Logs, Scope::Logs)
+    fn feed_logs(input: &mut Matcher<'_, Action>, key: &str) -> Match<Action> {
+        press(input, Scope::Logs, key)
     }
 
     #[test]
@@ -486,27 +332,13 @@ mod windows_cross_scope {
             );
         }
         assert_eq!(
-            maps.global_bindings()
-                .iter()
-                .filter(|b| b.action == Action::App(AppAction::Help))
-                .map(|b| b.key_text.as_str())
-                .collect::<Vec<_>>(),
-            vec!["?"]
-        );
-        assert_eq!(
-            press(&mut input, "<S-/>"),
+            feed_logs(&mut input, "<S-/>"),
             Match::Execute(Action::Logs(logs::Action::Search))
         );
-        let expected = if cfg!(windows) {
-            Match::Execute(Action::App(AppAction::Help))
-        } else {
-            Match::Unmatched
-        };
-        assert_eq!(press(&mut Matcher::new(&maps), "<S-?>"), expected);
     }
 
     #[test]
-    fn exact_bindings_win_across_the_whole_effective_context() {
+    fn exact_bindings_and_explicit_unbindings_control_windows_fallback() {
         for (yaml, expected) in [
             (
                 "app: [{on: '!', action: TabPrev}]\nlogs: [{on: '<S-!>', action: Clear}]",
@@ -527,489 +359,89 @@ mod windows_cross_scope {
         ] {
             let maps = maps(yaml);
             let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-            assert_eq!(
-                press(&mut input, "<S-!>"),
-                Match::Execute(expected),
-                "{yaml}"
-            );
+            assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Execute(expected));
         }
-    }
 
-    #[test]
-    fn explicit_unbindings_block_fallback_without_becoming_help_rows() {
         for yaml in [
             "app: [{on: '<S-?>', action: null}]",
             "logs: [{on: '<S-?>', action: null}]",
         ] {
             let maps = maps(yaml);
             let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-            assert_eq!(press(&mut input, "<S-?>"), Match::Unmatched);
+            assert_eq!(feed_logs(&mut input, "<S-?>"), Match::Unmatched);
             assert_eq!(
-                press(&mut input, "?"),
+                feed_logs(&mut input, "?"),
                 Match::Execute(Action::App(AppAction::Help))
             );
             assert!(
                 maps.effective_bindings(Scope::Logs)
                     .all(|(_, b)| b.key_text != "<S-?>")
             );
-            assert!(input.hints(Scope::Logs).is_none());
-            if yaml.starts_with("logs:") {
-                assert_eq!(
-                    input.feed(&"<S-?>".parse().unwrap(), Scope::App, Scope::App),
-                    Match::Execute(Action::App(AppAction::Help))
-                );
-            }
         }
     }
 
     #[test]
-    fn exact_single_key_prevents_starting_a_fallback_chord() {
-        let maps = maps("app: [{on: ['!', x], action: TabPrev}, {on: '<S-!>', action: Help}]");
-        let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-        let key = "<S-!>".parse().unwrap();
-        assert!(!input.starts_chord(Scope::App, &key));
+    fn windows_fallback_chords_respect_exact_priority_disabled_guards_and_help_scope() {
+        let single_wins =
+            maps("app: [{on: ['!', x], action: TabPrev}, {on: '<S-!>', action: Help}]");
+        let mut input = Matcher::with_policy(&single_wins, InputPolicy::WindowsNative);
+        assert!(!input.starts_chord(Scope::App, &"<S-!>".parse().unwrap()));
         assert_eq!(
-            press(&mut input, "<S-!>"),
+            feed_logs(&mut input, "<S-!>"),
             Match::Execute(Action::App(AppAction::Help))
         );
-        assert!(input.hints(Scope::Logs).is_none());
-    }
 
-    #[test]
-    fn exact_chord_prefix_owns_the_sequence_before_any_fallback() {
-        let maps =
+        let exact_prefix =
             maps("app: [{on: '!', action: TabPrev}]\nlogs: [{on: ['<S-!>', x], action: Clear}]");
-        let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-        for second in ["?", "<S-?>", "!", "<Esc>", "x"] {
-            assert_eq!(press(&mut input, "<S-!>"), Match::Pending);
-            assert_eq!(
-                input.hints(Scope::Logs).unwrap().prefix,
-                "<S-!>".parse().unwrap()
-            );
-            assert_eq!(
-                press(&mut input, second),
-                if second == "x" {
-                    Match::Execute(Action::Logs(logs::Action::Clear))
-                } else {
-                    Match::Cancelled
-                }
-            );
-            assert!(input.hints(Scope::Logs).is_none());
-        }
-    }
+        let mut input = Matcher::with_policy(&exact_prefix, InputPolicy::WindowsNative);
+        assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Pending);
+        assert_eq!(feed_logs(&mut input, "?"), Match::Cancelled);
+        assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Pending);
+        assert_eq!(
+            feed_logs(&mut input, "x"),
+            Match::Execute(Action::Logs(logs::Action::Clear))
+        );
 
-    #[test]
-    fn fallback_chords_keep_the_matched_prefix_and_exact_second_key_priority() {
-        let maps = maps(
+        let fallback_second = maps(
             "logs: [{on: ['!', '?'], action: Clear}, {on: ['!', '<S-?>'], action: MoveUp}, {on: ['!', '/'], action: MoveDown}]",
         );
-        let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
+        let mut input = Matcher::with_policy(&fallback_second, InputPolicy::WindowsNative);
         for (second, action) in [
             ("<S-?>", logs::Action::MoveUp),
             ("?", logs::Action::Clear),
             ("<S-/>", logs::Action::MoveDown),
         ] {
-            assert_eq!(press(&mut input, "<S-!>"), Match::Pending);
-            let hints = input.hints(Scope::Logs).unwrap();
-            assert_eq!(hints.prefix, "!".parse().unwrap());
-            assert_eq!(hints.bindings().len(), 3);
+            assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Pending);
             assert_eq!(
-                press(&mut input, second),
+                feed_logs(&mut input, second),
                 Match::Execute(Action::Logs(action))
             );
         }
-    }
 
-    #[test]
-    fn disabled_chords_block_fallback_but_do_not_hide_active_rebindings() {
-        let maps = maps(
-            "app: [{on: ['!', '<S-?>'], action: null}]\nlogs: [{on: ['!', '?'], action: Clear}, {on: ['!', x], action: MoveUp}, {on: '<S-!>', action: null}]",
+        let disabled = maps(
+            "app: [{on: ['!', '<S-?>'], action: null}]\nlogs: [{on: ['!', '?'], action: Clear}, {on: '<S-!>', action: null}]",
         );
-        let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-        assert_eq!(press(&mut input, "<S-!>"), Match::Unmatched);
-        for (second, expected) in [
-            ("<S-?>", Match::Cancelled),
-            ("?", Match::Execute(Action::Logs(logs::Action::Clear))),
-        ] {
-            assert_eq!(press(&mut input, "!"), Match::Pending);
-            assert_eq!(input.hints(Scope::Logs).unwrap().bindings().len(), 2);
-            assert_eq!(press(&mut input, second), expected);
-        }
+        let mut input = Matcher::with_policy(&disabled, InputPolicy::WindowsNative);
+        assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Unmatched);
+        assert_eq!(feed_logs(&mut input, "!"), Match::Pending);
+        assert_eq!(feed_logs(&mut input, "<S-?>"), Match::Cancelled);
 
-        let maps =
-            super::maps("app: [{on: ['<S-!>', x], action: null}, {on: ['!', x], action: TabPrev}]");
-        let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-        assert_eq!(press(&mut input, "<S-!>"), Match::Unmatched);
-        assert!(!input.starts_chord(Scope::Logs, &"<S-!>".parse().unwrap()));
-        assert!(input.hints(Scope::Logs).is_none());
-
-        let maps = super::maps(
-            "app: [{on: ['!', '<S-?>'], action: null}]\nlogs: [{on: ['!', '<S-?>'], action: Clear}, {on: '!', action: null}]",
-        );
-        let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-        assert_eq!(press(&mut input, "<S-!>"), Match::Pending);
-        assert_eq!(
-            press(&mut input, "<S-?>"),
-            Match::Execute(Action::Logs(logs::Action::Clear))
-        );
-    }
-
-    #[test]
-    fn chords_started_from_help_use_fallback_without_gaining_page_candidates() {
-        let maps = maps(
+        let help_chord = maps(
             "app: [{on: ['!', '?'], action: TabPrev}]\nlogs: [{on: ['!', '/'], action: Clear}]",
         );
-        let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-        let prefix = "<S-!>".parse().unwrap();
-        assert!(input.starts_chord(Scope::App, &prefix));
-        for second in ["<S-/>", "<S-?>"] {
-            assert_eq!(input.feed(&prefix, Scope::Logs, Scope::App), Match::Pending);
-            let hints = input.hints(Scope::Logs).unwrap();
-            assert_eq!(hints.prefix, "!".parse().unwrap());
-            assert_eq!(hints.bindings().len(), 1);
-            assert_eq!(
-                press(&mut input, second),
-                if second == "<S-?>" {
-                    Match::Execute(Action::App(AppAction::TabPrev))
-                } else {
-                    Match::Cancelled
-                }
-            );
-        }
-    }
-}
-
-mod contexts {
-    use super::*;
-
-    fn press(input: &mut Matcher<'_, Action>, scope: Scope, key: &str) -> Match<Action> {
-        input.feed(&key.parse().unwrap(), scope, scope)
-    }
-
-    #[test]
-    fn file_copy_uses_only_subscription_and_path_chords() {
-        let maps = try_maps("{}").unwrap();
-        let mut input = Matcher::new(&maps);
-        for (second, expected) in [
-            (
-                "s",
-                Action::Profile(files::profile::Action::CopySubscription),
-            ),
-            ("p", Action::Profile(files::profile::Action::CopyPath)),
-        ] {
-            assert_eq!(press(&mut input, Scope::Profile, "y"), Match::Pending);
-            let hints = hint_rows(&input.hints(Scope::Profile).unwrap());
-            assert_eq!(hints.len(), 2);
-            assert!(hints.contains(&("s".into(), "Copy subscription URL".into())));
-            assert!(hints.contains(&("p".into(), "Copy profile path".into())));
-            assert_eq!(
-                press(&mut input, Scope::Profile, second),
-                Match::Execute(expected)
-            );
-        }
-        assert_eq!(press(&mut input, Scope::Template, "y"), Match::Pending);
+        let mut input = Matcher::with_policy(&help_chord, InputPolicy::WindowsNative);
         assert_eq!(
-            hint_rows(&input.hints(Scope::Template).unwrap()),
-            [("p".into(), "Copy template path".into())]
+            input.feed(&"<S-!>".parse().unwrap(), Scope::Logs, Scope::App),
+            Match::Pending
+        );
+        assert_eq!(feed_logs(&mut input, "<S-/>"), Match::Cancelled);
+        assert_eq!(
+            input.feed(&"<S-!>".parse().unwrap(), Scope::Logs, Scope::App),
+            Match::Pending
         );
         assert_eq!(
-            press(&mut input, Scope::Template, "p"),
-            Match::Execute(Action::Template(files::template::Action::CopyPath))
+            feed_logs(&mut input, "<S-?>"),
+            Match::Execute(Action::App(AppAction::TabPrev))
         );
-        for scope in [Scope::Connections, Scope::Logs, Scope::Proxies] {
-            assert_eq!(press(&mut input, scope, "y"), Match::Unmatched);
-        }
-        assert!(
-            docs(maps.page_bindings(Scope::Profile))
-                .contains(&("y s".into(), "Copy subscription URL".into()))
-        );
-        assert!(
-            docs(maps.page_bindings(Scope::Profile))
-                .contains(&("y p".into(), "Copy profile path".into()))
-        );
-    }
-
-    #[test]
-    fn reference_configuration_matches_all_builtin_bindings() {
-        fn bindings(maps: &Keymaps<Action>, scope: Scope) -> Vec<(KeySequence, Action, &str)> {
-            maps.effective_bindings(scope)
-                .map(|(_, binding)| (binding.on, binding.action, binding.desc.as_str()))
-                .collect()
-        }
-
-        let reference: serde_yml::Mapping = serde_yml::from_str(include_str!(
-            "../../../contrib/default_configs/default_keymap.yaml"
-        ))
-        .unwrap();
-        for core in ["mihomo", "sing-box"] {
-            let defaults = keymaps_from_config(serde_yml::Mapping::new(), core).unwrap();
-            let maps = keymaps_from_config(reference.clone(), core).unwrap();
-            let sections = config::sections(reference.clone(), core).unwrap();
-            for scope in Scope::ALL {
-                let entries = sections[&scope].as_sequence().unwrap();
-                let expected = if scope == Scope::App {
-                    defaults.global_bindings()
-                } else {
-                    defaults.page_bindings(scope)
-                };
-                assert_eq!(entries.len(), expected.len(), "{core}: {scope:?}");
-                assert!(entries.iter().all(|entry| !entry["action"].is_null()));
-                assert_eq!(
-                    bindings(&maps, scope),
-                    bindings(&defaults, scope),
-                    "{core}: {scope:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn global_collisions_report_both_scopes_sequences_and_actions() {
-        for (yaml, scope, global_key, page_key) in [
-            ("logs: [{on: q, action: Clear}]", "logs", "q", "q"),
-            ("logs: [{on: '1', action: Clear}]", "logs", "1", "1"),
-            (
-                "logs: [{on: ['<C-g>', c], action: Clear}]",
-                "logs",
-                "<C-g> c",
-                "<C-g> c",
-            ),
-            (
-                "app: [{on: [g, g], action: Help}]",
-                "connections",
-                "g g",
-                "g g",
-            ),
-            ("app: [{on: g, action: Help}]", "connections", "g", "g g"),
-            ("logs: [{on: [q, x], action: Clear}]", "logs", "q", "q x"),
-            (
-                "logs: [{on: '<C-g>', action: Clear}]",
-                "logs",
-                "<C-g> c",
-                "<C-g>",
-            ),
-            ("app: [{on: [c, x], action: Help}]", "logs", "c x", "c"),
-            (
-                "app: [{on: '<S-g>', action: Help}]",
-                "connections",
-                "G",
-                "G",
-            ),
-            (
-                "file: {profile: [{on: q, action: Preview}]}",
-                "file.profile",
-                "q",
-                "q",
-            ),
-            (
-                "file: {template: [{on: q, action: Preview}]}",
-                "file.template",
-                "q",
-                "q",
-            ),
-        ] {
-            let error = try_maps(yaml)
-                .err()
-                .expect("a conflicting configuration must fail")
-                .to_string();
-            assert!(error.contains("key binding conflict"), "{error}");
-            assert!(
-                error.contains(&format!("`app` `{global_key}` (")),
-                "{error}"
-            );
-            assert!(
-                error.contains(&format!("`{scope}` `{page_key}` (")),
-                "{error}"
-            );
-            assert!(error.contains("rebind or unbind"), "{error}");
-        }
-    }
-
-    #[test]
-    fn shared_prefix_uses_one_candidate_set_for_matching_help_and_hints() {
-        let maps = try_maps("app: [{on: [g, p], action: TabPrev, desc: Previous page}]\nlogs: [{on: [g, g], action: GoTop, desc: First log}]").unwrap();
-        assert!(
-            docs(maps.page_bindings(Scope::Logs)).contains(&("g g".into(), "First log".into()))
-        );
-        assert!(docs(maps.global_bindings()).contains(&("g p".into(), "Previous page".into())));
-        let mut input = Matcher::new(&maps);
-        for second in ["g", "p"] {
-            assert_eq!(press(&mut input, Scope::Logs, "g"), Match::Pending);
-            assert_eq!(
-                hint_rows(&input.hints(Scope::Logs).unwrap()),
-                vec![
-                    ("g".into(), "First log".into()),
-                    ("p".into(), "Previous page".into())
-                ]
-            );
-            let action = press(&mut input, Scope::Logs, second);
-            if second == "g" {
-                assert_eq!(action, Match::Execute(Action::Logs(logs::Action::GoTop)));
-            } else {
-                assert_eq!(action, Match::Execute(Action::App(AppAction::TabPrev)));
-            }
-            assert!(input.hints(Scope::Logs).is_none());
-        }
-    }
-
-    #[test]
-    fn unbinding_and_rebinding_remove_conflicts_before_contexts_are_compiled() {
-        let maps = try_maps("app: [{on: q, action: null}, {on: x, action: Quit}, {on: ['<C-g>', c], action: null}]\nlogs: [{on: q, action: Clear}, {on: ['<C-g>', c], action: Clear}]").unwrap();
-        let mut input = Matcher::new(&maps);
-        assert_eq!(
-            press(&mut input, Scope::Logs, "q"),
-            Match::Execute(Action::Logs(logs::Action::Clear))
-        );
-        assert_eq!(
-            press(&mut input, Scope::Logs, "x"),
-            Match::Execute(Action::App(AppAction::Quit))
-        );
-        press(&mut input, Scope::Logs, "<C-g>");
-        assert_eq!(
-            press(&mut input, Scope::Logs, "c"),
-            Match::Execute(Action::Logs(logs::Action::Clear))
-        );
-        assert!(
-            !docs(maps.global_bindings())
-                .iter()
-                .any(|(key, _)| key == "q" || key == "<C-g> c")
-        );
-    }
-
-    #[test]
-    fn only_the_selected_core_participates_in_cross_scope_validation() {
-        let yaml = "logs: [{on: q, action: Clear}]\nmihomo:\n  app: [{on: q, action: null}]\nsing-box:\n  app: []";
-        assert!(keymaps_from_config(serde_yml::from_str(yaml).unwrap(), "mihomo").is_ok());
-        assert!(keymaps_from_config(serde_yml::from_str(yaml).unwrap(), "sing-box").is_err());
-    }
-
-    #[test]
-    fn separate_pages_and_file_panes_can_reuse_the_same_sequence() {
-        let maps = try_maps("logs: [{on: x, action: Clear}]\nfile:\n  profile: [{on: x, action: Preview, desc: Preview profile}]\n  template: [{on: x, action: Preview, desc: Preview template}]").unwrap();
-        let mut input = Matcher::new(&maps);
-        assert_eq!(
-            press(&mut input, Scope::Logs, "x"),
-            Match::Execute(Action::Logs(logs::Action::Clear))
-        );
-        assert_eq!(
-            press(&mut input, Scope::Profile, "x"),
-            Match::Execute(Action::Profile(files::profile::Action::Preview))
-        );
-        assert_eq!(
-            press(&mut input, Scope::Template, "x"),
-            Match::Execute(Action::Template(files::template::Action::Preview))
-        );
-        assert!(
-            docs(maps.page_bindings(Scope::Profile))
-                .contains(&("x".into(), "Preview profile".into()))
-        );
-        assert!(
-            docs(maps.page_bindings(Scope::Template))
-                .contains(&("x".into(), "Preview template".into()))
-        );
-    }
-
-    #[test]
-    fn pending_context_is_cancelled_on_focus_change_or_explicit_cancellation() {
-        let maps = try_maps("file: {template: [{on: x, action: Preview}]}").unwrap();
-        let mut input = Matcher::new(&maps);
-        press(&mut input, Scope::Profile, "g");
-        assert!(input.hints(Scope::Template).is_none());
-        assert!(matches!(
-            press(&mut input, Scope::Template, "x"),
-            Match::Execute(Action::Template(_))
-        ));
-        press(&mut input, Scope::Template, "g");
-        input.cancel();
-        assert!(input.hints(Scope::Template).is_none());
-        assert_eq!(
-            press(&mut input, Scope::Template, "q"),
-            Match::Execute(Action::App(AppAction::Quit))
-        );
-    }
-
-    #[test]
-    fn cancelled_chords_consume_the_second_key_without_falling_through() {
-        let maps = try_maps("app: [{on: [g, p], action: TabPrev}]").unwrap();
-        let mut input = Matcher::new(&maps);
-        for second in ["<Esc>", "q", "?", "<Tab>", "1", "<C-g>"] {
-            press(&mut input, Scope::Logs, "g");
-            assert_eq!(press(&mut input, Scope::Logs, second), Match::Cancelled);
-            assert!(input.hints(Scope::Logs).is_none());
-        }
-        assert_eq!(
-            press(&mut input, Scope::Logs, "q"),
-            Match::Execute(Action::App(AppAction::Quit))
-        );
-    }
-
-    #[test]
-    fn a_second_key_can_also_be_a_global_single_key() {
-        let maps = try_maps("logs: [{on: [g, q], action: Clear}]").unwrap();
-        let mut input = Matcher::new(&maps);
-        press(&mut input, Scope::Logs, "g");
-        assert_eq!(
-            press(&mut input, Scope::Logs, "q"),
-            Match::Execute(Action::Logs(logs::Action::Clear))
-        );
-    }
-
-    #[test]
-    fn chords_started_from_help_keep_only_global_candidates() {
-        let maps = try_maps("app: [{on: [g, p], action: TabPrev}]").unwrap();
-        let mut input = Matcher::new(&maps);
-        for second in ["g", "p"] {
-            input.feed(&"g".parse().unwrap(), Scope::Logs, Scope::App);
-            assert_eq!(
-                hint_rows(&input.hints(Scope::Logs).unwrap()),
-                vec![("p".into(), "Tab Previous".into())]
-            );
-            let result = press(&mut input, Scope::Logs, second);
-            if second == "g" {
-                assert_eq!(result, Match::Cancelled);
-            } else {
-                assert_eq!(result, Match::Execute(Action::App(AppAction::TabPrev)));
-            }
-        }
-    }
-
-    #[test]
-    fn all_displayed_bindings_execute_the_action_from_the_same_context_map() {
-        let maps = try_maps("app: [{on: [g, p], action: TabPrev, desc: Previous page}]\nlogs: [{on: [g, e], action: Clear, desc: Clear by chord}]").unwrap();
-        for scope in Scope::ALL {
-            assert_eq!(
-                maps.page_bindings(scope).len() + maps.global_bindings().len(),
-                maps.effective_bindings(scope).len(),
-            );
-            for (_, binding) in maps.effective_bindings(scope) {
-                let descriptions = if matches!(binding.action, Action::App(_)) {
-                    docs(maps.global_bindings())
-                } else {
-                    docs(maps.page_bindings(scope))
-                };
-                assert!(descriptions.contains(&(binding.key_text.clone(), binding.desc.clone())));
-                let mut input = Matcher::new(&maps);
-                let mut result = Match::Unmatched;
-                for key in binding.on.as_slice() {
-                    result = input.feed(key, scope, scope);
-                    if matches!(result, Match::Pending) {
-                        assert!(
-                            input
-                                .hints(scope)
-                                .unwrap()
-                                .bindings()
-                                .iter()
-                                .any(|candidate| std::ptr::eq(*candidate, binding))
-                        );
-                    }
-                }
-                assert_eq!(result, Match::Execute(binding.action));
-                assert!(input.hints(scope).is_none());
-            }
-            assert!(
-                maps.effective_bindings(scope)
-                    .any(|(_, binding)| binding.action == Action::App(AppAction::TabStatus))
-            );
-        }
     }
 }

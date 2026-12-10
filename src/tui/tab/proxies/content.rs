@@ -313,11 +313,7 @@ mod tests {
     use ratatui::widgets::ListState;
 
     fn load_fixture() -> (Proxies, ListState) {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/mihomo/proxies.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
+        let data = crate::test_support::read_fixture("tests/apidata/mihomo/proxies.json");
         let response: ProxyCatalog = serde_json::from_str(&data).unwrap();
         let content = Proxies {
             tree: ProxyTree::build(response.clone()),

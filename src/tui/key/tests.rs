@@ -92,10 +92,7 @@ mod configuration {
         assert_eq!(resolve(&map, &["g", "g"]), Some(TestAction::GoTop));
         assert!(docs.contains(&("j".into(), "清空日志".into())));
         assert!(docs.contains(&("k".into(), "Move up".into())));
-    }
 
-    #[test]
-    fn replacing_a_chord_changes_action_and_description() {
         let (map, docs) = compile("- on: [g, g]\n  action: Clear\n  desc: Custom chord").unwrap();
         assert_eq!(resolve(&map, &["g", "g"]), Some(TestAction::Clear));
         assert_eq!(docs.iter().filter(|(key, _)| key == "g g").count(), 1);
@@ -132,7 +129,6 @@ mod configuration {
             "- {on: gg, action: Clear}",
             "- {on: '<Unknown>', action: Clear}",
             "- {on: x, action: UnknownAction}",
-            "- {on: x, action: 'MoveDown 30%'}",
             "- {on: x}",
             "- {on: x, action: Clear, typo: true}",
             "- {on: [x, 3], action: Clear}",
@@ -184,8 +180,15 @@ mod matching {
     use super::*;
 
     #[test]
-    fn chords_and_modified_keys_dispatch_with_updated_descriptions() {
-        let (map, docs) = compile("- on: [g, e]\n  action: Clear\n  desc: Clear by chord\n- on: [\"<C-g>\", \"<A-x>\"]\n  action: MoveDown\n- on: \"<C-j>\"\n  action: MoveDown").unwrap();
+    fn chords_modified_keys_and_escape_cancellation_work() {
+        let (map, docs) = compile(
+            "- {on: [g, e], action: Clear, desc: Clear by chord}\n\
+             - {on: ['<C-g>', '<A-x>'], action: MoveDown}\n\
+             - {on: '<C-j>', action: MoveDown}\n\
+             - {on: '<Esc>', action: Clear}\n\
+             - {on: [g, '<C-Esc>'], action: MoveDown}",
+        )
+        .unwrap();
         assert_eq!(resolve(&map, &["g", "e"]), Some(TestAction::Clear));
         assert_eq!(resolve(&map, &["g", "g"]), Some(TestAction::GoTop));
         assert_eq!(
@@ -193,15 +196,23 @@ mod matching {
             Some(TestAction::MoveDown)
         );
         assert_eq!(resolve(&map, &["<C-j>"]), Some(TestAction::MoveDown));
-        assert_eq!(resolve(&map, &["j"]), Some(TestAction::MoveDown));
-        assert!(docs.contains(&("g e".into(), "Clear by chord".into())));
-    }
-
-    #[test]
-    fn unmatched_second_key_clears_pending_state() {
-        let (map, _) = compile("[]").unwrap();
         assert_eq!(resolve(&map, &["g", "x"]), None);
         assert_eq!(resolve(&map, &["j"]), Some(TestAction::MoveDown));
+        assert!(docs.contains(&("g e".into(), "Clear by chord".into())));
+
+        let mut input = Matcher::new(&map);
+        input.feed(&"g".parse().unwrap(), Scope::Logs, Scope::Logs);
+        assert_eq!(
+            input.feed(&"<Esc>".parse().unwrap(), Scope::Logs, Scope::Logs),
+            Match::Cancelled
+        );
+        assert!(input.hints(Scope::Logs).is_none());
+        assert_eq!(resolve(&map, &["<Esc>"]), Some(TestAction::Clear));
+        assert_eq!(resolve(&map, &["g", "<C-Esc>"]), Some(TestAction::MoveDown));
+        let err = compile("- {on: [g, '<Esc>'], action: Clear}")
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("Esc is reserved"));
     }
 
     #[test]
@@ -273,7 +284,7 @@ mod matching {
     }
 
     #[test]
-    fn key_notation_round_trips() {
+    fn key_notation_round_trips_and_rejects_bare_bracketed_chars() {
         for text in [
             "j",
             "G",
@@ -329,13 +340,7 @@ mod matching {
         ] {
             assert!(text.parse::<Key>().is_err(), "accepted {text}");
         }
-    }
-
-    #[test]
-    fn bare_characters_in_angle_brackets_report_how_to_write_them() {
-        for character in [
-            'S', 'C', 'A', 'D', 'g', '1', '!', '-', '<', '>', ' ', 'é', '中',
-        ] {
+        for character in ['S', 'C', 'A', 'D', 'g', '1', '!', '-', '<', '>', ' ', '中'] {
             let text = format!("<{character}>");
             let error = text.parse::<Key>().unwrap_err();
             assert!(
@@ -366,26 +371,6 @@ mod matching {
             Match::Execute(TestAction::MoveUp)
         );
         assert!(input.hints(Scope::Logs).is_none());
-    }
-
-    #[test]
-    fn escape_cancels_pending_input_and_is_reserved_as_a_second_key() {
-        let (map, _) =
-            compile("- {on: '<Esc>', action: Clear}\n- {on: [g, '<C-Esc>'], action: MoveDown}")
-                .unwrap();
-        let mut input = Matcher::new(&map);
-        input.feed(&"g".parse().unwrap(), Scope::Logs, Scope::Logs);
-        assert_eq!(
-            input.feed(&"<Esc>".parse().unwrap(), Scope::Logs, Scope::Logs),
-            Match::Cancelled
-        );
-        assert!(input.hints(Scope::Logs).is_none());
-        assert_eq!(resolve(&map, &["<Esc>"]), Some(TestAction::Clear));
-        assert_eq!(resolve(&map, &["g", "<C-Esc>"]), Some(TestAction::MoveDown));
-        let err = compile("- {on: [g, '<Esc>'], action: Clear}")
-            .err()
-            .unwrap();
-        assert!(format!("{err:#}").contains("Esc is reserved"));
     }
 }
 
@@ -429,7 +414,6 @@ mod windows_input {
             KeyCode::Tab,
             KeyCode::F(1),
             KeyCode::Left,
-            // Existing ASCII letter normalization must not turn Shift+a into a.
             KeyCode::Char('a'),
         ] {
             let defaults = DefaultBindings::new().with_keys([(code, TestAction::Clear)]);

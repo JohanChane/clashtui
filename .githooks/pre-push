@@ -2,6 +2,6 @@
 set -e
 
 echo "==> cargo clippy"
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --locked --all-targets --all-features -- -D warnings
 
 echo "==> clippy ok"

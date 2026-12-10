@@ -31,8 +31,6 @@
 │   ├── coresrvctrl/systemd/service.sh
 │   ├── clipboard/copy.sh
 │   └── files/open.sh
-├── default_keymap.yaml
-├── default_theme.yaml
 ├── mihomo/
 │   ├── core_override_config.yaml
 │   ├── template_proxy_providers.yaml
@@ -60,7 +58,7 @@ sudo ln -sf /opt/clashtui/bin/clashtui /usr/local/bin/clashtui
 
 ```sh
 mihomo_ver=$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-curl -L "https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-${mihomo_ver}.gz" -o /tmp/mihomo.gz
+curl -L "https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-v1-${mihomo_ver}.gz" -o /tmp/mihomo.gz
 gunzip -c /tmp/mihomo.gz > /tmp/mihomo
 sudo mkdir -p /opt/clashtui/mihomo
 sudo install -m 755 /tmp/mihomo /opt/clashtui/mihomo/mihomo
@@ -74,7 +72,6 @@ curl -L "https://github.com/SagerNet/sing-box/releases/latest/download/sing-box-
 tar -xzf /tmp/sing-box.tar.gz -C /tmp/
 sudo mkdir -p /opt/clashtui/sing-box
 sudo install -m 755 /tmp/sing-box-*/sing-box /opt/clashtui/sing-box/sing-box
-sudo ln -sf /opt/clashtui/sing-box/sing-box /usr/bin/sing-box
 ```
 
 ## 4. 创建 ClashTui 主配置
@@ -93,7 +90,7 @@ mihomo:
     config_path: /opt/clashtui/mihomo/config/config.yaml
   core_service:
     service_name: clashtui_mihomo
-singbox:
+sing-box:
   core:
     bin_path: /opt/clashtui/sing-box/sing-box
     config_dir: /opt/clashtui/sing-box/config
@@ -111,6 +108,9 @@ curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/c
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/clipboard/copy.sh -o ~/.config/clashtui/scripts/clipboard/copy.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/files/open.sh -o ~/.config/clashtui/scripts/files/open.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/coresrvctrl/systemd/service.sh -o ~/.config/clashtui/scripts/coresrvctrl/systemd/service.sh
+chmod 755 ~/.config/clashtui/scripts/coresrvctrl/systemd/service.sh \
+  ~/.config/clashtui/scripts/clipboard/copy.sh \
+  ~/.config/clashtui/scripts/files/open.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/unix.json -o /tmp/clashtui-scripts-template.json
 sed -e 's|[$]{backend}|systemd|g' -e 's|"[$]{scope}"|"system"|g' /tmp/clashtui-scripts-template.json > ~/.config/clashtui/scripts.json
 ```
@@ -142,14 +142,9 @@ sudo cp ~/.config/clashtui/sing-box/core_override_config.json \
   /opt/clashtui/sing-box/config/config.json
 ```
 
-## 6. 下载默认文件
+## 6. 自定义按键与主题（可选）
 
-```sh
-curl -o ~/.config/clashtui/default_keymap.yaml \
-  "${base}/default_keymap.yaml"
-curl -o ~/.config/clashtui/default_theme.yaml \
-  "${base}/default_theme.yaml"
-```
+ClashTui 已内置默认按键与主题配色。仅当你需要覆盖特定快捷键或配色时，才需手动创建 `~/.config/clashtui/keymap.yaml` 或 `~/.config/clashtui/theme.yaml`（参考仓库 `contrib/default_configs/default_keymap.yaml` 与 `contrib/default_configs/default_theme.yaml`）。
 
 ## 7. 创建用户、权限
 
@@ -172,63 +167,59 @@ sudo chmod g+rwxs /opt/clashtui/sing-box/config
 
 ## 8. 创建 systemd 服务
 
-**clashtui_mihomo** — 写入 `/opt/clashtui/mihomo/clashtui_mihomo.service`:
+**clashtui_mihomo** — 直接写入 `/usr/lib/systemd/system/clashtui_mihomo.service`:
 
 ```ini
 [Unit]
-Description=mihomo Daemon, Another Clash Kernel.
-After=network.target NetworkManager.service systemd-networkd.service iwd.service
+Description=ClashTui mihomo core
+After=network.target
 
 [Service]
 Type=simple
 User=mihomo
 Group=mihomo
-LimitNPROC=500
 LimitNOFILE=1000000
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_TIME CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_TIME CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
 Restart=always
-ExecStartPre=/usr/bin/sleep 1s
-ExecStart=/opt/clashtui/mihomo/mihomo -d /opt/clashtui/mihomo/config
+RestartSec=5s
+ExecStart="/opt/clashtui/mihomo/mihomo" -d "/opt/clashtui/mihomo/config"
 ExecReload=/bin/kill -HUP $MAINPID
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-**clashtui_singbox** — 写入 `/opt/clashtui/sing-box/clashtui_singbox.service`:
+**clashtui_singbox** — 直接写入 `/usr/lib/systemd/system/clashtui_singbox.service`:
 
 ```ini
 [Unit]
-Description=sing-box Daemon, The universal proxy platform.
-After=network.target NetworkManager.service systemd-networkd.service iwd.service
+Description=ClashTui sing-box core
+After=network.target
 
 [Service]
 Type=simple
 User=sing-box
 Group=sing-box
-StateDirectory=sing-box
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-ExecStartPre=/usr/bin/sleep 1s
-ExecStart=/usr/bin/sing-box -D /opt/clashtui/sing-box/config -c /opt/clashtui/sing-box/config/config.json run
+ExecStart="/opt/clashtui/sing-box/sing-box" -D "/opt/clashtui/sing-box/config" -c "/opt/clashtui/sing-box/config/config.json" run
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
-RestartSec=10s
-LimitNOFILE=infinity
+RestartSec=5s
+LimitNOFILE=1000000
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-启用服务:
+重载并启用**其中一个**核心服务（两个核心共用 `9090` 控制端口与 TUN，**切勿同时启用启动两个核心**）：
 
 ```sh
-sudo ln -sf /opt/clashtui/mihomo/clashtui_mihomo.service /usr/lib/systemd/system/
-sudo ln -sf /opt/clashtui/sing-box/clashtui_singbox.service /usr/lib/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable clashtui_mihomo
-sudo systemctl enable clashtui_singbox
+sudo systemctl enable --now clashtui_mihomo
+# 或二选一：
+# sudo systemctl enable --now clashtui_singbox
 ```
 
 ## 9. 创建订阅配置
@@ -253,10 +244,12 @@ mkdir -p ~/.config/clashtui/sing-box/{profiles,templates}
 ## 10. 下载规则文件 (可选)
 
 ```sh
-curl -Lo /opt/clashtui/mihomo/config/geoip.metadb \
-  https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.metadb
-curl -Lo /opt/clashtui/mihomo/config/GeoSite.dat \
-  https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat
+sudo curl -fLo /opt/clashtui/mihomo/config/geoip.metadb \
+  https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb
+sudo curl -fLo /opt/clashtui/mihomo/config/GeoSite.dat \
+  https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
+sudo chown mihomo:mihomo /opt/clashtui/mihomo/config/geoip.metadb /opt/clashtui/mihomo/config/GeoSite.dat
+sudo chmod 664 /opt/clashtui/mihomo/config/geoip.metadb /opt/clashtui/mihomo/config/GeoSite.dat
 ```
 
 ## 11. 启动
@@ -274,7 +267,6 @@ sudo rm -f /usr/lib/systemd/system/clashtui_singbox.service
 sudo systemctl daemon-reload
 sudo rm -rf /opt/clashtui
 rm -rf ~/.config/clashtui
-rm -rf ~/.cache/clashtui
 sudo userdel mihomo
 sudo userdel sing-box
 ```
@@ -308,8 +300,6 @@ sudo userdel sing-box
 │   ├── coresrvctrl/systemd/service.sh
 │   ├── clipboard/copy.sh
 │   └── files/open.sh
-├── default_keymap.yaml
-├── default_theme.yaml
 ├── mihomo/
 │   ├── core_override_config.yaml
 │   ├── template_proxy_providers.yaml
@@ -337,7 +327,7 @@ ln -sf ~/.local/clashtui/bin/clashtui ~/.local/bin/clashtui
 
 ```sh
 mihomo_ver=$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-curl -L "https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-${mihomo_ver}.gz" -o /tmp/mihomo.gz
+curl -L "https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-v1-${mihomo_ver}.gz" -o /tmp/mihomo.gz
 gunzip -c /tmp/mihomo.gz > /tmp/mihomo
 mkdir -p ~/.local/clashtui/mihomo
 install -m 755 /tmp/mihomo ~/.local/clashtui/mihomo/mihomo
@@ -351,7 +341,6 @@ curl -L "https://github.com/SagerNet/sing-box/releases/latest/download/sing-box-
 tar -xzf /tmp/sing-box.tar.gz -C /tmp/
 mkdir -p ~/.local/clashtui/sing-box
 install -m 755 /tmp/sing-box-*/sing-box ~/.local/clashtui/sing-box/sing-box
-ln -sf ~/.local/clashtui/sing-box/sing-box ~/.local/bin/sing-box
 ```
 
 ## 4. 创建 ClashTui 主配置
@@ -370,7 +359,7 @@ mihomo:
     config_path: <HOME_REPLACE>/.local/clashtui/mihomo/config/config.yaml
   core_service:
     service_name: clashtui_mihomo
-singbox:
+sing-box:
   core:
     bin_path: <HOME_REPLACE>/.local/clashtui/sing-box/sing-box
     config_dir: <HOME_REPLACE>/.local/clashtui/sing-box/config
@@ -390,6 +379,9 @@ curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/c
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/clipboard/copy.sh -o ~/.config/clashtui/scripts/clipboard/copy.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/files/open.sh -o ~/.config/clashtui/scripts/files/open.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/coresrvctrl/systemd/service.sh -o ~/.config/clashtui/scripts/coresrvctrl/systemd/service.sh
+chmod 755 ~/.config/clashtui/scripts/coresrvctrl/systemd/service.sh \
+  ~/.config/clashtui/scripts/clipboard/copy.sh \
+  ~/.config/clashtui/scripts/files/open.sh
 curl -fL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/contrib/scripts/unix.json -o /tmp/clashtui-scripts-template.json
 sed -e 's|[$]{backend}|systemd|g' -e 's|"[$]{scope}"|"user"|g' /tmp/clashtui-scripts-template.json > ~/.config/clashtui/scripts.json
 ```
@@ -421,14 +413,9 @@ cp ~/.config/clashtui/sing-box/core_override_config.json \
   ~/.local/clashtui/sing-box/config/config.json
 ```
 
-## 6. 下载默认文件
+## 6. 自定义按键与主题（可选）
 
-```sh
-curl -o ~/.config/clashtui/default_keymap.yaml \
-  "${base}/default_keymap.yaml"
-curl -o ~/.config/clashtui/default_theme.yaml \
-  "${base}/default_theme.yaml"
-```
+ClashTui 已内置默认按键与主题配色。仅当你需要覆盖特定快捷键或配色时，才需手动创建 `~/.config/clashtui/keymap.yaml` 或 `~/.config/clashtui/theme.yaml`（参考仓库 `contrib/default_configs/default_keymap.yaml` 与 `contrib/default_configs/default_theme.yaml`）。
 
 > User 模式**不需要**创建系统用户和组。服务以当前用户身份运行。
 
@@ -480,12 +467,13 @@ WantedBy=default.target
 
 > 将 `<HOME_REPLACE>` 替换为你的 home 目录路径。User 模式下**不填** `User=` 和 `Group=`, 也不需要 `CapabilityBoundingSet` 和 `AmbientCapabilities`（这些需要 root 权限才生效）。
 
-启用服务:
+重载并启用**其中一个**核心服务（**切勿同时启用启动两个核心**）：
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable clashtui_mihomo
-systemctl --user enable clashtui_singbox
+systemctl --user enable --now clashtui_mihomo
+# 或二选一：
+# systemctl --user enable --now clashtui_singbox
 ```
 
 > 默认情况下, user 服务在注销后会停止。如果需要保持运行, 执行: `sudo loginctl enable-linger`
@@ -512,10 +500,10 @@ mkdir -p ~/.config/clashtui/sing-box/{profiles,templates}
 ## 9. 下载规则文件 (可选)
 
 ```sh
-curl -Lo ~/.local/clashtui/mihomo/config/geoip.metadb \
-  https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.metadb
-curl -Lo ~/.local/clashtui/mihomo/config/GeoSite.dat \
-  https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat
+curl -fLo ~/.local/clashtui/mihomo/config/geoip.metadb \
+  https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb
+curl -fLo ~/.local/clashtui/mihomo/config/GeoSite.dat \
+  https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
 ```
 
 ## 10. 启动
@@ -533,5 +521,4 @@ rm -f ~/.config/systemd/user/clashtui_singbox.service
 systemctl --user daemon-reload
 rm -rf ~/.local/clashtui
 rm -rf ~/.config/clashtui
-rm -rf ~/.cache/clashtui
 ```

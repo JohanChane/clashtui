@@ -218,12 +218,10 @@ mod tests {
     }
 
     fn load_singbox_connections() -> ConnInfo {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/sing-box/connections.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str(&data).unwrap()
+        serde_json::from_str(&crate::test_support::read_fixture(
+            "tests/apidata/sing-box/connections.json",
+        ))
+        .unwrap()
     }
 
     #[test]

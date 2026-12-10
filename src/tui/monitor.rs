@@ -294,26 +294,6 @@ impl CoreMonitor {
             .map(|core| self.status_due[core.index()])
             .min()
     }
-
-    #[cfg(test)]
-    pub(in crate::tui) fn status_due(&self, core: CoreType) -> Instant {
-        self.status_due[core.index()]
-    }
-
-    #[cfg(test)]
-    pub(in crate::tui) fn set_status_due(&mut self, core: CoreType, due: Instant) {
-        self.status_due[core.index()] = due;
-    }
-
-    #[cfg(test)]
-    pub(in crate::tui) fn next_status_core(&self) -> CoreType {
-        CoreType::ALL[self.next_status]
-    }
-
-    #[cfg(test)]
-    pub(in crate::tui) fn set_next_status_core(&mut self, core: CoreType) {
-        self.next_status = core.index();
-    }
 }
 
 impl Drop for CoreMonitor {

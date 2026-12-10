@@ -2,15 +2,15 @@ use super::*;
 use serde_json::{Value, json};
 
 fn primary() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../tests/apidata/mihomo/provider-groups.json"
+    serde_json::from_str(&crate::test_support::read_fixture(
+        "tests/apidata/mihomo/provider-groups.json",
     ))
     .unwrap()
 }
 
 fn providers() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../tests/apidata/mihomo/provider-nodes.json"
+    serde_json::from_str(&crate::test_support::read_fixture(
+        "tests/apidata/mihomo/provider-nodes.json",
     ))
     .unwrap()
 }

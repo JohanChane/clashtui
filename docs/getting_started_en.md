@@ -17,11 +17,11 @@ sudo mv clashtui /usr/local/bin/
 clashtui
 ```
 
-On first run, it will automatically create the config directory and default files under `~/.config/clashtui`.
+On first run, Clashtui initializes the config directory under `~/.config/clashtui` (`%APPDATA%\clashtui` on Windows). A valid `scripts.json` defining `status_core` for both `mihomo` and `sing-box` is required to start the TUI or run `clashtui service` (created automatically by `installs/install` and `installs/install.ps1`, or copied from `contrib/scripts/` for manual setups).
 
 ### Specifying a Config Directory
 
-Use the `--config-dir` argument or `CLASHTUI_CONFIG_DIR` environment variable to specify a different directory:
+Use `--config-dir` (`--config-dir /my/config/path` or `--config-dir=/my/config/path`) or the `CLASHTUI_CONFIG_DIR` environment variable to specify a different directory:
 
 ```sh
 clashtui --config-dir /my/config/path
@@ -42,7 +42,7 @@ After entering the TUI, a row of tabs appears at the top, with a hint bar at the
 | `3` | Proxies | Switch proxy nodes, view latency, manage proxy groups |
 | `4` | Connections | View all current connections, close individual or all connections |
 | `5` | Logs | View core logs in real time |
-| `6` | Settings | Modify Clashtui settings |
+| `6` | Settings | Modify runtime settings of the currently running core |
 | `7` | CoreSrvCtl | Control core services: start, stop, restart, autostart settings |
 
 ### Shortcuts
@@ -145,13 +145,13 @@ Available actions: `OpenClashtuiCoreDir`, `OpenCoreConfigDir`, `RestartCoreServi
 
 `TabNext` switches to the next page (default `<Tab>`); `TabPrev` switches to the previous page (default `<S-Tab>`). Both wrap around at the ends. You can rebind or unbind them in `app`.
 
-As in dev, place the same page sections under top-level `mihomo:` or `sing-box:` for core-specific configuration. An active core's page section replaces the corresponding common section before merging with built-in defaults.
+Place the same page sections under top-level `mihomo:` or `sing-box:` for core-specific configuration. An active core's page section replaces the corresponding common section before merging with built-in defaults.
 
 Only the list format above is supported. Legacy structured Key mappings, `common/submap`, top-level `files/profile` paths, and nested actions such as `action: { Action: Edit }` are no longer accepted. Use nested `file.profile` sections and plain action names such as `action: Edit`.
 
 See [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml) for a complete reference. Missing files, empty files, and `{}` use the defaults.
 
-In File, use `y s` (`CopySubscription`) to copy the selected Profile's subscription URL, or `y p` (`CopyPath`) to copy the selected Profile/Template path. See [clipboard (中文)](script/files_clipboard_zh.md#复制到剪贴板) for details.
+In File → Profile, press `u` (`Update`) to update the selected Profile, `U` (`UpdateAll`) to update all Profiles, `y s` (`CopySubscription`) to copy the selected Profile's subscription URL, or `y p` (`CopyPath`) to copy the selected Profile/Template path. See [clipboard (中文)](script/files_clipboard_zh.md#复制到剪贴板) for details.
 
 ## CLI Mode
 
@@ -257,7 +257,7 @@ The most flexible approach. You write a template file defining the skeleton (DNS
 
 **How Templates Work:**
 
-- Templates are placed in the `mihomo/templates/` (or `sing-box/templates/`) directory
+- Templates are placed in `mihomo/templates/` (built-in: `generic_tpl.yaml`, `generic_tpl_with_filter.yaml`) or `sing-box/templates/` (built-in 1.14+: `tun_common_tpl.json`, `tun_bypass_tpl.json`)
 - Node groups are defined in `template_proxy_providers.yaml`
 - Templates use variables like `${PPG.group_name}` to reference nodes
 - Clashtui automatically expands variables into specific proxies, generating the final config file
@@ -278,7 +278,7 @@ mihomo:
     config_path: /opt/clashtui/mihomo/config/config.yaml  # Final config file path
   core_service:
     service_name: clashtui_mihomo                # systemd service name
-singbox:
+sing-box:
   core:
     bin_path: /opt/clashtui/sing-box/sing-box
     config_dir: /opt/clashtui/sing-box/config
@@ -376,21 +376,20 @@ For GUI tools, path quoting, and full action options, see [file actions (中文)
 ├── clashtui.db                     # Database: saves profile list, current selection, etc.
 ├── clashtui.log                    # Log file
 ├── config.yaml                     # Main config
-├── scripts.json                    # Service, clipboard, editor, and directory commands
+├── scripts.json                    # Required: service, clipboard, editor, and directory commands
 ├── scripts/                        # Bundled helper scripts
 ├── keymap.yaml                     # Custom key bindings (optional)
 ├── theme.yaml                      # Custom theme (optional)
 ├── mihomo/
 │   ├── core_override_config.yaml   # Override config
-│   ├── profiles/                   # Downloaded subscription raw files
+│   ├── profiles/                   # Downloaded or expanded profile files
 │   ├── templates/                  # Template files
-│   ├── provider-cache/             # Provider cache
 │   └── template_proxy_providers.yaml  # Template proxy node groups
 └── sing-box/
     ├── core_override_config.json
     ├── profiles/
     ├── templates/
-    ├── proxy-providers/
+    ├── proxy-providers/            # Cached subscription outbounds for templates (created on demand)
     └── template_proxy_providers.yaml
 ```
 

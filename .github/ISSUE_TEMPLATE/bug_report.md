@@ -1,25 +1,24 @@
 ---
 name: Bug report
-about: Create a report to help us improve
+about: Report a bug in ClashTui TUI or CLI
 title: ''
 labels: ''
 assignees: ''
-
 ---
 
 **Describe the bug**
-A clear and concise description of what the bug is.
+A concise description of what happened.
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+**Steps to reproduce**
+1. Core & mode (e.g. `mihomo` / `sing-box`, system or user service):
+2. Exact CLI command or TUI tab & key sequence:
+3. Observed error message or unexpected behavior:
 
 **Expected behavior**
-A clear and concise description of what you expected to happen.
+What you expected ClashTui to do.
 
-**clashtui version and system platform**
-- Use `clashtui --version` to list the version.
-- Platform info: system (e.g. Linux/macOS/Windows) OR distrubution (e.g. debian/ubuntu/archlinux)  and cpu architecture (amd64/arm64)
+**Environment**
+- `clashtui -V`:
+- Core version (`mihomo -v` or `sing-box version`):
+- OS / distribution & CPU architecture (e.g. Ubuntu 24.04 amd64, macOS 15 arm64, Windows 11 amd64):
+- Service controller (`systemd` / `openrc` / `launchd` / `windows`) & terminal emulator:

@@ -299,21 +299,17 @@ mod tests {
     use super::*;
 
     fn load_singbox_config() -> ClashConfig {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/sing-box/configs.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str(&data).unwrap()
+        serde_json::from_str(&crate::test_support::read_fixture(
+            "tests/apidata/sing-box/configs.json",
+        ))
+        .unwrap()
     }
 
     fn load_mihomo_config() -> ClashConfig {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/mihomo/configs.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str(&data).unwrap()
+        serde_json::from_str(&crate::test_support::read_fixture(
+            "tests/apidata/mihomo/configs.json",
+        ))
+        .unwrap()
     }
 
     #[test]

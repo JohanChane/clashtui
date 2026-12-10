@@ -3,11 +3,13 @@ name: CI
 on:
   pull_request:
     branches: [main, dev]
-    paths:
+    paths: &ci-paths
       - "src/**"
       - "contrib/**"
       - "tests/**"
       - "installs/**"
+      - "dockers/**"
+      - "tools/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "build.rs"
@@ -15,16 +17,7 @@ on:
       - ".github/workflows/release.yml"
   push:
     branches: [main, dev]
-    paths:
-      - "src/**"
-      - "contrib/**"
-      - "tests/**"
-      - "installs/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "build.rs"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+    paths: *ci-paths
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -61,6 +54,15 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+      - name: Check shell scripts syntax
+        run: |
+          bash -n installs/install
+          sh -n .githooks/pre-commit .githooks/pre-push tools/githook \
+            contrib/scripts/lib/clashtui.sh \
+            contrib/scripts/coresrvctrl/*/service.sh \
+            contrib/scripts/files/open.sh \
+            contrib/scripts/clipboard/copy.sh \
+            dockers/images/*/entrypoint.sh
 
   clippy:
     name: cargo clippy (${{ matrix.os }})

@@ -67,7 +67,7 @@ parse_service_args() {
     [ -n "$service" ] || fail 'Missing required option: --service-name'
 
     case "$operation" in
-        start|stop|restart|reload|status|enable-autostart|disable-autostart) ;;
+        start|stop|restart|reload|status|enable-autostart|disable-autostart|uninstall) ;;
         *) fail "Unknown operation: $operation" ;;
     esac
     case "$scope" in
@@ -155,4 +155,29 @@ run_privileged() {
         [ -z "$_ct_err" ] || printf '%s\n' "$_ct_err" >&2
         return "$_ct_rc"
     fi
+}
+
+require_installed() {
+    [ "$state" != missing ] || fail "Service is not installed: $service"
+}
+
+print_status() {
+    query_status
+    printf '%s\n' "$state"
+}
+
+dispatch_service_op() {
+    parse_service_args "$@"
+    check_environment
+
+    case "$operation" in
+        start) start_service ;;
+        stop) stop_service ;;
+        restart) restart_service ;;
+        reload) reload_service ;;
+        status) print_status ;;
+        enable-autostart) enable_autostart ;;
+        disable-autostart) disable_autostart ;;
+        uninstall) uninstall_service ;;
+    esac
 }

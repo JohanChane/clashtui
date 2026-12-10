@@ -2,6 +2,8 @@
 
 mod action;
 pub mod config;
+#[cfg(all(test, unix))]
+mod shell_tests;
 pub(crate) mod variables;
 
 /// Built-in protocol action IDs referenced by clashtui.

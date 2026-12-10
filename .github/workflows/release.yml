@@ -30,19 +30,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve existing tag
+      - name: Resolve and checkout existing tag
         id: tag
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           git check-ref-format "refs/tags/$RELEASE_TAG"
           SHA=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          git checkout --detach "$SHA"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ steps.tag.outputs.sha }}
 
       - name: Check release version
         id: version

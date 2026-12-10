@@ -61,3 +61,13 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
         .expect("build current_thread tokio runtime")
         .block_on(future)
 }
+
+pub fn fixture_path(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+}
+
+pub fn read_fixture(rel: &str) -> String {
+    let path = fixture_path(rel);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read fixture {}: {e}", path.display()))
+}
