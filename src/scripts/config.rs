@@ -94,7 +94,32 @@ pub fn load(config_root: &Path) -> Result<ScriptConfig> {
             path.display()
         )
     })?;
-    parse(config_root, &text).with_context(|| format!("Invalid {}", path.display()))
+    let config =
+        parse(config_root, &text).with_context(|| format!("Invalid {}", path.display()))?;
+    for core in CoreType::ALL {
+        ensure!(
+            config
+                .actions
+                .iter()
+                .any(|action| action.id == super::id::STATUS_CORE && action.applies_to(core)),
+            "Invalid {}: scripts.json must define `status_core` for {core}",
+            path.display()
+        );
+    }
+    Ok(config)
+}
+
+#[cfg(test)]
+impl ScriptConfig {
+    pub(crate) fn test_config() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(
+            parse(
+                &std::env::temp_dir(),
+                r#"{"root":".","actions":[{"id":"status_core","cmd":{"program":"tool","args":[]}}]}"#,
+            )
+            .unwrap(),
+        )
+    }
 }
 
 pub(crate) fn parse(config_root: &Path, text: &str) -> Result<ScriptConfig> {
@@ -159,8 +184,7 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
             for (i, core) in cores.iter().enumerate() {
                 ensure!(
                     !cores[..i].contains(core),
-                    "{field}.cores[{i}]: duplicate core {}",
-                    core.id()
+                    "{field}.cores[{i}]: duplicate core {core}"
                 );
             }
         }
@@ -194,8 +218,8 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
         }
         if action.id == super::id::COPY {
             ensure!(
-                action.cmd.mode != ExecMode::Auto,
-                "{field}.cmd.mode: copy does not support mode: \"auto\""
+                action.cmd.mode == ExecMode::Background,
+                "{field}.cmd.mode: copy must use mode: \"background\""
             );
         }
         validate_template(&action.cmd.program).with_context(|| format!("{field}.cmd.program"))?;
@@ -210,8 +234,7 @@ fn validate(actions: &[ActionDefinition]) -> Result<()> {
                 && let Some(first) = seen.insert(action.id.as_str(), index)
             {
                 bail!(
-                    "actions[{index}].cores: ({}, {}) overlaps actions[{first}]",
-                    core.id(),
+                    "actions[{index}].cores: ({core}, {}) overlaps actions[{first}]",
                     action.id
                 );
             }
@@ -236,7 +259,7 @@ mod tests {
         let action = |label: &str, cores: serde_json::Value| serde_json::json!({"id":"start_core","label":label,"cores":cores,"cmd":{"program":"tool","args":[]}});
         let config = manifest(serde_json::json!([
             action("M", serde_json::json!(["mihomo"])),
-            action("S", serde_json::json!(["singbox"]))
+            action("S", serde_json::json!(["sing-box"]))
         ]))
         .unwrap();
         assert_eq!(
@@ -251,7 +274,7 @@ mod tests {
         assert!(
             manifest(serde_json::json!([
                 action("M", serde_json::json!(["mihomo"])),
-                action("Both", serde_json::json!(["mihomo", "singbox"]))
+                action("Both", serde_json::json!(["mihomo", "sing-box"]))
             ]))
             .is_err()
         );
@@ -312,12 +335,34 @@ mod tests {
                 "{reserved} must reject label"
             );
         }
-        assert!(
-            manifest(
-                serde_json::json!([{"id":"copy","cmd":{"program":"tool","args":[],"mode":"auto"}}])
-            )
-            .is_err()
-        );
+        for bad_copy_mode in ["auto", "interactive"] {
+            assert!(
+                manifest(serde_json::json!([
+                    {"id":"copy","cmd":{"program":"tool","args":[],"mode":bad_copy_mode}}
+                ]))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn load_requires_status_core_for_every_core() {
+        let dir = crate::test_support::TempDir::new("clashtui-scripts-load");
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{"root":".","actions":[{"id":"start_core","cmd":{"program":"tool","args":[]}}]}"#,
+        )
+        .unwrap();
+        let err = load(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains("status_core"));
+
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{"root":".","actions":[{"id":"status_core","cores":["mihomo"],"cmd":{"program":"tool","args":[]}}]}"#,
+        )
+        .unwrap();
+        let err = load(&dir).unwrap_err();
+        assert!(format!("{err:#}").contains("sing-box"));
     }
 
     #[test]
@@ -391,95 +436,65 @@ mod tests {
         let win_raw =
             std::fs::read_to_string(manifest_dir.join("contrib/scripts/windows.json")).unwrap();
 
-        let mut candidates = vec![("windows.json".to_owned(), win_raw)];
+        let mut candidates = vec![("windows.json".to_owned(), None, win_raw)];
         for backend in ["systemd", "openrc", "launchd"] {
             for scope in ["system", "user"] {
                 let rendered = unix_raw
                     .replace("${backend}", backend)
                     .replace("\"${scope}\"", &format!("\"{scope}\""));
-                candidates.push((format!("unix.json ({backend}/{scope})"), rendered));
+                candidates.push((
+                    format!("unix.json ({backend}/{scope})"),
+                    Some((backend, scope)),
+                    rendered,
+                ));
             }
         }
 
-        for (label, text) in candidates {
+        for (label, unix_target, text) in candidates {
             let config = parse(&std::env::temp_dir(), &text)
                 .unwrap_or_else(|e| panic!("{label} failed to parse: {e:#}"));
-            let reload = config
-                .actions
-                .iter()
-                .find(|action| action.id == "reload_core")
-                .unwrap_or_else(|| panic!("{label} missing reload_core"));
-            assert!(reload.applies_to(CoreType::Singbox), "{label}");
-            assert!(!reload.applies_to(CoreType::Mihomo), "{label}");
-            assert!(
-                reload.label.is_none(),
-                "{label} reload_core should be hidden"
-            );
-
-            let copy = config
-                .actions
-                .iter()
-                .find(|action| action.id == "copy")
-                .unwrap_or_else(|| panic!("{label} missing copy"));
-            assert_eq!(copy.cmd.mode, ExecMode::Background, "{label} copy");
-            assert_eq!(copy.cmd.output, OutputMode::RawStdout, "{label} copy");
-
-            for id in ["edit_file", "open_dir"] {
-                let action = config
+            let find_action = |id: &str| {
+                config
                     .actions
                     .iter()
                     .find(|action| action.id == id)
-                    .unwrap_or_else(|| panic!("{label} missing {id}"));
+                    .unwrap_or_else(|| panic!("{label} missing {id}"))
+            };
+
+            let reload = find_action("reload_core");
+            assert!(reload.applies_to(CoreType::Singbox), "{label}");
+            assert!(!reload.applies_to(CoreType::Mihomo), "{label}");
+            assert!(reload.label.is_none(), "{label} reload_core must be hidden");
+
+            let copy = find_action("copy");
+            assert_eq!(copy.cmd.mode, ExecMode::Background, "{label} copy");
+            assert_eq!(copy.cmd.output, OutputMode::RawStdout, "{label} copy");
+            assert_eq!(
+                copy.cmd.keep_children_on_success,
+                unix_target.is_some(),
+                "{label} copy"
+            );
+
+            for id in ["edit_file", "open_dir", "status_core"] {
+                let action = find_action(id);
                 assert_eq!(action.cmd.mode, ExecMode::Background, "{label} {id}");
                 assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
             }
 
-            if label == "windows.json" {
-                assert!(
-                    !copy.cmd.keep_children_on_success,
-                    "windows copy should not keep children"
-                );
-                for id in [
-                    "start_core",
-                    "stop_core",
-                    "restart_core",
-                    "reload_core",
-                    "status_core",
-                    "enable_autostart_core",
-                    "disable_autostart_core",
-                    "install_core",
-                    "uninstall_core",
-                    "enable_system_proxy",
-                    "disable_system_proxy",
-                ] {
-                    let action = config
-                        .actions
-                        .iter()
-                        .find(|action| action.id == id)
-                        .unwrap_or_else(|| panic!("{label} missing {id}"));
-                    assert_eq!(action.cmd.mode, ExecMode::Background, "{label} {id}");
-                    assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
+            let expected_lifecycle_mode = if unix_target.is_some() {
+                ExecMode::Auto
+            } else {
+                ExecMode::Background
+            };
+            for id in ["start_core", "stop_core", "restart_core", "reload_core"] {
+                let action = find_action(id);
+                assert_eq!(action.cmd.mode, expected_lifecycle_mode, "{label} {id}");
+                assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
+                if unix_target.is_none() {
                     assert!(
                         action.cmd.args.iter().any(|arg| arg == "-NonInteractive"),
                         "{label} {id} should pass -NonInteractive"
                     );
-                }
-            } else {
-                for id in [
-                    "start_core",
-                    "stop_core",
-                    "restart_core",
-                    "reload_core",
-                    "enable_autostart_core",
-                    "disable_autostart_core",
-                ] {
-                    let action = config
-                        .actions
-                        .iter()
-                        .find(|action| action.id == id)
-                        .unwrap_or_else(|| panic!("{label} missing {id}"));
-                    assert_eq!(action.cmd.mode, ExecMode::Auto, "{label} {id}");
-                    assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
                 }
             }
         }

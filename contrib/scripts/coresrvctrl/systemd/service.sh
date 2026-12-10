@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: service.sh OP system|user SERVICE
+# Usage: service.sh --operation OP --scope system|user --service-name SERVICE
 set -eu
 
 . "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/../..}/lib/clashtui.sh"
@@ -49,10 +49,6 @@ EOF_PROPERTIES
     esac
 }
 
-require_installed() {
-    [ "$state" != missing ] || fail "Service is not installed: $service"
-}
-
 start_service() {
     query_status
     require_installed
@@ -80,11 +76,6 @@ reload_service() {
     run_systemctl reload -- "$service"
 }
 
-print_status() {
-    query_status
-    printf '%s\n' "$state"
-}
-
 enable_autostart() {
     query_status
     require_installed
@@ -97,19 +88,18 @@ disable_autostart() {
     run_systemctl disable -- "$service"
 }
 
-main() {
-    parse_service_args "$@"
-    check_environment
-
-    case "$operation" in
-        start) start_service ;;
-        stop) stop_service ;;
-        restart) restart_service ;;
-        reload) reload_service ;;
-        status) print_status ;;
-        enable-autostart) enable_autostart ;;
-        disable-autostart) disable_autostart ;;
-    esac
+uninstall_service() {
+    query_status
+    if [ "$state" != missing ]; then
+        run_systemctl disable --now -- "$service"
+    fi
+    if [ "$scope" = user ]; then
+        rm -f -- "${XDG_CONFIG_HOME:-${HOME:?HOME is required}/.config}/systemd/user/$service.service"
+        systemctl --user daemon-reload
+    else
+        run_privileged rm -f -- "/usr/lib/systemd/system/$service.service" "/etc/systemd/system/$service.service"
+        run_privileged systemctl daemon-reload
+    fi
 }
 
-main "$@"
+dispatch_service_op "$@"

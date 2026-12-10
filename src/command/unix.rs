@@ -199,6 +199,50 @@ pub fn was_interrupted(status: ExitStatus) -> bool {
     status.signal() == Some(libc::SIGINT) || status.code() == Some(128 + libc::SIGINT)
 }
 
+pub fn new_wake_pipe() -> io::Result<(io::PipeReader, io::PipeWriter)> {
+    let (read, write) = io::pipe()?;
+    prepare_pipe(&read)?;
+    prepare_pipe(&write)?;
+    Ok((read, write))
+}
+
+pub fn notify_wake_fd(fd: libc::c_int) {
+    if fd < 0 {
+        return;
+    }
+    let saved = nix::errno::Errno::last_raw();
+    let byte = 1u8;
+    let _ = unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
+    nix::errno::Errno::set_raw(saved);
+}
+
+pub fn drain_wake_fd(read_fd: libc::c_int) {
+    let mut buf = [0u8; 64];
+    loop {
+        let count = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if count > 0 {
+            continue;
+        }
+        if count < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        break;
+    }
+}
+
+pub fn poll_wake_fd(read_fd: libc::c_int, timeout_ms: libc::c_int) -> io::Result<bool> {
+    let mut pfd = libc::pollfd {
+        fd: read_fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+    if ready < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(ready > 0)
+}
+
 struct SignalWake {
     read: io::PipeReader,
     _write: io::PipeWriter,
@@ -218,9 +262,7 @@ pub fn init_signal_wake() -> io::Result<()> {
     if WAKE_FD.load(Ordering::Acquire) >= 0 {
         return Ok(());
     }
-    let (read, write) = io::pipe()?;
-    prepare_pipe(&read)?;
-    prepare_pipe(&write)?;
+    let (read, write) = new_wake_pipe()?;
     let write_fd = write.as_raw_fd();
     let _ = SIGNAL_WAKE.set(SignalWake {
         read,
@@ -231,14 +273,7 @@ pub fn init_signal_wake() -> io::Result<()> {
 }
 
 pub fn notify_signal() {
-    let fd = WAKE_FD.load(Ordering::Acquire);
-    if fd < 0 {
-        return;
-    }
-    let saved = nix::errno::Errno::last_raw();
-    let byte = 1u8;
-    let _ = unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
-    nix::errno::Errno::set_raw(saved);
+    notify_wake_fd(WAKE_FD.load(Ordering::Acquire));
 }
 
 pub fn wait_signal() {
@@ -247,32 +282,17 @@ pub fn wait_signal() {
     };
     let read_fd = wake.read.as_raw_fd();
     loop {
-        let mut pfd = libc::pollfd {
-            fd: read_fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut pfd, 1, -1) };
-        if ready < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
+        match poll_wake_fd(read_fd, -1) {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                std::thread::sleep(super::POLL_INTERVAL);
+                return;
             }
-            std::thread::sleep(super::POLL_INTERVAL);
-            return;
-        }
-        if ready > 0 {
-            let mut buf = [0u8; 64];
-            loop {
-                let count = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), buf.len()) };
-                if count > 0 {
-                    continue;
-                }
-                if count < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                break;
+            Ok(true) => {
+                drain_wake_fd(read_fd);
+                return;
             }
-            return;
+            Ok(false) => {}
         }
     }
 }

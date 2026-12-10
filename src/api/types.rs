@@ -62,11 +62,7 @@ mod tests {
 
     #[test]
     fn singbox_config_deserialization() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/sing-box/configs.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
+        let data = crate::test_support::read_fixture("tests/apidata/sing-box/configs.json");
         let cfg: ClashConfig = serde_json::from_str(&data).unwrap();
         assert_eq!(cfg.mode, "Rule");
         assert!(cfg.tun.is_none());

@@ -316,8 +316,7 @@ prepare_contrib() {
 validate_contrib() {
   local directory="$1" selection="$2" scope="$3" backend="$4" templates="$5"
   local resource core extension suffix=
-  for resource in default_configs/default_keymap.yaml default_configs/default_theme.yaml \
-    default_configs/template_proxy_providers.yaml \
+  for resource in default_configs/template_proxy_providers.yaml \
     scripts/lib/clashtui.sh \
     "scripts/coresrvctrl/$backend/service.sh" scripts/unix.json \
     scripts/clipboard/copy.sh scripts/files/open.sh; do
@@ -437,13 +436,11 @@ yaml_string() {
 }
 
 render_config() {
-  local directory="$1" core key extension
+  local directory="$1" core extension
   for core in mihomo sing-box; do
-    key=$core
-    if [ "$core" = sing-box ]; then key=singbox; fi
     extension=$(core_extension "$core")
     cat <<EOF
-$key:
+$core:
   core:
     config_dir: $(yaml_string "$directory/$core/config")
     bin_path: $(yaml_string "$directory/$core/$core")
@@ -460,9 +457,6 @@ install_user_config() {
   config=$(user_config_dir)
   directory=$(installation_dir "$scope" "$backend")
   render_config "$directory" > "$work/config.yaml"
-  for resource in default_keymap.yaml default_theme.yaml; do
-    publish_file "$contrib/default_configs/$resource" "$config/$resource" 644 user
-  done
   publish_file "$contrib/scripts/lib/clashtui.sh" "$config/scripts/lib/clashtui.sh" 644 user
   publish_file "$contrib/scripts/coresrvctrl/$backend/service.sh" "$config/scripts/coresrvctrl/$backend/service.sh" 755 user
   for resource in clipboard/copy.sh files/open.sh; do
@@ -491,11 +485,14 @@ install_core_config() {
 }
 
 install_templates() {
-  local core="$1" contrib="$2" file destination
+  local core="$1" contrib="$2" file destination target
   destination="$(user_config_dir)/$core/templates"
   for file in "$contrib/templates/$core/"*; do
     [ -f "$file" ] || continue
-    publish_file "$file" "$destination/$(basename "$file")" 644 user
+    target="$destination/$(basename "$file")"
+    if [ ! -e "$target" ]; then
+      publish_file "$file" "$target" 644 user
+    fi
   done
 }
 
@@ -696,59 +693,32 @@ render_service() {
   esac
 }
 
+resolve_service_script() {
+  local backend="$1" contrib_override="${2:-}" candidate local_dir
+  if [ -n "$contrib_override" ]; then
+    candidate="$contrib_override/scripts/coresrvctrl/$backend/service.sh"
+    [ -s "$candidate" ] || die "Missing contrib service script: $candidate"
+    printf '%s' "$candidate"
+    return
+  fi
+  local_dir=$(local_contrib_dir)
+  if [ -n "$local_dir" ] && [ -s "$local_dir/scripts/coresrvctrl/$backend/service.sh" ]; then
+    printf '%s' "$local_dir/scripts/coresrvctrl/$backend/service.sh"
+    return
+  fi
+  candidate="$(user_config_dir)/scripts/coresrvctrl/$backend/service.sh"
+  [ -s "$candidate" ] || die "Missing service script: $candidate (pass --contrib-dir PATH)"
+  printf '%s' "$candidate"
+}
+
 remove_service() {
-  local backend="$1" core="$2" scope="$3" unit_dir="$4"
-  local name file details result domain membership entry separator runlevel
-  local -a service_command update_command
+  local backend="$1" core="$2" scope="$3" unit_dir="$4" contrib_override="${5:-}"
+  local name file script
   name=$(service_name "$core") || die "Unsupported core: $core"
   file=$(service_filename "$backend" "$core") || die "Unsupported service controller: $backend"
   case "$scope" in user|system) ;; *) die "Unsupported service scope: $scope" ;; esac
-  case "$backend" in
-    systemd)
-      service_command=(systemctl)
-      if [ "$scope" = user ]; then service_command+=(--user); fi
-      result=0
-      details=$(as_scope "$scope" "${service_command[@]}" show --property=LoadState -- "$name.service") || result=$?
-      if [ "$details" != 'LoadState=not-found' ]; then
-        [ "$result" -eq 0 ] && [[ "$details" == LoadState=* ]] || die "Cannot inspect service: $name"
-        as_scope "$scope" "${service_command[@]}" disable --now -- "$name.service" || die "Cannot stop and disable service: $name"
-      fi
-      ;;
-    launchd)
-      domain=system
-      if [ "$scope" = user ]; then domain="gui/$(id -u)"; fi
-      if details=$(as_scope "$scope" launchctl print "$domain/$name" 2>&1); then
-        as_scope "$scope" launchctl bootout "$domain/$name" || die "Cannot unload service: $name"
-      else
-        case "$details" in
-          *'Could not find service'*|*'Could not find specified service'*)
-            as_scope "$scope" launchctl print "$domain" >/dev/null || die "Cannot inspect launchd domain: $domain"
-            ;;
-          *) die "Cannot inspect service $name: $details" ;;
-        esac
-      fi
-      ;;
-    openrc)
-      service_command=(rc-service)
-      update_command=(rc-update)
-      if [ "$scope" = user ]; then service_command+=(--user); update_command+=(--user); fi
-      result=0
-      details=$(as_scope "$scope" "${service_command[@]}" --exists "$name" 2>&1) || result=$?
-      if [ "$result" -eq 0 ]; then
-        as_scope "$scope" "${service_command[@]}" "$name" stop || die "Cannot stop service: $name"
-      elif [ "$result" -ne 1 ] || [ -n "$details" ]; then
-        die "Cannot inspect service $name: $details"
-      fi
-      membership=$(as_scope "$scope" "${update_command[@]}" show default) || die "Cannot inspect OpenRC runlevel: default"
-      while read -r entry separator runlevel; do
-        if [ "$entry" = "$name" ] && [ "$separator" = '|' ] && [ "$runlevel" = default ]; then
-          as_scope "$scope" "${update_command[@]}" del "$name" default || die "Cannot disable service: $name"
-        fi
-      done <<EOF_MEMBERSHIP
-$membership
-EOF_MEMBERSHIP
-      ;;
-  esac
+  script=$(resolve_service_script "$backend" "$contrib_override")
+  as_scope "$scope" sh "$script" --operation uninstall --scope "$scope" --service-name "$name"
   as_scope "$scope" rm -f -- "$unit_dir/$file"
 }
 
@@ -829,19 +799,25 @@ remove_owned_link() {
 }
 
 uninstall_project() {
-  local selection="$1" scope="$2" backend="$3" directory core
+  local selection="$1" scope="$2" backend="$3" contrib_override="${4:-}" directory core
   directory=$(installation_dir "$scope" "$backend")
   for core in $(selected_cores "$selection"); do
-    remove_service "$backend" "$core" "$scope" "$(service_dir "$scope" "$backend")"
+    remove_service "$backend" "$core" "$scope" "$(service_dir "$scope" "$backend")" "$contrib_override"
   done
   for core in $(selected_cores "$selection"); do
     # Preserve core configs and backups so uninstall does not discard profiles.
     as_scope "$scope" rm -f "$directory/$core/$core"
   done
-  if [ "$scope" = system ]; then remove_owned_link /usr/local/bin/clashtui "$directory/bin/clashtui" system; fi
-  as_scope "$scope" rm -f "$directory/bin/clashtui"
-  reload_services "$scope" "$backend"
-  log_info "Uninstalled $selection and ClashTui; configs, backups, logs, and system accounts are preserved."
+  if [ "$selection" = all ] || { [ ! -f "$directory/mihomo/mihomo" ] && [ ! -f "$directory/sing-box/sing-box" ]; }; then
+    if [ "$scope" = system ]; then remove_owned_link /usr/local/bin/clashtui "$directory/bin/clashtui" system; fi
+    as_scope "$scope" rm -f "$directory/bin/clashtui"
+    as_scope "$scope" rmdir "$directory/bin" "$directory" 2>/dev/null || true
+    reload_services "$scope" "$backend"
+    log_info "Uninstalled $selection and ClashTui; configs, backups, logs, and system accounts are preserved."
+  else
+    reload_services "$scope" "$backend"
+    log_info "Uninstalled $selection; ClashTui, remaining core, configs, backups, logs, and system accounts are preserved."
+  fi
 }
 
 main() (
@@ -860,7 +836,7 @@ main() (
   readonly action scope selection backend repo version templates rules_dat no_prompt upgrade prerelease contrib_path
   preflight "$scope" "$backend" "$no_prompt" "$action"
   if [ "$action" = uninstall ]; then
-    uninstall_project "$selection" "$scope" "$backend"
+    uninstall_project "$selection" "$scope" "$backend" "$contrib_path"
   else
     work=$(mktemp -d "${TMPDIR:-/tmp}/clashtui-install.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT

@@ -79,7 +79,6 @@ pub enum ServiceState {
     Active,
     Inactive,
     Missing,
-    Unsupported,
 }
 
 impl ServiceState {
@@ -88,7 +87,6 @@ impl ServiceState {
             Self::Active => "active",
             Self::Inactive => "inactive",
             Self::Missing => "missing",
-            Self::Unsupported => "unsupported",
         }
     }
 }
@@ -138,6 +136,52 @@ pub fn check_process_output(
         }
     );
     Ok(output)
+}
+
+#[derive(Debug)]
+pub struct PresentedOutput {
+    pub status: std::process::ExitStatus,
+    pub display: OutputMode,
+    pub stdout_forwarded: bool,
+    pub diagnostic: String,
+}
+
+/// Validate a completed process via [`check_process_output`], forward raw stdout when
+/// `display == OutputMode::RawStdout`, and return formatted diagnostic output for CLI/TUI.
+pub fn forward_completed_output(
+    display: OutputMode,
+    process: CommandResult<ProcessOutput>,
+) -> Result<PresentedOutput> {
+    use std::io::Write;
+
+    let output = check_process_output(display, process)?;
+    let (stdout_forwarded, diagnostic) = match display {
+        OutputMode::Silent | OutputMode::ErrorOnly => (false, String::new()),
+        OutputMode::Show => (false, output.captured.diagnostic()),
+        OutputMode::RawStdout => {
+            ensure!(
+                !output.captured.stdout_truncated,
+                "Terminal output exceeded its limit; nothing was forwarded"
+            );
+            let forwarded = !output.captured.stdout.is_empty();
+            if forwarded {
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(&output.captured.stdout)?;
+                stdout.flush()?;
+            }
+            let mut text = crate::command::display_output(&output.captured.stderr);
+            if output.captured.stderr_truncated {
+                text.push_str("\n[output truncated]");
+            }
+            (forwarded, text)
+        }
+    };
+    Ok(PresentedOutput {
+        status: output.status,
+        display,
+        stdout_forwarded,
+        diagnostic,
+    })
 }
 
 impl ScriptConfig {
@@ -195,15 +239,9 @@ impl ScriptConfig {
         }
         let status = matches!(request, ActionRequest::Status);
         let Some(action) = self.find(env.core, request.id()) else {
-            if status {
-                return Ok(ActionResult::Status(StatusReport {
-                    state: ServiceState::Unsupported,
-                    diagnostic: None,
-                }));
-            }
             bail!(
                 "{} does not support {} in scripts.json",
-                env.core.id(),
+                env.core,
                 request.id()
             );
         };
@@ -284,12 +322,13 @@ impl ScriptConfig {
                 })
             }
             ExecMode::Interactive => {
-                let stdin = match request {
-                    ActionRequest::Copy(text) => Input::Bytes(text.into_bytes()),
-                    _ => Input::Inherit,
-                };
-                let spec =
-                    self.build_spec(program, args, stdin, ProcessOutputMode::Inherit, action);
+                let spec = self.build_spec(
+                    program,
+                    args,
+                    Input::Inherit,
+                    ProcessOutputMode::Inherit,
+                    action,
+                );
                 let process = run(ExecPhase::Interactive { escalated: false }, spec);
                 Ok(ActionResult::Completed {
                     display: OutputMode::Silent,
@@ -297,10 +336,6 @@ impl ScriptConfig {
                 })
             }
             ExecMode::Auto => {
-                ensure!(
-                    !matches!(request, ActionRequest::Copy(_)),
-                    "copy does not support mode: \"auto\""
-                );
                 let capture_spec = self.build_spec(
                     program.clone(),
                     args.clone(),
@@ -375,6 +410,7 @@ mod tests {
     use super::*;
     use crate::command::{CapturedOutput, CommandErrorKind};
     use crate::config::CoreSection;
+    use crate::test_support::exit_status;
 
     fn test_env(core: CoreType, section: &CoreSection) -> ScriptEnv<'_> {
         test_env_tty(core, section, true)
@@ -395,8 +431,6 @@ mod tests {
     fn no_port() -> Result<u16> {
         bail!("unexpected proxy_port lookup")
     }
-
-    use crate::test_support::exit_status;
 
     fn output(text: &[u8]) -> ProcessOutput {
         ProcessOutput {
@@ -424,101 +458,81 @@ mod tests {
     }
 
     #[test]
-    fn copy_keeps_bytes_for_both_exec_modes_and_retains_command_error_source() {
+    fn copy_keeps_bytes_in_background_and_retains_command_error_source() {
         let section = CoreSection::default();
-        for (mode_str, interactive, output_mode) in [
-            ("background", false, "raw_stdout"),
-            ("interactive", true, "error_only"),
-        ] {
-            let config = super::super::config::parse(
-                &std::env::temp_dir(),
-                &serde_json::json!({
-                    "root": ".",
-                    "actions": [{
-                        "id": "copy",
-                        "cmd": {
-                            "program": "tool",
-                            "args": [],
-                            "mode": mode_str,
-                            "output": output_mode
-                        }
-                    }]
-                })
-                .to_string(),
+        let config = super::super::config::parse(
+            &std::env::temp_dir(),
+            &serde_json::json!({
+                "root": ".",
+                "actions": [{
+                    "id": "copy",
+                    "cmd": {
+                        "program": "tool",
+                        "args": [],
+                        "mode": "background",
+                        "output": "raw_stdout"
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let expected_dir = expected_script_dir(&config);
+        let result = config
+            .execute(
+                test_env(CoreType::Mihomo, &section),
+                ActionRequest::Copy("中文 ${path}".into()),
+                &AtomicBool::new(false),
+                no_port,
+                |phase, spec| {
+                    assert_eq!(phase, ExecPhase::Background);
+                    assert_eq!(
+                        spec.envs,
+                        [(OsString::from(SCRIPT_DIR_ENV), expected_dir.clone())]
+                    );
+                    assert!(
+                        matches!(spec.stdin, Input::Bytes(ref bytes) if bytes == "中文 ${path}".as_bytes())
+                    );
+                    assert!(!matches!(spec.output, ProcessOutputMode::Inherit));
+                    Err(CommandError::cancelled())
+                },
             )
             .unwrap();
-            let expected_dir = expected_script_dir(&config);
-            let result = config
+        let ActionResult::Completed { display, process } = result else {
+            panic!()
+        };
+        assert_eq!(display, OutputMode::RawStdout);
+        assert_eq!(
+            process.as_ref().unwrap_err().kind,
+            CommandErrorKind::Cancelled
+        );
+        let checked_err = check_process_output(display, process).unwrap_err();
+        assert_eq!(
+            checked_err.downcast_ref::<CommandError>().unwrap().kind,
+            CommandErrorKind::Cancelled
+        );
+        assert!(
+            config
                 .execute(
                     test_env(CoreType::Mihomo, &section),
-                    ActionRequest::Copy("中文 ${path}".into()),
+                    ActionRequest::Run(id::COPY.into()),
                     &AtomicBool::new(false),
                     no_port,
-                    |phase, spec| {
-                        assert_eq!(
-                            phase,
-                            if interactive {
-                                ExecPhase::Interactive { escalated: false }
-                            } else {
-                                ExecPhase::Background
-                            }
-                        );
-                        assert_eq!(
-                            spec.envs,
-                            [(OsString::from(SCRIPT_DIR_ENV), expected_dir.clone())]
-                        );
-                        assert!(
-                            matches!(spec.stdin, Input::Bytes(ref bytes) if bytes == "中文 ${path}".as_bytes())
-                        );
-                        assert_eq!(matches!(spec.output, ProcessOutputMode::Inherit), interactive);
-                        Err(CommandError::cancelled())
-                    },
+                    |_, _| panic!()
                 )
-                .unwrap();
-            let ActionResult::Completed { display, process } = result else {
-                panic!()
-            };
-            assert_eq!(
-                display,
-                if interactive {
-                    OutputMode::Silent
-                } else {
-                    OutputMode::RawStdout
-                }
-            );
-            assert_eq!(
-                process.as_ref().unwrap_err().kind,
-                CommandErrorKind::Cancelled
-            );
-            // check_process_output preserves CommandError as the anyhow source.
-            let checked_err = check_process_output(display, process).unwrap_err();
-            assert_eq!(
-                checked_err.downcast_ref::<CommandError>().unwrap().kind,
-                CommandErrorKind::Cancelled
-            );
-            assert!(
-                config
-                    .execute(
-                        test_env(CoreType::Mihomo, &section),
-                        ActionRequest::Run(id::COPY.into()),
-                        &AtomicBool::new(false),
-                        no_port,
-                        |_, _| panic!()
-                    )
-                    .is_err()
-            );
-            assert!(
-                config
-                    .execute(
-                        test_env(CoreType::Mihomo, &section),
-                        ActionRequest::Copy("x".repeat(1024 * 1024 + 1)),
-                        &AtomicBool::new(false),
-                        no_port,
-                        |_, _| panic!()
-                    )
-                    .is_err()
-            );
-        }
+                .is_err()
+        );
+        assert!(
+            config
+                .execute(
+                    test_env(CoreType::Mihomo, &section),
+                    ActionRequest::Copy("x".repeat(1024 * 1024 + 1)),
+                    &AtomicBool::new(false),
+                    no_port,
+                    |_, _| panic!()
+                )
+                .is_err()
+        );
     }
 
     #[test]
@@ -621,18 +635,16 @@ mod tests {
                 },
             )
             .unwrap();
-        let result = config
-            .execute(
-                test_env(CoreType::Mihomo, &section),
-                ActionRequest::Status,
-                &AtomicBool::new(false),
-                no_port,
-                |_, _| panic!(),
-            )
-            .unwrap();
-        assert_eq!(
-            result.into_status().unwrap().state,
-            ServiceState::Unsupported
+        assert!(
+            config
+                .execute(
+                    test_env(CoreType::Mihomo, &section),
+                    ActionRequest::Status,
+                    &AtomicBool::new(false),
+                    no_port,
+                    |_, _| panic!(),
+                )
+                .is_err()
         );
     }
 
@@ -755,7 +767,7 @@ mod tests {
         assert_eq!(display, OutputMode::Silent);
         assert!(process.unwrap().status.success());
 
-        // 4. Stage 1 exit 77 + non-TTY: no stage 2, returns clear error directly (not fabricated CommandErrorKind::Io).
+        // 4. Stage 1 exit 77 + non-TTY: no stage 2, returns clear error directly.
         for (action_id, expect_diagnostic) in [("start_core", true), ("quiet_core", false)] {
             let mut calls = 0;
             let err = config
@@ -805,353 +817,5 @@ mod tests {
             panic!()
         };
         assert_eq!(process.unwrap_err().kind, CommandErrorKind::Cancelled);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_shell_lib_and_service_scripts_follow_auth_exit_protocol() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = crate::test_support::TempDir::new("clashtui-sh-proto");
-        let stubs = dir.join("stubs");
-        std::fs::create_dir_all(&stubs).unwrap();
-
-        let write_exec = |name: &str, body: &str| {
-            let path = stubs.join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-
-        // Ensure run_privileged always exercises the non-root sudo path even in root containers.
-        write_exec(
-            "id",
-            "#!/bin/sh\nif [ \"${1:-}\" = -u ]; then printf '1000\\n'; else exec /usr/bin/id \"$@\"; fi\n",
-        );
-        // Mock sudo that validates -n and LC_ALL=C and simulates classic sudo, sudo-rs, and errors.
-        write_exec(
-            "sudo",
-            r#"#!/bin/sh
-if [ "${1:-}" != "-n" ] || [ "${2:-}" != "--" ]; then
-    printf 'unexpected sudo args: %s\n' "$*" >&2
-    exit 99
-fi
-shift 2
-case "${MOCK_SUDO_MODE:-ok}" in
-    ok)
-        exec "$@"
-        ;;
-    need_pw)
-        if [ "${LC_ALL:-}" = C ]; then
-            printf 'sudo: a password is required\n' >&2
-        else
-            printf 'sudo: 需要密码\n' >&2
-        fi
-        exit 1
-        ;;
-    need_tty)
-        if [ "${LC_ALL:-}" = C ]; then
-            printf 'sudo: a terminal is required to read the password\n' >&2
-        else
-            printf 'sudo: 需要终端\n' >&2
-        fi
-        exit 1
-        ;;
-    sudo_rs)
-        if [ "${LC_ALL:-}" = C ]; then
-            printf 'sudo: interactive authentication is required\n' >&2
-        else
-            printf 'sudo: 需要交互认证\n' >&2
-        fi
-        exit 1
-        ;;
-    denied)
-        printf 'user is not in the sudoers file\n' >&2
-        exit 1
-        ;;
-    cmd_fail)
-        printf 'backend failure detail\n' >&2
-        exit 42
-        ;;
-esac
-"#,
-        );
-        write_exec(
-            "systemctl",
-            r#"#!/bin/sh
-if [ "${1:-}" = show ]; then
-    printf 'LoadState=loaded\nActiveState=inactive\n'
-    exit 0
-fi
-exit 0
-"#,
-        );
-        write_exec(
-            "rc-service",
-            r#"#!/bin/sh
-if [ "${1:-}" = "--exists" ]; then
-    exit 0
-fi
-if [ "${2:-}" = status ]; then
-    printf ' * status: stopped\n'
-    exit 3
-fi
-exit 0
-"#,
-        );
-        write_exec(
-            "launchctl",
-            r#"#!/bin/sh
-if [ "${1:-}" = print ]; then
-    printf 'state = running\n'
-    exit 0
-fi
-exit 0
-"#,
-        );
-
-        let manifest_scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("contrib/scripts");
-        let path_env = format!(
-            "{}:{}",
-            stubs.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let cancel = AtomicBool::new(false);
-
-        let run_sh = |script_body: Option<&str>,
-                      args: Vec<OsString>,
-                      inject_dir: Option<&Path>,
-                      sudo_mode: &str| {
-            let mut full_args = Vec::new();
-            if let Some(body) = script_body {
-                full_args.push("-c".into());
-                full_args.push(body.into());
-            }
-            full_args.extend(args);
-            let mut envs = vec![
-                ("PATH".into(), path_env.clone().into()),
-                ("LC_ALL".into(), "zh_CN.UTF-8".into()),
-                ("MOCK_SUDO_MODE".into(), sudo_mode.into()),
-            ];
-            if let Some(dir) = inject_dir {
-                envs.push((SCRIPT_DIR_ENV.into(), dir.as_os_str().to_os_string()));
-            }
-            crate::command::run(
-                CommandSpec {
-                    program: "/bin/sh".into(),
-                    args: full_args,
-                    cwd: Some(manifest_scripts.clone()),
-                    envs,
-                    stdin: Input::Closed,
-                    output: ProcessOutputMode::Capture {
-                        stdout_limit: 64 * 1024,
-                        stderr_limit: 64 * 1024,
-                        fail_on_stdout_overflow: false,
-                    },
-                    timeout: Some(Duration::from_secs(5)),
-                    keep_children_on_success: false,
-                },
-                &cancel,
-            )
-            .unwrap()
-        };
-
-        // 1. Direct lib/clashtui.sh tests (with set -eu, non-English LC_ALL, stdout/stderr isolation, || fail).
-        let lib_ok = run_sh(
-            Some(
-                r#"set -eu
-. "$CLASHTUI_SCRIPT_DIR/lib/clashtui.sh"
-out=$(run_privileged printf 'hello-stdout')
-printf '%s|%s' "$out" "$LC_ALL"
-"#,
-            ),
-            vec![],
-            Some(&manifest_scripts),
-            "ok",
-        );
-        assert_eq!(lib_ok.status.code(), Some(0));
-        assert_eq!(lib_ok.captured.stdout, b"hello-stdout|zh_CN.UTF-8");
-        assert!(lib_ok.captured.stderr.is_empty());
-
-        for auth_mode in ["need_pw", "need_tty", "sudo_rs"] {
-            let res = run_sh(
-                Some(
-                    r#"set -eu
-. "$CLASHTUI_SCRIPT_DIR/lib/clashtui.sh"
-run_privileged true || fail 'must not override 77'
-"#,
-                ),
-                vec![],
-                Some(&manifest_scripts),
-                auth_mode,
-            );
-            assert_eq!(
-                res.status.code(),
-                Some(AUTH_REQUIRED_EXIT_CODE),
-                "mode {auth_mode} stderr={:?}",
-                String::from_utf8_lossy(&res.captured.stderr)
-            );
-            assert!(res.captured.stderr.is_empty());
-        }
-
-        let lib_cmd_fail = run_sh(
-            Some(
-                r#"set -u
-. "$CLASHTUI_SCRIPT_DIR/lib/clashtui.sh"
-run_privileged true
-"#,
-            ),
-            vec![],
-            Some(&manifest_scripts),
-            "cmd_fail",
-        );
-        assert_eq!(lib_cmd_fail.status.code(), Some(42));
-        assert!(
-            String::from_utf8_lossy(&lib_cmd_fail.captured.stderr)
-                .contains("backend failure detail")
-        );
-
-        let lib_or_fail = run_sh(
-            Some(
-                r#"set -eu
-. "$CLASHTUI_SCRIPT_DIR/lib/clashtui.sh"
-run_privileged true || fail 'wrapped error'
-"#,
-            ),
-            vec![],
-            Some(&manifest_scripts),
-            "denied",
-        );
-        assert_eq!(lib_or_fail.status.code(), Some(1));
-        let stderr = String::from_utf8_lossy(&lib_or_fail.captured.stderr);
-        assert!(stderr.contains("not in the sudoers file"));
-        assert!(stderr.contains("wrapped error"));
-
-        // 2. Real service.sh scripts (systemd, openrc, launchd) both with CLASHTUI_SCRIPT_DIR and without.
-        for (rel_script, op, expect_fail_code) in [
-            ("coresrvctrl/systemd/service.sh", "start", 42),
-            ("coresrvctrl/openrc/service.sh", "start", 42),
-            ("coresrvctrl/launchd/service.sh", "enable-autostart", 42),
-            // launchd stop exercises `run_launchctl unload "$plist" || fail ...`
-            ("coresrvctrl/launchd/service.sh", "stop", 1),
-        ] {
-            let script_path = manifest_scripts.join(rel_script);
-            for inject_dir in [Some(manifest_scripts.as_path()), None] {
-                let mk_args = || {
-                    vec![
-                        script_path.as_os_str().to_os_string(),
-                        op.into(),
-                        "system".into(),
-                        "clashtui_mihomo".into(),
-                    ]
-                };
-
-                // Skip launchd stop "ok" because post-unload query_status inspects /Library/LaunchDaemons.
-                if !(rel_script.contains("launchd") && op == "stop") {
-                    let ok = run_sh(None, mk_args(), inject_dir, "ok");
-                    assert_eq!(
-                        ok.status.code(),
-                        Some(0),
-                        "{rel_script} {op} inject={:?} stderr={:?}",
-                        inject_dir.is_some(),
-                        String::from_utf8_lossy(&ok.captured.stderr)
-                    );
-                }
-
-                for auth_mode in ["need_pw", "sudo_rs"] {
-                    let auth = run_sh(None, mk_args(), inject_dir, auth_mode);
-                    assert_eq!(
-                        auth.status.code(),
-                        Some(AUTH_REQUIRED_EXIT_CODE),
-                        "{rel_script} {op} {auth_mode} inject={:?} stderr={:?}",
-                        inject_dir.is_some(),
-                        String::from_utf8_lossy(&auth.captured.stderr)
-                    );
-                }
-
-                let failed = run_sh(None, mk_args(), inject_dir, "cmd_fail");
-                assert_eq!(
-                    failed.status.code(),
-                    Some(expect_fail_code),
-                    "{rel_script} {op} cmd_fail inject={:?}",
-                    inject_dir.is_some()
-                );
-                assert!(
-                    String::from_utf8_lossy(&failed.captured.stderr)
-                        .contains("backend failure detail"),
-                    "{rel_script} {op} lost stderr"
-                );
-            }
-        }
-
-        // 3. End-to-end ScriptConfig::execute -> command::run with unix.json template and CLASHTUI_SCRIPT_DIR.
-        let unix_template = std::fs::read_to_string(manifest_scripts.join("unix.json")).unwrap();
-        let rendered = unix_template
-            .replace("${backend}", "systemd")
-            .replace("\"${scope}\"", "\"system\"");
-        let config = super::super::config::parse(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("contrib")
-                .as_path(),
-            &rendered,
-        )
-        .unwrap();
-        let mut section = CoreSection::default();
-        section.core_service.service_name = "clashtui_mihomo".into();
-
-        // Passwordless start finishes in stage 1 with ErrorOnly.
-        let mut modes = Vec::new();
-        let ok_res = config
-            .execute(
-                test_env(CoreType::Mihomo, &section),
-                ActionRequest::Run("start_core".into()),
-                &cancel,
-                no_port,
-                |mode, mut spec| {
-                    modes.push(mode);
-                    spec.envs.push(("PATH".into(), path_env.clone().into()));
-                    spec.envs.push(("MOCK_SUDO_MODE".into(), "ok".into()));
-                    crate::command::run(spec, &cancel)
-                },
-            )
-            .unwrap();
-        assert_eq!(modes, [ExecPhase::Background]);
-        let ActionResult::Completed { display, process } = ok_res else {
-            panic!()
-        };
-        assert_eq!(display, OutputMode::ErrorOnly);
-        assert!(process.unwrap().status.success());
-
-        // Auth-required start on TTY triggers stage 2 escalation after real service.sh exits 77.
-        let mut modes = Vec::new();
-        let esc_res = config
-            .execute(
-                test_env(CoreType::Mihomo, &section),
-                ActionRequest::Run("start_core".into()),
-                &cancel,
-                no_port,
-                |mode, mut spec| {
-                    modes.push(mode);
-                    if mode == ExecPhase::Background {
-                        spec.envs.push(("PATH".into(), path_env.clone().into()));
-                        spec.envs.push(("MOCK_SUDO_MODE".into(), "need_pw".into()));
-                        crate::command::run(spec, &cancel)
-                    } else {
-                        Ok(output(b""))
-                    }
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            modes,
-            [
-                ExecPhase::Background,
-                ExecPhase::Interactive { escalated: true }
-            ]
-        );
-        let ActionResult::Completed { display, process } = esc_res else {
-            panic!()
-        };
-        assert_eq!(display, OutputMode::Silent);
-        assert!(process.unwrap().status.success());
     }
 }

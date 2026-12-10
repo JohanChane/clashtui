@@ -19,12 +19,8 @@ pub mod control {
     use super::*;
 
     /// Restart clash core via HTTP POST `/restart`.
-    pub fn restart(payload: Option<String>) -> Result<()> {
-        request(
-            Method::Post,
-            "/restart",
-            Some(payload.unwrap_or_else(|| DEFAULT_PAYLOAD.to_owned())),
-        )?;
+    pub fn restart() -> Result<()> {
+        request(Method::Post, "/restart", Some(DEFAULT_PAYLOAD.to_owned()))?;
         Ok(())
     }
 }
@@ -76,7 +72,7 @@ pub mod config {
             .context("Failed to parse GET /configs JSON")
     }
 
-    pub fn reload<S: AsRef<str>>(path: S) -> Result<String> {
+    pub fn reload<S: AsRef<str>>(path: S) -> Result<()> {
         reload_to(
             CONFIG.controller_for_core(),
             CONFIG.secret_for_core(),
@@ -90,8 +86,8 @@ pub mod config {
         secret: Option<&str>,
         timeout_secs: u64,
         path: S,
-    ) -> Result<String> {
-        let resp = request_to(
+    ) -> Result<()> {
+        request_to(
             Method::Put,
             controller,
             secret,
@@ -105,16 +101,12 @@ pub mod config {
             ),
             timeout_secs,
         )?;
-        resp.as_str()
-            .map(str::to_owned)
-            .context("PUT /configs returned non-UTF-8 body")
+        Ok(())
     }
 
-    pub fn patch(payload: String) -> Result<String> {
-        request(Method::Patch, "/configs", Some(payload))?
-            .as_str()
-            .map(str::to_owned)
-            .context("PATCH /configs returned non-UTF-8 body")
+    pub fn patch(payload: String) -> Result<()> {
+        request(Method::Patch, "/configs", Some(payload))?;
+        Ok(())
     }
 }
 
@@ -151,7 +143,7 @@ pub mod connection {
         pub host: String,
         #[serde(default)]
         pub remote_destination: String,
-        #[serde(default, rename = "destinationPort")]
+        #[serde(default)]
         pub destination_port: String,
         #[serde(default, rename = "destinationIP")]
         pub destination_ip: Option<String>,
@@ -170,21 +162,10 @@ pub mod connection {
         Ok(())
     }
 
-    /// Terminate a single connection (`DELETE /connections/{id}`), or all if `id` is `None`.
-    pub fn terminate_connection(id: Option<String>) -> Result<bool> {
-        let resp = request(
-            Method::Delete,
-            &format!(
-                "/connections{}",
-                id.map(|c| format!("/{c}")).unwrap_or_default()
-            ),
-            None,
-        )?;
-        let body = resp
-            .as_str()
-            .context("DELETE /connections returned non-UTF-8 body")?;
-        log::debug!("terminate conn:{body}");
-        Ok(body.is_empty())
+    /// Terminate a single connection (`DELETE /connections/{id}`).
+    pub fn terminate_connection(id: &str) -> Result<()> {
+        request(Method::Delete, &format!("/connections/{id}"), None)?;
+        Ok(())
     }
 }
 
@@ -237,12 +218,10 @@ mod tests {
     }
 
     fn load_singbox_connections() -> ConnInfo {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/sing-box/connections.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str(&data).unwrap()
+        serde_json::from_str(&crate::test_support::read_fixture(
+            "tests/apidata/sing-box/connections.json",
+        ))
+        .unwrap()
     }
 
     #[test]

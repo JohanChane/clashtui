@@ -24,7 +24,7 @@ Clashtui 把核心服务启停、复制到剪贴板、编辑配置文件和打�
 - **Linux / macOS**：默认在 `~/.config/clashtui`（也可通过 `--config-dir`、环境变量 `CLASHTUI_CONFIG_DIR` 或程序同级的便携目录 `data/` 指定）
 - **Windows**：默认在 `%APPDATA%\clashtui`
 
-在 Clashtui 中按 `<C-g> c` 会打开**当前核心的数据目录**（`CONFIG_ROOT/<core>`，即 `CONFIG_ROOT/mihomo` 或 `CONFIG_ROOT/singbox`），`CONFIG_ROOT` 就在其上一级目录。
+在 Clashtui 中按 `<C-g> c` 会打开**当前核心的数据目录**（`CONFIG_ROOT/<core>`，即 `CONFIG_ROOT/mihomo` 或 `CONFIG_ROOT/sing-box`），`CONFIG_ROOT` 就在其上一级目录。
 
 脚本相关的文件结构如下：
 
@@ -55,9 +55,9 @@ CONFIG_ROOT/
 1. 编辑并保存 `CONFIG_ROOT/scripts.json`。
 2. **重启 Clashtui**：图形终端界面（TUI）只在启动时读取并检查一次 `scripts.json`，重启后新配置才会生效。（命令行 `clashtui service {start,stop,restart,reload,status}` 每次执行时都会重新读取。）
 
-运行与容错规则：
+运行与校验规则：
 - Clashtui 只读取 `scripts.json` 和脚本，绝不会在运行时自动生成或覆盖你的修改。
-- 如果 `scripts.json` 被误删或格式写错，只会停用依赖脚本的动作并在 `CoreSrvCtl` 展示报错详情；其他页面、按 `c` 检查配置语法、Linux 启动权限修复，以及源核未运行时的 `Switch Core` 切换核心依然正常可用。
+- `scripts.json`（含覆盖 `mihomo` 与 `sing-box` 的 `status_core` 动作）是启动 TUI 与执行 `clashtui service` 的**必需配置文件**；缺失或格式错误时会在启动阶段直接报错退出（`clashtui profile` 与 `clashtui mode` 子命令不依赖 `scripts.json`）。
 - 界面同一时间只运行一个脚本动作。非交互命令在后台运行时界面不会卡住；如果后台正在自动查服务状态时你触发了操作，Clashtui 会自动取消状态查询，优先执行你的操作。
 
 ## 安装、重装与手动部署
@@ -65,7 +65,7 @@ CONFIG_ROOT/
 ### 使用安装脚本
 安装脚本会根据你的系统自动挑选服务管理方式（Linux 选 `systemd` 或 `OpenRC`，macOS 选 `launchd`，Windows 选 `NSSM`），只安装对应脚本并生成 `scripts.json`：
 - Linux / macOS 安装时加 `--is-user` 会配置为用户级服务（`user`），不加则为系统级服务（`system`）。
-- 重新运行安装脚本时，被替换的配置文件会先自动备份（Linux / macOS 后缀为 `.bak.N`，Windows 后缀为 `_N`），你放进去的其他自定义文件会被保留。
+- 重新运行安装脚本时，被替换的配置文件会先自动备份（后缀统一为 `.bak.N`），你放进去的其他自定义文件会被保留。
 
 ### 手动安装或补齐文件
 如果你没有用安装脚本，而是手动复制二进制文件部署，请从源码仓库的 `contrib/scripts/` 目录按下面两步复制文件：
@@ -75,6 +75,7 @@ CONFIG_ROOT/
    - 服务脚本：从 `contrib/scripts/coresrvctrl/` 复制当前系统对应的文件夹（如 `systemd/service.sh`，Windows 复制 `windows/service.ps1` 和 `windows/sysproxy.ps1`）
    - 剪贴板脚本：复制 `contrib/scripts/clipboard/copy.sh`（Unix）或 `copy.ps1`（Windows）到 `CONFIG_ROOT/scripts/clipboard/`
    - 文件打开脚本：复制 `contrib/scripts/files/open.sh`（Unix）或 `open.ps1`（Windows）到 `CONFIG_ROOT/scripts/files/`
+   - Linux / macOS 下为可执行入口脚本设置权限：`chmod 755 CONFIG_ROOT/scripts/coresrvctrl/*/service.sh CONFIG_ROOT/scripts/clipboard/copy.sh CONFIG_ROOT/scripts/files/open.sh`
 2. **生成 `CONFIG_ROOT/scripts.json`**：
    - **Windows**：直接将 `contrib/scripts/windows.json` 复制为 `CONFIG_ROOT/scripts.json`。
    - **Linux / macOS**：将 `contrib/scripts/unix.json` 复制为 `CONFIG_ROOT/scripts.json`，打开文件做两处文字替换：

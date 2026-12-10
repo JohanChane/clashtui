@@ -4,77 +4,50 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::resolve_template_placeholder;
-use crate::config::database::ProxyProviderGroups;
-use crate::functions::http::{self, DEFAULT_CONCURRENCY};
+use crate::config::{Config, database::ProxyProviderGroups};
+use crate::http::{self, DEFAULT_CONCURRENCY};
+use crate::profile::net_resource::{
+    NetResourceUpdate, ResourceSection, singbox_provider_cache_filename,
+};
 
-pub(crate) fn proxy_provider_cache_path(url: &str) -> PathBuf {
-    let hash = format!("{:x}", md5::compute(url.as_bytes()));
-    crate::config::singbox_proxy_providers_path().join(format!("{hash}.json"))
+pub(crate) fn proxy_provider_cache_path_in(cfg: &Config, url: &str) -> PathBuf {
+    cfg.singbox_proxy_providers_path()
+        .join(singbox_provider_cache_filename(url))
 }
 
-pub(crate) fn load_cached_proxies(url: &str) -> Option<Vec<JsonValue>> {
-    let path = proxy_provider_cache_path(url);
+fn load_cached_proxies_in(cfg: &Config, url: &str) -> Option<Vec<JsonValue>> {
+    let path = proxy_provider_cache_path_in(cfg, url);
     let file = std::fs::File::open(&path).ok()?;
     serde_json::from_reader(file).ok()
 }
 
-pub(crate) fn save_cached_proxies(url: &str, proxies: &[JsonValue]) -> anyhow::Result<PathBuf> {
-    let path = proxy_provider_cache_path(url);
+fn save_cached_proxies_in(
+    cfg: &Config,
+    url: &str,
+    proxies: &[JsonValue],
+) -> anyhow::Result<PathBuf> {
+    let path = proxy_provider_cache_path_in(cfg, url);
     let bytes = serde_json::to_vec(proxies).context("Failed to serialize cached proxies")?;
     crate::config::atomic_write(&path, &bytes)?;
     Ok(path)
 }
 
 /// Parse downloaded subscription bytes (JSON node array, sing-box config with `outbounds`,
-/// single JSON outbound object, or Mihomo YAML with `proxies`) into a list of sing-box outbounds.
+/// or a single JSON outbound object) into a list of sing-box outbounds.
 pub fn parse_subscription_outbounds(bytes: &[u8]) -> anyhow::Result<Vec<JsonValue>> {
-    if let Ok(values) = serde_json::from_slice::<Vec<JsonValue>>(bytes) {
-        return Ok(values);
-    }
-    if let Ok(value) = serde_json::from_slice::<JsonValue>(bytes) {
-        if let Some(arr) = value.get("outbounds").and_then(|v| v.as_array()) {
-            return Ok(arr.clone());
-        }
-        if value.is_object() {
-            return Ok(vec![value]);
-        }
-        bail!("Subscription JSON must be an outbound array or object");
-    }
-
-    let yaml: serde_yml::Mapping = serde_yml::from_slice(bytes)
-        .map_err(|e| anyhow::anyhow!("Failed to parse subscription as JSON or YAML: {e}"))?;
-    let proxies = yaml
-        .get("proxies")
-        .and_then(|v| v.as_sequence())
-        .ok_or_else(|| anyhow::anyhow!("Subscription YAML is missing 'proxies' sequence"))?;
-    Ok(proxies
-        .iter()
-        .filter_map(|v| serde_json::to_value(v).ok())
-        .filter(|v| !v.is_null())
-        .collect())
-}
-
-pub(crate) fn tag_nodes(pp_name: &str, proxies: Vec<JsonValue>) -> Vec<JsonValue> {
-    proxies
-        .into_iter()
-        .map(|mut proxy| {
-            if let Some(obj) = proxy.as_object_mut()
-                && !obj.contains_key("tag")
-            {
-                let tag = format!(
-                    "{pp_name}-{}",
-                    obj.get("server").and_then(|v| v.as_str()).unwrap_or("node")
-                );
-                obj.insert("tag".to_string(), JsonValue::String(tag));
+    let value: JsonValue = serde_json::from_slice(bytes)
+        .map_err(|e| anyhow::anyhow!("Failed to parse sing-box subscription JSON: {e}"))?;
+    match value {
+        JsonValue::Array(values) => Ok(values),
+        JsonValue::Object(mut obj) => {
+            if let Some(JsonValue::Array(arr)) = obj.remove("outbounds") {
+                Ok(arr)
+            } else {
+                Ok(vec![JsonValue::Object(obj)])
             }
-            proxy
-        })
-        .collect()
-}
-
-fn download_subscription(url: &str, with_proxy: bool) -> anyhow::Result<Vec<JsonValue>> {
-    let bytes = http::download_profile(url, with_proxy)?;
-    parse_subscription_outbounds(&bytes)
+        }
+        _ => bail!("Subscription JSON must be an outbound array or object"),
+    }
 }
 
 /// Deduplicate proxy tags across proxy-providers for sing-box in deterministic provider order.
@@ -137,65 +110,93 @@ fn resolve_default_placeholder(
     Ok(name)
 }
 
-/// Expand a sing-box JSON template into a complete sing-box JSON config.
-pub fn gen_template_singbox(
+/// Fetch (or load from local cache) sing-box proxy providers and expand `tpl`.
+///
+/// When `prefer_cache` is `true` (initial template generation), valid cached entries are
+/// reused without network I/O and any uncached download failure aborts generation.
+/// When `prefer_cache` is `false` (profile update), all providers are refreshed over HTTP,
+/// falling back to cached entries on partial download failures while returning per-provider
+/// update statuses.
+pub(crate) fn render_singbox_template_in(
+    cfg: &Config,
     tpl: &JsonValue,
-    _template_name: &str,
     groups: &ProxyProviderGroups,
     with_proxy: bool,
-    force_refresh: bool,
-) -> anyhow::Result<JsonValue> {
+    prefer_cache: bool,
+) -> anyhow::Result<(JsonValue, Vec<NetResourceUpdate>)> {
     let items: Vec<(String, String)> = groups
         .values()
         .flat_map(|providers| providers.iter().map(|(n, u)| (n.clone(), u.clone())))
         .collect();
 
-    let results = http::parallel_map(items, DEFAULT_CONCURRENCY, |(pp_name, url)| {
-        if !force_refresh && let Some(cached) = load_cached_proxies(&url) {
+    let fetched = http::parallel_map(items, DEFAULT_CONCURRENCY, |(pp_name, url)| {
+        if prefer_cache && let Some(cached) = load_cached_proxies_in(cfg, &url) {
             log::info!("Using cached proxies for {pp_name} ({})", cached.len());
-            return (pp_name, Ok(cached));
+            return (pp_name, url, Some(cached), None);
         }
-        match download_subscription(&url, with_proxy) {
+        let downloaded = http::download_profile_with(cfg, &url, with_proxy)
+            .and_then(|bytes| parse_subscription_outbounds(&bytes));
+        match downloaded {
             Ok(proxies) => {
-                if let Err(err) = save_cached_proxies(&url, &proxies) {
+                if let Err(err) = save_cached_proxies_in(cfg, &url, &proxies) {
                     log::warn!("Failed to cache proxies for {pp_name}: {err:#}");
                 }
-                (pp_name, Ok(proxies))
+                (pp_name, url, Some(proxies), None)
             }
             Err(e) => {
-                if !force_refresh && let Some(cached) = load_cached_proxies(&url) {
-                    log::warn!("Failed to download subscription for {pp_name}: {e}, using cache");
-                    (pp_name, Ok(cached))
+                let err_msg = format!("{e:#}");
+                let fallback = if prefer_cache {
+                    None
                 } else {
-                    (pp_name, Err(e))
-                }
+                    load_cached_proxies_in(cfg, &url)
+                };
+                (pp_name, url, fallback, Some(err_msg))
             }
         }
     });
 
+    let mut statuses = Vec::with_capacity(fetched.len());
     let mut provider_proxies: HashMap<String, Vec<JsonValue>> = HashMap::new();
-    let mut download_errors: Vec<String> = Vec::new();
-    for (pp_name, result) in results {
-        match result {
-            Ok(proxies) => {
-                let tagged = tag_nodes(&pp_name, proxies);
-                log::info!("Downloaded {} proxies for {pp_name}", tagged.len());
-                provider_proxies.insert(pp_name, tagged);
-            }
-            Err(e) => {
-                download_errors.push(format!("{pp_name}: {e}"));
-                log::warn!("Failed to download subscription for {pp_name}: {e}");
-            }
+
+    for (name, url, proxies_opt, err_opt) in fetched {
+        if let Some(proxies) = proxies_opt {
+            provider_proxies.insert(name.clone(), proxies);
         }
+        statuses.push(NetResourceUpdate {
+            name,
+            url,
+            section: ResourceSection::ProxyProvider,
+            ok: err_opt.is_none(),
+            error: err_opt,
+        });
     }
-    if !download_errors.is_empty() {
+
+    let should_fail = if prefer_cache {
+        statuses.iter().any(|s| !s.ok)
+    } else {
+        !statuses.is_empty() && statuses.iter().all(|s| !s.ok)
+    };
+    if should_fail {
+        let failures: Vec<String> = statuses
+            .iter()
+            .filter(|s| !s.ok)
+            .map(|s| {
+                format!(
+                    "  {}: {} — {}",
+                    s.name,
+                    http::extract_domain(&s.url).unwrap_or(&s.url),
+                    s.error.as_deref().unwrap_or("unknown error")
+                )
+            })
+            .collect();
         bail!(
-            "Failed to download proxy providers — profile not generated:\n{}",
-            download_errors.join("\n")
+            "Failed to download proxy providers:\n{}",
+            failures.join("\n")
         );
     }
 
-    expand_singbox_template(tpl, provider_proxies, groups)
+    let expanded = expand_singbox_template(tpl, provider_proxies, groups)?;
+    Ok((expanded, statuses))
 }
 
 pub fn expand_singbox_template(
@@ -284,12 +285,15 @@ pub fn expand_singbox_template(
         let has_expand = ob.get("expand_group_with").is_some();
 
         if has_expand {
-            let ob_type = ob.get("type").and_then(|v| v.as_str()).unwrap_or("urltest");
-            let sb_type = match ob_type {
-                "select" => "selector",
-                "url-test" | "urltest" => "urltest",
-                "fallback" => "urltest",
-                _ => "selector",
+            let sb_type = match ob.get("type").and_then(|v| v.as_str()) {
+                Some("selector") => "selector",
+                Some("urltest") => "urltest",
+                Some(other) => bail!(
+                    "Unsupported expand_group_with outbound type '{other}'; expected \"selector\" or \"urltest\""
+                ),
+                None => bail!(
+                    "expand_group_with outbound must specify \"type\" (\"selector\" or \"urltest\")"
+                ),
             };
 
             let expand_keys = ob["expand_group_with"]
@@ -401,7 +405,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parse_subscription_outbounds_handles_json_array_singbox_and_yaml() {
+    fn parse_subscription_outbounds_accepts_json_only_and_rejects_yaml() {
         let arr = br#"[{"type":"ss","tag":"hk1","server":"1.2.3.4","server_port":443}]"#;
         assert_eq!(parse_subscription_outbounds(arr).unwrap().len(), 1);
 
@@ -410,9 +414,7 @@ mod tests {
         assert_eq!(parse_subscription_outbounds(sb).unwrap().len(), 2);
 
         let yaml = b"proxies:\n  - name: sg1\n    type: ss\n    server: 5.6.7.8\n    port: 443\n";
-        let parsed = parse_subscription_outbounds(yaml).unwrap();
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0]["name"], "sg1");
+        assert!(parse_subscription_outbounds(yaml).is_err());
 
         assert!(parse_subscription_outbounds(b"<html>404</html>").is_err());
         assert!(parse_subscription_outbounds(b"42").is_err());
@@ -511,9 +513,7 @@ mod tests {
     }
 
     fn load_json_fixture(path: &str) -> JsonValue {
-        let full = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), path);
-        let data = std::fs::read_to_string(full).unwrap();
-        serde_json::from_str(&data).unwrap()
+        serde_json::from_str(&crate::test_support::read_fixture(path)).unwrap()
     }
 
     fn make_groups() -> ProxyProviderGroups {
@@ -617,5 +617,24 @@ mod tests {
 
         let result = expand_singbox_template(&tpl, provider_proxies, &groups);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn expand_template_rejects_unknown_expand_group_type() {
+        let tpl = json!({
+            "outbounds": [
+                {
+                    "type": "select",
+                    "tag": "BadGroup",
+                    "expand_group_with": ["${PPG.pvd}"]
+                }
+            ]
+        });
+        let err =
+            expand_singbox_template(&tpl, make_provider_proxies(), &make_groups()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Unsupported expand_group_with outbound type")
+        );
     }
 }

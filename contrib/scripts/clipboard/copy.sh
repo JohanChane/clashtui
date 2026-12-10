@@ -1,13 +1,13 @@
 #!/bin/sh
 # Read UTF-8 text verbatim from stdin. Native backends leave stdout empty.
 # OSC 52 is written to stdout for the caller to forward to the terminal.
+# Usage: copy.sh [--backend auto|osc52|pbcopy|wl-copy|xclip|xsel]
 set -eu
 
-backend=${1:-auto}
-if [ "$#" -gt 1 ]; then
-    echo "Usage: copy.sh [auto|osc52|pbcopy|wl-copy|xclip|xsel]" >&2
-    exit 1
-fi
+. "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/..}/lib/clashtui.sh"
+
+parse_copy_args "$@"
+
 if [ "$backend" = auto ]; then
     if [ -n "${SSH_TTY:-}${SSH_CONNECTION:-}${SSH_CLIENT:-}" ]; then
         backend=osc52
@@ -35,5 +35,5 @@ case "$backend" in
     wl-copy) exec wl-copy --type 'text/plain;charset=utf-8' ;;
     xclip) exec xclip -selection clipboard -in ;;
     xsel) exec xsel --clipboard --input ;;
-    *) echo "Unknown clipboard backend: $backend" >&2; exit 1 ;;
+    *) fail "Unknown clipboard backend: $backend" ;;
 esac

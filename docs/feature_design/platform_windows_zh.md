@@ -19,7 +19,7 @@ Core 目录结构（默认安装路径 `%LOCALAPPDATA%\ClashTui`）：
 ```
 
 - **配置目录**：结构同 Linux/macOS，位于 `%APPDATA%\clashtui`（如 `C:\Users\<User>\AppData\Roaming\clashtui`）。
-- **安装位置与权限**：避免将 Core 安装到 `C:/Program Files` 或 `C:/Program Files (x86)` 以规避目录写权限限制；`installs/install.ps1` 的 `-InstallDir` 不允许包含空格，且不直接注册服务（由 TUI 菜单按需安装）。有 Administrator 权限时可用 `mklink` / `mklink /D` 创建软链接，否则直接放置 `.exe`。Windows 采用 NTFS ACL，Unix 组权限自检为空操作。
+- **安装位置与权限**：除非以管理员身份管理，一般避免将 Core 安装到受保护的 `C:/Program Files` 或 `C:/Program Files (x86)` 以便当前用户免提权写入配置；`installs/install.ps1` 的 `-InstallDir` 支持包含空格的路径（在 `config.yaml` 与 `nssm` 参数中自动安全转义），且安装脚本不直接注册服务（由 TUI 菜单按需安装）。有 Administrator 权限时可用 `mklink` / `mklink /D` 创建软链接，否则直接放置 `.exe`。Windows 采用 NTFS ACL，Unix 组权限自检为空操作。
 - **路径斜杠约定**：配置文件中的路径统一使用正斜杠（`D:/Foo/Bar`），便于阅读且避免反斜杠转义。
 
 ## 服务包装（`nssm`）与系统代理脚本
@@ -50,4 +50,4 @@ Windows 平台动作由 `scripts.json` 驱动 PowerShell 脚本完成（整体�
 3. **打开文件与目录**：从子进程直接调用 `explorer "path"` 会返回退出码 `1`。Windows 下应走 `ShellExecute` 语义（如 `open.ps1` 中的 `Invoke-Item -LiteralPath`，或 `cmd /c start "" "path"`）。
 4. **UTF-8 BOM 处理**：
    - Windows PowerShell 5.1 解析含非 ASCII 字符的 `.ps1` 脚本需要保留文件头的 UTF-8 BOM，但脚本向 stdout 输出协议状态（如 `status_core`）时必须强制设为无 BOM UTF-8（`New-Object System.Text.UTF8Encoding($false)`），否则 Rust 状态解析会因首字节 `\u{feff}` 报错。
-   - `serde_yaml` 解析带 BOM 的 YAML 配置文件会失败，生成配置文件时需避免写入 BOM（或在读取侧剥离）。
+   - `serde_yml` 解析带 BOM 的 YAML 配置文件会失败，因此生成配置文件时统一使用无 BOM UTF-8（`UTF8Encoding($false)`）。

@@ -1,6 +1,6 @@
 proxy-anchor:
   - delay_test: &pa_dt {url: https://www.gstatic.com/generate_204, interval: 300}
-  - proxy_provider: &pa_pp {interval: 3600, intehealth-check: {enable: true, url: https://www.gstatic.com/generate_204, interval: 300}}
+  - proxy_provider: &pa_pp {interval: 3600, health-check: {enable: true, url: https://www.gstatic.com/generate_204, interval: 300}}
 
 proxy-groups:
   - name: "Entry"

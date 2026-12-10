@@ -5,15 +5,8 @@ fn command(script: &str) -> CommandSpec {
     let (program, args) = ("/bin/sh", vec!["-c".into(), script.into()]);
     #[cfg(windows)]
     let (program, args) = (
-        "powershell.exe",
-        vec![
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-InputFormat".into(),
-            "None".into(),
-            "-Command".into(),
-            script.into(),
-        ],
+        "cmd.exe",
+        vec!["/d".into(), "/s".into(), "/c".into(), script.into()],
     );
     CommandSpec {
         program: program.into(),
@@ -64,16 +57,19 @@ fn diagnostics_escape_terminal_controls() {
 #[test]
 fn timeout_retains_partial_output_and_cancels_blocked_input() {
     #[cfg(unix)]
-    let script = "printf before; printf problem >&2; exec sleep 30";
+    let mut spec = command("printf before; printf problem >&2; exec sleep 30");
     #[cfg(windows)]
-    let script = "[Console]::Out.Write('before'); [Console]::Out.Flush(); [Console]::Error.Write('problem'); [Console]::Error.Flush(); Start-Sleep -Seconds 30";
-    let mut spec = command(script);
+    let (_dir, mut spec) = {
+        let dir = crate::test_support::TempDir::new("clashtui-timeout");
+        std::fs::write(dir.join("out.bin"), b"before").unwrap();
+        std::fs::write(dir.join("err.bin"), b"problem").unwrap();
+        let mut spec = command("type out.bin & type err.bin 1>&2 & ping -n 31 127.0.0.1 >nul 2>&1");
+        spec.cwd = Some(dir.to_path_buf());
+        (dir, spec)
+    };
     spec.stdin = Input::Bytes(vec![b'x'; 1024 * 1024]);
-    // PowerShell startup needs substantially more time on busy Windows CI runners.
-    #[cfg(unix)]
-    let (timeout, max_elapsed) = (Duration::from_secs(2), Duration::from_secs(5));
-    #[cfg(windows)]
-    let (timeout, max_elapsed) = (Duration::from_secs(5), Duration::from_secs(10));
+    let timeout = Duration::from_secs(2);
+    let max_elapsed = Duration::from_secs(if cfg!(windows) { 8 } else { 5 });
     spec.timeout = Some(timeout);
     spec.keep_children_on_success = true;
     let start = Instant::now();
@@ -87,11 +83,17 @@ fn timeout_retains_partial_output_and_cancels_blocked_input() {
 #[test]
 fn drains_both_streams_and_marks_truncation() {
     #[cfg(unix)]
-    let script = "(head -c 100000 /dev/zero) & head -c 100000 /dev/zero >&2; wait; exit 7";
+    let spec = command("(head -c 100000 /dev/zero) & head -c 100000 /dev/zero >&2; wait; exit 7");
     #[cfg(windows)]
-    let script =
-        "[Console]::Out.Write(('x' * 100000)); [Console]::Error.Write(('e' * 100000)); exit 7";
-    let output = execute(command(script)).unwrap();
+    let (_dir, spec) = {
+        let dir = crate::test_support::TempDir::new("clashtui-drain");
+        std::fs::write(dir.join("out.bin"), vec![b'x'; 100_000]).unwrap();
+        std::fs::write(dir.join("err.bin"), vec![b'e'; 100_000]).unwrap();
+        let mut spec = command("type out.bin & type err.bin 1>&2 & exit 7");
+        spec.cwd = Some(dir.to_path_buf());
+        (dir, spec)
+    };
+    let output = execute(spec).unwrap();
     assert_eq!(output.status.code(), Some(7));
     assert_eq!(output.captured.stdout.len(), OUTPUT_LIMIT);
     assert_eq!(output.captured.stderr.len(), OUTPUT_LIMIT);
@@ -135,7 +137,8 @@ fn early_stdin_close_preserves_nonzero_exit() {
 #[cfg(unix)]
 #[test]
 fn cancellation_retains_diagnostics_and_reaps_managed_children() {
-    let marker = std::env::temp_dir().join(format!("clashtui-cancel-{}", fastrand::u64(..)));
+    let dir = crate::test_support::TempDir::new("clashtui-cancel");
+    let marker = dir.join("marker");
     let mut spec = command("printf ready; (sleep 0.6; printf escaped > \"$1\") & wait");
     spec.args.extend(["test".into(), marker.as_os_str().into()]);
     let cancel = AtomicBool::new(false);
@@ -157,7 +160,8 @@ fn cancellation_retains_diagnostics_and_reaps_managed_children() {
 fn retained_children_do_not_extend_output_collection() {
     for keep in [false, true] {
         for exit in [0, 7] {
-            let marker = std::env::temp_dir().join(format!("clashtui-owner-{}", fastrand::u64(..)));
+            let dir = crate::test_support::TempDir::new("clashtui-owner");
+            let marker = dir.join("marker");
             let mut spec = command(
                 "cat >/dev/null; (sleep 0.5; printf alive > \"$1\") & printf parent; exit \"$2\"",
             );
@@ -173,9 +177,7 @@ fn retained_children_do_not_extend_output_collection() {
             assert!(start.elapsed() < Duration::from_millis(450));
             assert_eq!(output.captured.stdout, b"parent");
             thread::sleep(Duration::from_millis(600));
-            let survived = marker.exists();
-            let _ = std::fs::remove_file(marker);
-            assert_eq!(survived, keep && exit == 0);
+            assert_eq!(marker.exists(), keep && exit == 0);
         }
     }
 }
@@ -201,30 +203,24 @@ fn large_output_is_captured_without_truncation() {
 fn output_overflow_cleans_children() {
     use std::{io::Read, os::unix::fs::OpenOptionsExt};
 
-    struct CleanupFifo(PathBuf);
-    impl Drop for CleanupFifo {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    let fifo = std::env::temp_dir().join(format!("clashtui-overflow-{}", fastrand::u64(..)));
+    let dir = crate::test_support::TempDir::new("clashtui-overflow");
+    let fifo = dir.join("fifo");
     nix::unistd::mkfifo(
         &fifo,
         nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
     )
     .unwrap();
-    let fifo = CleanupFifo(fifo);
     let mut reader = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(&fifo.0)
+        .open(&fifo)
         .unwrap();
     // Open before forking so the background child holds the FIFO throughout
     // output collection. EOF then proves cleanup without racing a timer
     // against the time needed to transfer more than 2 MiB on a busy runner.
     let mut spec =
         command("exec 3>\"$1\"; printf ready >&3; sleep 30 & head -c 2200000 /dev/zero; wait");
-    spec.args.extend(["test".into(), fifo.0.as_os_str().into()]);
+    spec.args.extend(["test".into(), fifo.as_os_str().into()]);
     spec.keep_children_on_success = true;
     spec.output = ProcessOutputMode::Capture {
         stdout_limit: 2 * 1024 * 1024,
@@ -282,7 +278,7 @@ fn envs_inject_and_override_child_environment_without_mutating_parent() {
     #[cfg(unix)]
     let script = "printf '%s|%s' \"$CLASHTUI_ENV_PROBE\" \"$PATH\"";
     #[cfg(windows)]
-    let script = "[Console]::Out.Write(\"$env:CLASHTUI_ENV_PROBE|$env:PATH\")";
+    let script = "set CLASHTUI_ENV_PROBE& set PATH";
     let mut spec = command(script);
     spec.envs = vec![
         ("CLASHTUI_ENV_PROBE".into(), "injected-value".into()),
@@ -290,8 +286,20 @@ fn envs_inject_and_override_child_environment_without_mutating_parent() {
     ];
     let output = execute(spec).unwrap();
     assert!(output.status.success());
-    let stdout = String::from_utf8(output.captured.stdout).unwrap();
+    let stdout = String::from_utf8_lossy(&output.captured.stdout);
+    #[cfg(unix)]
     assert!(stdout.starts_with("injected-value|"));
+    #[cfg(windows)]
+    {
+        assert!(
+            stdout.starts_with("CLASHTUI_ENV_PROBE=injected-value\r\n"),
+            "unexpected stdout: {stdout:?}"
+        );
+        assert!(
+            stdout.to_ascii_uppercase().contains("\nPATH="),
+            "missing PATH in stdout: {stdout:?}"
+        );
+    }
     assert!(std::env::var_os("CLASHTUI_ENV_PROBE").is_none());
 
     // Override an inherited parent environment variable without mutating the parent process.
@@ -303,9 +311,22 @@ fn envs_inject_and_override_child_environment_without_mutating_parent() {
         assert_eq!(output.captured.stdout, b"/clashtui-override-home");
         assert_eq!(std::env::var_os("HOME"), Some(parent_home));
     }
+    #[cfg(windows)]
+    if let Some(parent_temp) = std::env::var_os("TEMP") {
+        let mut spec = command("set TEMP");
+        spec.envs = vec![("TEMP".into(), r"C:\clashtui-override-temp".into())];
+        let output = execute(spec).unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.captured.stdout);
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line == r"TEMP=C:\clashtui-override-temp"),
+            "unexpected stdout: {stdout:?}"
+        );
+        assert_eq!(std::env::var_os("TEMP"), Some(parent_temp));
+    }
 }
-
-static SIGNAL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn signal_scope_forwards_interrupt_on_notify_and_drops_immediately() {

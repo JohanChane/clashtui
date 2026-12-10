@@ -1,11 +1,11 @@
 use super::dev::*;
 use crate::tui::theme::Theme;
-use crossterm::event::KeyModifiers;
+use ratatui::crossterm::event::KeyModifiers;
 use ratatui::widgets::{List, ListItem, ListState};
 use unicode_width::UnicodeWidthStr;
 
 /// Standard modal list selector popup.
-pub struct SelectPopup {
+pub(in crate::tui) struct SelectPopup {
     items: Vec<String>,
     state: ListState,
 }
@@ -61,6 +61,7 @@ impl Msg for SelectPopup {
                 }
                 Route::Keep
             }
+            // Modal selector uses single-key 'g' (alongside Home) to jump to top since modals do not run chord matching.
             KeyCode::Home | KeyCode::Char('g') => {
                 if !self.items.is_empty() {
                     self.state.select(Some(0));

@@ -7,8 +7,8 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
-pub struct Input {
-    pub buffer: String,
+pub(in crate::tui) struct Input {
+    pub(super) buffer: String,
     cursor: usize,
 }
 
@@ -16,7 +16,7 @@ impl Msg for Input {
     type Result = String;
 
     fn match_key_event(&mut self, kv: &Key) -> Route {
-        use crossterm::event::KeyModifiers;
+        use ratatui::crossterm::event::KeyModifiers;
         if kv
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -42,7 +42,7 @@ impl Msg for Input {
     }
 
     fn send(self, tx: Sender<Self::Result>) {
-        tx.send(self.buffer).unwrap()
+        let _ = tx.send(self.buffer);
     }
 
     fn render(&mut self, f: &mut Frame, area: Rect, block: Block, is_focused: bool) {
@@ -82,15 +82,6 @@ impl Input {
     }
     pub fn with_title(self, title: String) -> MsgBuilder<Self> {
         MsgBuilder::new(self, title)
-    }
-    pub(in crate::tui) async fn prompt_filter(
-        ui: &UiTx,
-    ) -> Result<crate::tui::widget::filter::Filter, tokio::sync::oneshot::error::RecvError> {
-        Self::new()
-            .with_title("Filter".to_owned())
-            .send(ui)
-            .await
-            .map(crate::tui::widget::filter::Filter::new)
     }
 }
 
@@ -238,7 +229,7 @@ mod tests {
 
     #[test]
     fn control_and_alt_modified_chars_are_not_inserted() {
-        use crossterm::event::{KeyEvent, KeyModifiers};
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
         let mut inp = Input::new();
         let ctrl_g: Key = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL).into();
         let alt_x: Key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT).into();

@@ -2,7 +2,7 @@
     [ValidateSet('start','stop','restart','reload','status','enable-autostart','disable-autostart','install','uninstall')]
     [string]$Operation,
     [string]$ServiceName,
-    [ValidateSet('mihomo','singbox')][string]$CoreType,
+    [ValidateSet('mihomo','sing-box')][string]$CoreType,
     [string]$CoreBin,
     [string]$ConfigDir,
     [string]$ConfigPath,
@@ -302,8 +302,8 @@ function Test-InstallArguments {
     if ([string]::IsNullOrEmpty($CoreType) -or -not [IO.Path]::IsPathRooted($CoreBin) -or -not [IO.Path]::IsPathRooted($ConfigDir)) {
         throw 'Install requires core type and absolute core/config paths'
     }
-    if ($CoreType -eq 'singbox' -and -not [IO.Path]::IsPathRooted($ConfigPath)) {
-        throw 'singbox requires an absolute config path'
+    if ($CoreType -eq 'sing-box' -and -not [IO.Path]::IsPathRooted($ConfigPath)) {
+        throw 'sing-box requires an absolute config path'
     }
 }
 

@@ -1,8 +1,9 @@
-use crossterm::event::{self, Event};
+use ratatui::crossterm::event::{self, Event};
 use std::io;
-use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex};
-use std::task::{Context, Poll};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
@@ -127,14 +128,26 @@ struct State {
 struct Control {
     state: Mutex<State>,
     changed: Condvar,
+    /// True only while the worker is parked waiting for space in a full input channel.
+    waiting_space: AtomicBool,
+}
+
+impl Control {
+    #[inline]
+    fn notify_if_waiting_space(&self) {
+        if self.waiting_space.load(Ordering::SeqCst) {
+            let _state = self.state.lock().unwrap();
+            self.changed.notify_all();
+        }
+    }
 }
 
 /// The only crossterm reader. Pause is acknowledged after any in-progress read
-/// finishes, so a terminal worker never competes with a detached EventStream.
+/// finishes, so a terminal worker never competes with a detached reader.
 pub(in crate::tui) struct InputReader {
     control: Arc<Control>,
     receiver: mpsc::Receiver<io::Result<Event>>,
-    worker: Option<tokio::task::JoinHandle<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl InputReader {
@@ -156,79 +169,106 @@ impl InputReader {
         let control = Arc::new(Control::default());
         let worker_control = control.clone();
         let (sender, receiver) = mpsc::channel(INPUT_CAPACITY);
-        let worker = tokio::task::spawn_blocking(move || {
-            let mut pending = None;
-            let mut failed = false;
-            loop {
-                let mut state = worker_control.state.lock().unwrap();
-                if state.stop {
-                    break;
-                }
-                if state.paused {
-                    pending = None;
-                    // Crossterm may have parsed several events from one OS read.
-                    // Discard that pre-handoff typeahead before acknowledging pause.
-                    // Check shutdown between batches without locking during reads.
-                    drop(state);
-                    let mut drained = false;
-                    let mut failure = None;
-                    for _ in 0..PAUSE_DRAIN_BATCH {
-                        match source(Duration::ZERO) {
-                            Ok(Some(_)) => {}
-                            Ok(None) => {
-                                drained = true;
-                                break;
-                            }
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
-                        }
-                    }
-                    state = worker_control.state.lock().unwrap();
-                    if let Some(error) = failure {
-                        log::warn!("Pause terminal input: {error}");
-                        state.stop = true;
-                        state.pause_ack = None;
-                    }
+        let worker = std::thread::Builder::new()
+            .name("clashtui-input".into())
+            .spawn(move || {
+                let mut pending = None;
+                let mut failed = false;
+                loop {
+                    let mut state = worker_control.state.lock().unwrap();
                     if state.stop {
                         break;
                     }
-                    if !drained {
+                    if state.paused {
+                        pending = None;
+                        // Crossterm may have parsed several events from one OS read.
+                        // Discard that pre-handoff typeahead before acknowledging pause.
+                        drop(state);
+                        let mut drained = false;
+                        let mut failure = None;
+                        for _ in 0..PAUSE_DRAIN_BATCH {
+                            match source(Duration::ZERO) {
+                                Ok(Some(_)) => {}
+                                Ok(None) => {
+                                    drained = true;
+                                    break;
+                                }
+                                Err(error) => {
+                                    failure = Some(error);
+                                    break;
+                                }
+                            }
+                        }
+                        state = worker_control.state.lock().unwrap();
+                        if let Some(error) = failure {
+                            log::warn!("Pause terminal input: {error}");
+                            state.stop = true;
+                            state.pause_ack = None;
+                        }
+                        if state.stop {
+                            break;
+                        }
+                        if !drained {
+                            continue;
+                        }
+                        if let Some(ack) = state.pause_ack.take() {
+                            let _ = ack.send(());
+                        }
+                        while state.paused && !state.stop {
+                            state = worker_control.changed.wait(state).unwrap();
+                        }
                         continue;
                     }
-                    if let Some(ack) = state.pause_ack.take() {
-                        let _ = ack.send(());
+                    if let Some(message) = pending.take() {
+                        match sender.try_send(message) {
+                            Ok(()) if failed => break,
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Closed(_)) => break,
+                            Err(mpsc::error::TrySendError::Full(message)) => {
+                                // Publish `waiting_space` under `state` lock, then retry once
+                                // so a concurrent `recv` between the first `try_send` and the store
+                                // cannot miss waking this thread.
+                                worker_control.waiting_space.store(true, Ordering::SeqCst);
+                                match sender.try_send(message) {
+                                    Ok(()) => {
+                                        worker_control
+                                            .waiting_space
+                                            .store(false, Ordering::Relaxed);
+                                        if failed {
+                                            break;
+                                        }
+                                    }
+                                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                                        worker_control
+                                            .waiting_space
+                                            .store(false, Ordering::Relaxed);
+                                        break;
+                                    }
+                                    Err(mpsc::error::TrySendError::Full(message)) => {
+                                        pending = Some(message);
+                                        let guard = worker_control.changed.wait(state).unwrap();
+                                        worker_control
+                                            .waiting_space
+                                            .store(false, Ordering::Relaxed);
+                                        drop(guard);
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                     }
-                    while state.paused && !state.stop {
-                        state = worker_control.changed.wait(state).unwrap();
-                    }
-                    continue;
-                }
-                if let Some(message) = pending.take() {
-                    match sender.try_send(message) {
-                        Ok(()) if failed => break,
-                        Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Closed(_)) => break,
-                        Err(mpsc::error::TrySendError::Full(message)) => {
-                            pending = Some(message);
-                            // next_event and control changes notify under the same mutex.
-                            drop(worker_control.changed.wait(state).unwrap());
-                            continue;
+                    drop(state);
+                    match source(CONTROL_LATENCY) {
+                        Ok(Some(event)) => pending = Some(Ok(event)),
+                        Ok(None) => {}
+                        Err(error) => {
+                            failed = true;
+                            pending = Some(Err(error));
                         }
                     }
                 }
-                drop(state);
-                match source(CONTROL_LATENCY) {
-                    Ok(Some(event)) => pending = Some(Ok(event)),
-                    Ok(None) => {}
-                    Err(error) => {
-                        failed = true;
-                        pending = Some(Err(error));
-                    }
-                }
-            }
-        });
+            })
+            .expect("spawn input reader thread");
         Self {
             control,
             receiver,
@@ -238,22 +278,18 @@ impl InputReader {
 
     pub(in crate::tui) async fn next_event(&mut self) -> Option<io::Result<Event>> {
         let event = self.receiver.recv().await;
+        self.control.notify_if_waiting_space();
+        if event.is_none()
+            && let Some(worker) = self.worker.take()
         {
-            let _state = self.control.state.lock().unwrap();
-            self.control.changed.notify_all();
-        }
-        if event.is_none() && self.worker.is_some() {
-            std::future::poll_fn(|cx| self.poll_finished(cx)).await;
+            let _ = worker.join();
         }
         event
     }
 
     pub(in crate::tui) fn try_next_event(&mut self) -> Option<io::Result<Event>> {
         let event = self.receiver.try_recv().ok()?;
-        {
-            let _state = self.control.state.lock().unwrap();
-            self.control.changed.notify_all();
-        }
+        self.control.notify_if_waiting_space();
         Some(event)
     }
 
@@ -301,23 +337,10 @@ impl InputReader {
         self.control.changed.notify_all();
     }
 
-    pub(in crate::tui) fn has_worker(&self) -> bool {
-        self.worker.is_some()
-    }
-
-    pub(in crate::tui) fn poll_finished(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        let Some(worker) = self.worker.as_mut() else {
-            return Poll::Pending;
-        };
-        match Pin::new(worker).poll(cx) {
-            Poll::Ready(result) => {
-                self.worker = None;
-                if let Err(error) = result {
-                    log::warn!("Terminal input worker: {error}");
-                }
-                Poll::Ready(())
-            }
-            Poll::Pending => Poll::Pending,
+    pub(in crate::tui) fn shutdown(&mut self) {
+        self.begin_shutdown();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
@@ -331,133 +354,122 @@ impl Drop for InputReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::sync::atomic::AtomicUsize;
 
-    #[tokio::test]
-    async fn pause_waits_for_in_progress_read_before_acknowledging() {
-        let (entered, reading) = oneshot::channel();
-        let (finish, wait) = std::sync::mpsc::sync_channel(1);
-        let mut entered = Some(entered);
-        let mut input = InputReader::with_source(move |_| {
-            if let Some(entered) = entered.take() {
-                entered.send(()).unwrap();
-                wait.recv().unwrap();
+    #[test]
+    fn pause_waits_for_in_progress_read_before_acknowledging() {
+        crate::test_support::block_on(async {
+            let (entered, reading) = oneshot::channel();
+            let (finish, wait) = std::sync::mpsc::sync_channel(1);
+            let mut entered = Some(entered);
+            let mut input = InputReader::with_source(move |_| {
+                if let Some(entered) = entered.take() {
+                    entered.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok(Some(Event::Key(KeyEvent::new(
+                        KeyCode::Char('x'),
+                        KeyModifiers::NONE,
+                    ))))
+                } else {
+                    Ok(None)
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(2), reading)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut paused = input.request_pause();
+            assert!(matches!(
+                paused.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            finish.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), paused)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(input.receiver.is_empty());
+            input.shutdown();
+            assert!(input.worker.is_none());
+        });
+    }
+
+    #[test]
+    fn pause_discards_all_buffered_input_and_accepts_new_input_after_resume() {
+        crate::test_support::block_on(async {
+            let (sender, source) = std::sync::mpsc::channel();
+            let old_event = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+            for _ in 0..500 {
+                sender.send(old_event.clone()).unwrap();
+            }
+            let count = Arc::new(AtomicUsize::new(0));
+            let produced = count.clone();
+            let mut input =
+                InputReader::with_source(move |timeout| match source.recv_timeout(timeout) {
+                    Ok(event) => {
+                        produced.fetch_add(1, Ordering::SeqCst);
+                        Ok(Some(event))
+                    }
+                    Err(_) => Ok(None),
+                });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while count.load(Ordering::SeqCst) <= INPUT_CAPACITY {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(1), input.request_pause())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(count.load(Ordering::SeqCst), 500);
+            assert!(input.receiver.is_empty());
+
+            let new_event = Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+            sender.send(new_event.clone()).unwrap();
+            input.resume();
+            let received = tokio::time::timeout(Duration::from_secs(1), input.next_event())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(received, new_event);
+            input.shutdown();
+        });
+    }
+
+    #[test]
+    fn continuous_input_delays_pause_but_shutdown_cancels_and_reaps_worker() {
+        crate::test_support::block_on(async {
+            let draining = Arc::new(AtomicUsize::new(0));
+            let count = draining.clone();
+            let mut input = InputReader::with_source(move |timeout| {
+                if timeout.is_zero() {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
                 Ok(Some(Event::Key(KeyEvent::new(
                     KeyCode::Char('x'),
                     KeyModifiers::NONE,
                 ))))
-            } else {
-                Ok(None)
-            }
-        });
-        tokio::time::timeout(Duration::from_secs(2), reading)
-            .await
-            .unwrap()
-            .unwrap();
-        let mut paused = input.request_pause();
-        assert!(matches!(
-            paused.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        finish.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), paused)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(input.receiver.is_empty());
-        input.begin_shutdown();
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            std::future::poll_fn(|cx| input.poll_finished(cx)),
-        )
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn pause_discards_all_buffered_input_and_accepts_new_input_after_resume() {
-        let (sender, source) = std::sync::mpsc::channel();
-        let old_event = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-        for _ in 0..500 {
-            sender.send(old_event.clone()).unwrap();
-        }
-        let count = Arc::new(AtomicUsize::new(0));
-        let produced = count.clone();
-        let mut input =
-            InputReader::with_source(move |timeout| match source.recv_timeout(timeout) {
-                Ok(event) => {
-                    produced.fetch_add(1, Ordering::SeqCst);
-                    Ok(Some(event))
-                }
-                Err(_) => Ok(None),
             });
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while count.load(Ordering::SeqCst) <= INPUT_CAPACITY {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), input.request_pause())
+            let mut paused = input.request_pause();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while draining.load(Ordering::SeqCst) < PAUSE_DRAIN_BATCH * 3 {
+                    tokio::task::yield_now().await;
+                }
+            })
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!(count.load(Ordering::SeqCst), 500);
-        assert!(input.receiver.is_empty());
-
-        let new_event = Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        sender.send(new_event.clone()).unwrap();
-        input.resume();
-        let received = tokio::time::timeout(Duration::from_secs(1), input.next_event())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(received, new_event);
-        input.begin_shutdown();
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            std::future::poll_fn(|cx| input.poll_finished(cx)),
-        )
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn continuous_input_delays_pause_but_shutdown_cancels_and_reaps_worker() {
-        let draining = Arc::new(AtomicUsize::new(0));
-        let count = draining.clone();
-        let mut input = InputReader::with_source(move |timeout| {
-            if timeout.is_zero() {
-                count.fetch_add(1, Ordering::SeqCst);
-            }
-            Ok(Some(Event::Key(KeyEvent::new(
-                KeyCode::Char('x'),
-                KeyModifiers::NONE,
-            ))))
+            assert!(matches!(
+                paused.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            input.shutdown();
+            assert!(paused.await.is_err());
+            assert!(input.worker.is_none());
         });
-        let mut paused = input.request_pause();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while draining.load(Ordering::SeqCst) < PAUSE_DRAIN_BATCH * 3 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(matches!(
-            paused.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        input.begin_shutdown();
-        assert!(paused.await.is_err());
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            std::future::poll_fn(|cx| input.poll_finished(cx)),
-        )
-        .await
-        .unwrap();
-        assert!(!input.has_worker());
     }
 
     #[cfg(unix)]
@@ -476,6 +488,15 @@ mod tests {
             )
         };
         assert_eq!(rc, 0, "openpty failed: {}", io::Error::last_os_error());
+        for fd in [master, slave] {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(flags >= 0, "fcntl(F_GETFD) failed");
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) },
+                0,
+                "fcntl(F_SETFD, FD_CLOEXEC) failed"
+            );
+        }
         unsafe {
             (
                 std::os::fd::OwnedFd::from_raw_fd(master),
@@ -494,13 +515,16 @@ mod tests {
         assert!(guard.ensure_alive().unwrap());
 
         drop(master);
+        let deadline = std::time::Instant::now() + Duration::from_millis(200);
+        while guard.ensure_alive().is_ok() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let err = poll_with_tty_guard(&guard, Duration::ZERO, |_| {
             panic!("poll_fn must not run once PTY master closed")
         })
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
 
-        // Also cover the pure POLLIN + 0-byte EOF path (e.g. half-closed stream / BSD revoke).
         let (rx, tx) = io::pipe().unwrap();
         drop(tx);
         let pollin_eof = tty_guard::check_tty_revents(rx.as_raw_fd(), libc::POLLIN).unwrap_err();
@@ -508,87 +532,86 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn unix_pty_hangup_exits_input_worker_promptly_even_with_trailing_bytes() {
-        use std::os::fd::AsRawFd;
+    #[test]
+    fn unix_pty_hangup_exits_input_worker_promptly_even_with_trailing_bytes() {
+        crate::test_support::block_on(async {
+            use std::os::fd::AsRawFd;
 
-        let (master, slave) = open_test_pty();
-        let guard = tty_guard::TtyGuard::Owned(slave);
-        let mut input = InputReader::with_source(move |timeout| {
-            poll_with_tty_guard(&guard, timeout, |wait| {
-                if !wait.is_zero() {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Ok(None)
-            })
-        });
-
-        tokio::time::sleep(Duration::from_millis(15)).await;
-
-        let partial = b"\x1b[";
-        let _ = unsafe { libc::write(master.as_raw_fd(), partial.as_ptr().cast(), partial.len()) };
-        drop(master);
-
-        let first = tokio::time::timeout(Duration::from_millis(100), input.next_event())
-            .await
-            .expect("InputReader must report EOF within 100ms on PTY master close")
-            .expect("expected UnexpectedEof error item");
-        assert_eq!(first.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
-
-        let end = tokio::time::timeout(Duration::from_millis(100), input.next_event())
-            .await
-            .expect("InputReader worker must terminate within 100ms after PTY EOF");
-        assert!(end.is_none());
-        assert!(!input.has_worker());
-    }
-
-    #[tokio::test]
-    async fn try_next_event_drains_buffered_events_and_wakes_full_worker() {
-        let (sender, source) = std::sync::mpsc::channel();
-        let total = INPUT_CAPACITY + 40;
-        for i in 0..total {
-            let ch = char::from_u32(('a' as u32) + (i % 26) as u32).unwrap();
-            sender
-                .send(Event::Key(KeyEvent::new(
-                    KeyCode::Char(ch),
-                    KeyModifiers::NONE,
-                )))
-                .unwrap();
-        }
-        let mut input =
-            InputReader::with_source(move |timeout| match source.recv_timeout(timeout) {
-                Ok(event) => Ok(Some(event)),
-                Err(_) => Ok(None),
+            let (master, slave) = open_test_pty();
+            let guard = tty_guard::TtyGuard::Owned(slave);
+            let mut input = InputReader::with_source(move |timeout| {
+                poll_with_tty_guard(&guard, timeout, |wait| {
+                    if !wait.is_zero() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(None)
+                })
             });
 
-        let mut received = Vec::with_capacity(total);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while received.len() < total {
-                let first = input.next_event().await.unwrap().unwrap();
-                received.push(first);
-                while let Some(ev) = input.try_next_event() {
-                    received.push(ev.unwrap());
-                }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+
+            let partial = b"\x1b[";
+            let _ =
+                unsafe { libc::write(master.as_raw_fd(), partial.as_ptr().cast(), partial.len()) };
+            drop(master);
+
+            let first = tokio::time::timeout(Duration::from_millis(100), input.next_event())
+                .await
+                .expect("InputReader must report EOF within 100ms on PTY master close")
+                .expect("expected UnexpectedEof error item");
+            assert_eq!(first.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+
+            let end = tokio::time::timeout(Duration::from_millis(100), input.next_event())
+                .await
+                .expect("InputReader worker must terminate within 100ms after PTY EOF");
+            assert!(end.is_none());
+            assert!(input.worker.is_none());
+        });
+    }
+
+    #[test]
+    fn try_next_event_drains_buffered_events_and_wakes_full_worker() {
+        crate::test_support::block_on(async {
+            let (sender, source) = std::sync::mpsc::channel();
+            let total = INPUT_CAPACITY + 40;
+            for i in 0..total {
+                let ch = char::from_u32(('a' as u32) + (i % 26) as u32).unwrap();
+                sender
+                    .send(Event::Key(KeyEvent::new(
+                        KeyCode::Char(ch),
+                        KeyModifiers::NONE,
+                    )))
+                    .unwrap();
             }
-        })
-        .await
-        .unwrap();
+            let mut input =
+                InputReader::with_source(move |timeout| match source.recv_timeout(timeout) {
+                    Ok(event) => Ok(Some(event)),
+                    Err(_) => Ok(None),
+                });
 
-        assert_eq!(received.len(), total);
-        for (i, ev) in received.iter().enumerate() {
-            let expected = char::from_u32(('a' as u32) + (i % 26) as u32).unwrap();
-            assert_eq!(
-                *ev,
-                Event::Key(KeyEvent::new(KeyCode::Char(expected), KeyModifiers::NONE))
-            );
-        }
+            let mut received = Vec::with_capacity(total);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while received.len() < total {
+                    let first = input.next_event().await.unwrap().unwrap();
+                    received.push(first);
+                    while let Some(ev) = input.try_next_event() {
+                        received.push(ev.unwrap());
+                    }
+                }
+            })
+            .await
+            .unwrap();
 
-        input.begin_shutdown();
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            std::future::poll_fn(|cx| input.poll_finished(cx)),
-        )
-        .await
-        .unwrap();
+            assert_eq!(received.len(), total);
+            for (i, ev) in received.iter().enumerate() {
+                let expected = char::from_u32(('a' as u32) + (i % 26) as u32).unwrap();
+                assert_eq!(
+                    *ev,
+                    Event::Key(KeyEvent::new(KeyCode::Char(expected), KeyModifiers::NONE))
+                );
+            }
+
+            input.shutdown();
+        });
     }
 }

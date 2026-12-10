@@ -22,7 +22,7 @@ Clashtui 通过固定的 `id` 识别以下内置服务动作（如果你从 `scr
 | `stop_core` | 停止核心服务。已停止或确认未安装都算成功。 |
 | `restart_core` | 重启核心服务（供全局快捷键和命令行 `clashtui service restart` 调用）。服务已停止时会直接启动；未安装则报错。 |
 | `reload_core` | 在线重载运行中的服务配置（切换或更新激活配置时对 `sing-box` 自动调用；Mihomo 直接走 API 重载）。服务未运行时跳过且算成功；未安装则报错。 |
-| `status_core` | 后台查询服务运行状态，驱动首页状态判断与 `CoreSrvCtl` 底栏显示。未配置该项显示 `unsupported`；查询报错或超时显示 `unknown`，原因记录到 `CONFIG_ROOT/clashtui.log`。 |
+| `status_core` | **必需**：后台查询服务运行状态，驱动首页状态判断与 `CoreSrvCtl` 底栏显示。必须同时覆盖 `mihomo` 与 `sing-box`（缺失时启动直接报错）；查询报错或超时显示 `unknown`，原因记录到 `CONFIG_ROOT/clashtui.log`。 |
 | `enable_autostart_core` | 开启开机（或登录）自启。只改自启设置，**不会立即启动服务**；要求服务已安装，重复开启也算成功。 |
 | `disable_autostart_core` | 关闭开机（或登录）自启。只改自启设置，**不会立即停止服务**；要求服务已安装，重复关闭也算成功。 |
 
@@ -52,10 +52,10 @@ Windows 默认配置还额外提供 4 个菜单项：
 
 如果某个命令只适用于 Mihomo 或只适用于 sing-box，可以加上 `"cores"` 字段：
 - 只对 Mihomo 生效：`"cores": ["mihomo"]`
-- 只对 sing-box 生效：`"cores": ["singbox"]`（注意这里固定写 `singbox`，不要加横杠写成 `sing-box`）
+- 只对 sing-box 生效：`"cores": ["sing-box"]`
 - 不写 `"cores"`：两个核心共用。
 
-如果你需要让同一个动作（如 `start_core`）在两个核心下跑不同的命令，可以写两条同 `id` 的配置，分别指定 `"cores": ["mihomo"]` 和 `"cores": ["singbox"]`。注意两者的核心范围不能重叠——不能一条不写 `cores`（代表两核通用），另一条又写 `["singbox"]` 去覆盖它。
+如果你需要让同一个动作（如 `start_core`）在两个核心下跑不同的命令，可以写两条同 `id` 的配置，分别指定 `"cores": ["mihomo"]` 和 `"cores": ["sing-box"]`。注意两者的核心范围不能重叠——不能一条不写 `cores`（代表两核通用），另一条又写 `["sing-box"]` 去覆盖它。
 
 ## 执行画面与管理员权限（`sudo` / UAC）
 
@@ -79,6 +79,6 @@ Windows 默认配置还额外提供 4 个菜单项：
 
 - **Linux (systemd)**：开启/关闭自启只改开机设置（不带 `--now`）；用户级服务（`user`）不会自动为你开启 `loginctl enable-linger`。服务运行中触发 `reload_core` 时执行 `systemctl reload`（发送 `SIGHUP`）。
 - **Linux (OpenRC)**：用户级模式（`user`）的所有操作都会带上 `--user`，要求系统 OpenRC 版本支持用户服务且存在环境变量 `XDG_RUNTIME_DIR`；自启设置只修改 `default` 运行级别。运行中重载执行 `rc-service <服务名> reload`。
-- **macOS (launchd)**：启停使用 `load` / `unload`，登录或开机自启使用 `enable` / `disable`。手动启动和重启使用 `load -F`，即使你关闭了自启也能正常手动启动，且不会改动原有的自启开关。服务状态以当前用户权限读取域和 `plist`，无权限读取时会记为状态查询错误。运行中重载发送 `launchctl kill SIGHUP`。
+- **macOS (launchd)**：手动启动和重启使用 `launchctl load -F`（即使关闭了自启也能正常手动启动，且不改动原有的自启开关），停止与卸载使用 `launchctl bootout`，登录或开机自启使用 `launchctl enable` / `disable`。服务状态以当前用户权限读取域和 `plist`，无权限读取时会记为状态查询错误。运行中重载发送 `launchctl kill SIGHUP`。
 - **Windows (NSSM)**：通过 NSSM 注册并托管核心服务，通过系统服务管理器（SCM / `.NET ServiceController`）查询状态并执行启停与重载（由于 Windows 没有 `SIGHUP` 信号，`reload_core` 在服务运行时通过 SCM 重启服务）。新安装的服务默认设为“手动启动”，开关自启会在“自动启动”与“手动启动”之间切换。自带的 `.ps1` 脚本文件以 UTF-8 BOM 保存，但输出的状态文本不带 BOM；若系统组策略（Group Policy）禁止运行 PowerShell 脚本，默认参数里的 `-ExecutionPolicy Bypass` 无法绕过组策略限制。
 - **Windows 系统代理**：修改当前用户的系统代理注册表项（`HKCU`）并通知系统刷新；开启代理时会自动查询并填入当前核心的本地代理端口（`${proxy_port}`），关闭代理时不需要核心在线也能正常关闭。

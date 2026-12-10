@@ -1,65 +1,24 @@
-use super::dev::*;
-use crate::config::CONFIG;
-use ratatui::text::Line;
-use ratatui::widgets::{List, ListItem};
-use std::sync::{Arc, Condvar, Mutex};
+use std::collections::VecDeque;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-struct LogEntry {
-    type_: String,
-    payload: String,
-    time: String,
-}
+use ratatui::text::Line;
+use ratatui::widgets::{List, ListItem};
+
+use super::dev::*;
+use crate::config::CONFIG;
+use crate::tui::event::LogEntry;
 
 fn timestamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let days = secs / 86400;
-    let time_of_day = secs % 86400;
-    let hh = time_of_day / 3600;
-    let mm = (time_of_day % 3600) / 60;
-    let ss = time_of_day % 60;
-
-    let mut y: i64 = 1970;
-    let mut remaining_days = days;
-    loop {
-        let days_in_year = if is_leap(y) { 366 } else { 365 };
-        if remaining_days < days_in_year {
-            break;
-        }
-        remaining_days -= days_in_year;
-        y += 1;
-    }
-    let dims: &[i64] = if is_leap(y) {
-        &[31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    } else {
-        &[31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    };
-    let mut mo = 1;
-    for dim in dims {
-        if remaining_days < *dim {
-            break;
-        }
-        remaining_days -= dim;
-        mo += 1;
-    }
-    let yy = y % 100;
-    let dd = remaining_days + 1;
-    format!("{yy:02}-{mo:02}-{dd:02} {hh:02}:{mm:02}:{ss:02}")
+    let (y, mo, dd, hh, mm, ss) = crate::utc_now_parts();
+    format!("{:02}-{mo:02}-{dd:02} {hh:02}:{mm:02}:{ss:02}", y % 100)
 }
 
-fn is_leap(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
-}
-
-newtype_tab!(LogsTab(Logs), Logs);
-
-key_map!(
-    Logs,
-    Action,
+pub(in crate::tui) fn default_bindings() -> DefaultBindings<Action> {
     DefaultBindings::new()
         .with_keys([
             (KeyCode::Up, Action::MoveUp),
@@ -80,11 +39,11 @@ key_map!(
                 (KeyCode::Char('i'), Action::ToggleInfo),
                 (KeyCode::Char('w'), Action::ToggleWarning),
                 (KeyCode::Char('e'), Action::ToggleError),
-            ]
+            ],
         )
-);
+}
 
-#[derive_aliases::derive(..Action, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(in crate::tui) enum Action {
     MoveUp,
     MoveDown,
@@ -128,137 +87,102 @@ struct BufferedEntry {
 }
 
 struct LogBuffer {
-    entries: [Option<BufferedEntry>; LOG_BUFFER_SIZE],
+    entries: VecDeque<BufferedEntry>,
     next_id: u64,
-    tail: isize,
-    len: usize,
 }
 
 impl LogBuffer {
     fn new() -> Self {
-        const NONE: Option<BufferedEntry> = None;
         Self {
-            entries: [NONE; LOG_BUFFER_SIZE],
+            entries: VecDeque::with_capacity(LOG_BUFFER_SIZE),
             next_id: 0,
-            tail: -1,
-            len: 0,
         }
     }
 
     fn push(&mut self, entry: LogEntry) {
-        let formatted = format!("{} {} {}", entry.time, entry.type_, entry.payload);
-        self.tail = (self.tail + 1) % LOG_BUFFER_SIZE as isize;
-        self.entries[self.tail as usize] = Some(BufferedEntry {
+        if self.entries.len() == LOG_BUFFER_SIZE {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(BufferedEntry {
             id: self.next_id,
-            formatted,
+            formatted: format!("{} {} {}", entry.time, entry.level, entry.payload),
         });
         self.next_id = self.next_id.wrapping_add(1);
-        if self.len < LOG_BUFFER_SIZE {
-            self.len += 1;
-        }
     }
 
     fn clear(&mut self) {
-        // Keep IDs unique across clears so an open finder cannot target a replacement log.
-        self.tail = -1;
-        self.len = 0;
+        // Keep IDs monotonic across clears so an open finder never jumps to a replacement log.
+        self.entries.clear();
     }
 
     fn is_empty(&self) -> bool {
-        self.len == 0
+        self.entries.is_empty()
     }
 
     #[cfg(test)]
     fn count(&self) -> usize {
-        self.len
-    }
-
-    fn iter_entries(&self) -> impl Iterator<Item = &BufferedEntry> {
-        let start = if self.len < LOG_BUFFER_SIZE {
-            0
-        } else {
-            ((self.tail + 1) % LOG_BUFFER_SIZE as isize) as usize
-        };
-        let count = self.len;
-        (0..count).filter_map(move |i| {
-            let idx = (start + i) % LOG_BUFFER_SIZE;
-            self.entries[idx].as_ref()
-        })
+        self.entries.len()
     }
 
     #[cfg(test)]
     fn iter_formatted(&self) -> impl Iterator<Item = &str> {
-        self.iter_entries().map(|b| b.formatted.as_str())
+        self.entries.iter().map(|b| b.formatted.as_str())
     }
 
     fn iter_with_ids(&self) -> impl Iterator<Item = (u64, &str)> {
-        self.iter_entries().map(|b| (b.id, b.formatted.as_str()))
+        self.entries.iter().map(|b| (b.id, b.formatted.as_str()))
     }
 }
 
-struct LogControl {
-    paused: bool,
-    ready: bool,
-    visible: bool,
-    shutdown: bool,
+struct SessionHandle {
+    active: Arc<AtomicBool>,
     level: String,
+    worker: JoinHandle<()>,
 }
 
-impl Default for LogControl {
-    fn default() -> Self {
-        Self {
-            paused: true,
-            ready: false,
-            visible: false,
-            shutdown: false,
-            level: "info".to_owned(),
-        }
-    }
-}
-
-impl LogControl {
-    fn can_connect(&self) -> bool {
-        !self.shutdown && !self.paused && self.ready && self.visible
-    }
-
-    fn active_for(&self, connected_level: &str) -> bool {
-        self.can_connect() && self.level == connected_level
-    }
+pub(in crate::tui) struct Logs {
+    buffer: LogBuffer,
+    list: FilteredList<u64>,
+    error: Option<String>,
+    unsupported_error: Option<String>,
+    controller: String,
+    secret: Option<String>,
+    connect_timeout: Duration,
+    ui: Option<UiTx>,
+    paused: bool,
+    visible: bool,
+    ready: bool,
+    level: String,
+    session_id: u64,
+    session: Option<SessionHandle>,
 }
 
 impl Default for Logs {
     fn default() -> Self {
         Self {
             buffer: LogBuffer::new(),
-            jump_target: None,
+            list: FilteredList::default(),
             error: None,
-            filter: Filter::default(),
-            control: Arc::new((Mutex::new(LogControl::default()), Condvar::new())),
-            ws_pending: None,
-            worker: None,
+            unsupported_error: None,
+            controller: String::new(),
+            secret: None,
+            connect_timeout: Duration::from_secs(5),
+            ui: None,
+            paused: true,
+            visible: false,
+            ready: false,
+            level: "info".to_owned(),
+            session_id: 0,
+            session: None,
         }
     }
 }
 
-struct Logs {
-    buffer: LogBuffer,
-    jump_target: Option<u64>,
-    error: Option<String>,
-    filter: Filter,
-    control: Arc<(Mutex<LogControl>, Condvar)>,
-    ws_pending: Option<Arc<Mutex<Vec<LogEntry>>>>,
-    worker: Option<JoinHandle<()>>,
-}
-
 impl Drop for Logs {
     fn drop(&mut self) {
-        {
-            let (lock, cvar) = &*self.control;
-            lock.lock().unwrap().shutdown = true;
-            cvar.notify_all();
-        }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if let Some(session) = self.session.take() {
+            session.active.store(false, Ordering::Release);
+            let _ = session.worker.join();
         }
     }
 }
@@ -270,64 +194,39 @@ struct RawLogMessage {
     payload: Option<String>,
 }
 
-fn queue_log_message(
-    text: &str,
-    pending: &Mutex<Vec<LogEntry>>,
-    control: &Mutex<LogControl>,
-    ui: &UiTx,
-) {
-    // Do not retain messages while paused, hidden, shutting down, or when the core is not ready.
-    if !control.lock().unwrap().can_connect() {
-        return;
-    }
-    if let Ok(msg) = serde_json::from_str::<RawLogMessage>(text) {
-        let type_ = msg.type_.unwrap_or_else(|| "unknown".to_owned());
-        let payload = msg.payload.unwrap_or_default();
-        let entry = LogEntry {
-            type_,
-            payload,
-            time: timestamp(),
-        };
-        // Lock order: pending -> control (never reversed anywhere else).
-        let mut queue = pending.lock().unwrap();
-        if !control.lock().unwrap().can_connect() {
-            return;
-        }
-        queue.push(entry);
-        if queue.len() > LOG_BUFFER_SIZE {
-            let overflow = queue.len() - LOG_BUFFER_SIZE;
-            queue.drain(..overflow);
-        }
-        drop(queue);
-        ui.logs_arrived();
-    }
+fn parse_log_message(text: &str) -> Option<LogEntry> {
+    let msg: RawLogMessage = serde_json::from_str(text).ok()?;
+    Some(LogEntry {
+        level: msg.type_.unwrap_or_else(|| "unknown".to_owned()),
+        payload: msg.payload.unwrap_or_default(),
+        time: timestamp(),
+    })
 }
 
 fn read_log_messages(
     mut read: impl FnMut() -> tungstenite::Result<tungstenite::Message>,
-    control: &Mutex<LogControl>,
-    connected_level: &str,
-    pending: &Mutex<Vec<LogEntry>>,
+    active: &AtomicBool,
+    session_id: u64,
     ui: &UiTx,
 ) {
-    loop {
-        // Exit immediately if paused, hidden, shutting down, core unavailable, or level changed.
-        if !control.lock().unwrap().active_for(connected_level) {
-            return;
-        }
+    while active.load(Ordering::Acquire) {
         match read() {
             Ok(tungstenite::Message::Text(text)) => {
-                if !control.lock().unwrap().active_for(connected_level) {
+                if !active.load(Ordering::Acquire) {
                     return;
                 }
-                queue_log_message(&text, pending, control, ui);
+                if let Some(entry) = parse_log_message(&text) {
+                    ui.logs(session_id, vec![entry]);
+                }
             }
             Ok(tungstenite::Message::Close(_)) => return,
             Err(tungstenite::Error::Io(ref e))
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut => {}
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
             Err(e) => {
-                if control.lock().unwrap().active_for(connected_level) {
+                if active.load(Ordering::Acquire) {
                     log::warn!("WebSocket read error: {e}");
                 }
                 return;
@@ -337,80 +236,128 @@ fn read_log_messages(
     }
 }
 
-fn spawn_ws_logs(
+fn build_ws_logs_request(
+    controller: &str,
+    secret: Option<&str>,
+    level: &str,
+) -> Result<(String, tungstenite::handshake::client::Request), String> {
+    use tungstenite::handshake::client::{Request, generate_key};
+    use tungstenite::http::header::{AUTHORIZATION, HeaderValue};
+
+    if controller.starts_with("https://") {
+        return Err(format!(
+            "HTTPS external-controller '{controller}' is not supported for WebSocket logs; only plain http:// controllers are supported"
+        ));
+    }
+    let addr = controller
+        .strip_prefix("http://")
+        .unwrap_or(controller)
+        .trim_end_matches('/');
+    if addr.is_empty() || addr.contains('/') {
+        return Err(format!("Invalid WebSocket log controller '{controller}'"));
+    }
+    let socket_target = if addr.starts_with('[') {
+        if addr.contains("]:") {
+            addr.to_owned()
+        } else {
+            format!("{addr}:80")
+        }
+    } else if addr.contains(':') {
+        addr.to_owned()
+    } else {
+        format!("{addr}:80")
+    };
+
+    let url_str = format!("ws://{addr}/logs?level={level}");
+    let mut request = Request::builder()
+        .method("GET")
+        .uri(&url_str)
+        .header("Host", addr)
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", generate_key())
+        .body(())
+        .map_err(|e| format!("Invalid WebSocket log URL '{url_str}': {e}"))?;
+    if let Some(s) = secret.filter(|s| !s.is_empty()) {
+        let value = HeaderValue::from_str(&format!("Bearer {s}"))
+            .map_err(|e| format!("Invalid secret for Authorization header: {e}"))?;
+        request.headers_mut().insert(AUTHORIZATION, value);
+    }
+    Ok((socket_target, request))
+}
+
+fn connect_ws_logs(
+    socket_target: &str,
+    request: tungstenite::handshake::client::Request,
+    connect_timeout: Duration,
+) -> Result<tungstenite::WebSocket<std::net::TcpStream>, String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let addrs = socket_target
+        .to_socket_addrs()
+        .map_err(|e| format!("Failed to resolve '{socket_target}': {e}"))?;
+    let mut last_err = None;
+    let mut stream_opt = None;
+    for sock_addr in addrs {
+        match TcpStream::connect_timeout(&sock_addr, connect_timeout) {
+            Ok(s) => {
+                stream_opt = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let stream = stream_opt.ok_or_else(|| {
+        last_err
+            .map(|e| format!("TCP connect to '{socket_target}' failed: {e}"))
+            .unwrap_or_else(|| format!("No socket addresses resolved for '{socket_target}'"))
+    })?;
+    // Short read timeout keeps pause/hide/level/shutdown transitions responsive.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_write_timeout(Some(connect_timeout));
+    tungstenite::client(request, stream)
+        .map(|(ws, _)| ws)
+        .map_err(|e| e.to_string())
+}
+
+fn spawn_ws_session(
     controller: String,
     secret: Option<String>,
-    pending: Arc<Mutex<Vec<LogEntry>>>,
-    control: Arc<(Mutex<LogControl>, Condvar)>,
-    monitor: MonitorView,
+    level: String,
+    connect_timeout: Duration,
+    session_id: u64,
+    active: Arc<AtomicBool>,
     ui: UiTx,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let ws_scheme = if controller.starts_with("https") {
-            "wss"
-        } else {
-            "ws"
-        };
-        // Strip http(s):// prefix and trailing slash if any
-        let addr = controller
-            .strip_prefix("http://")
-            .or_else(|| controller.strip_prefix("https://"))
-            .unwrap_or(&controller)
-            .trim_end_matches('/');
-
-        let (lock, cvar) = &*control;
-        loop {
-            let current_level = {
-                let guard = lock.lock().unwrap();
-                let guard = cvar
-                    .wait_while(guard, |ctrl| !ctrl.shutdown && !ctrl.can_connect())
-                    .unwrap();
-                if guard.shutdown {
-                    return;
-                }
-                guard.level.clone()
-            };
-
-            if monitor.status().ready().is_err() {
-                // Reflect core unavailability without mutating the user's `paused` preference.
-                lock.lock().unwrap().ready = false;
-                continue;
-            }
-
-            let url_str = if let Some(ref s) = secret {
-                format!("{ws_scheme}://{addr}/logs?token={s}&level={current_level}")
-            } else {
-                format!("{ws_scheme}://{addr}/logs?level={current_level}")
-            };
-
-            match tungstenite::connect(&url_str) {
-                Ok((mut ws, _)) => {
-                    // Short read timeout keeps pause/hide/level/shutdown transitions responsive.
-                    if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_mut() {
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+        while active.load(Ordering::Acquire) {
+            let (socket_target, request) =
+                match build_ws_logs_request(&controller, secret.as_deref(), &level) {
+                    Ok(pair) => pair,
+                    Err(msg) => {
+                        log::error!("{msg}");
+                        return;
                     }
-
-                    read_log_messages(|| ws.read(), lock, &current_level, &pending, &ui);
+                };
+            match connect_ws_logs(&socket_target, request, connect_timeout) {
+                Ok(mut ws) => {
+                    read_log_messages(|| ws.read(), &active, session_id, &ui);
                     let _ = ws.close(None);
                 }
                 Err(e) => {
-                    if lock.lock().unwrap().can_connect() && monitor.status().ready().is_ok() {
+                    if active.load(Ordering::Acquire) {
                         log::warn!("WebSocket connect error: {e}");
                     }
                 }
             }
-            let guard = lock.lock().unwrap();
-            if guard.shutdown {
-                return;
+            // Wait up to 2s before reconnecting, waking within 50ms when cancelled.
+            for _ in 0..40 {
+                if !active.load(Ordering::Acquire) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-            if !guard.active_for(&current_level) {
-                continue;
-            }
-            let _ = cvar
-                .wait_timeout_while(guard, Duration::from_secs(2), |ctrl| {
-                    !ctrl.shutdown && ctrl.active_for(&current_level)
-                })
-                .unwrap();
         }
     })
 }
@@ -423,19 +370,17 @@ impl Page for Logs {
 
     fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
         match event {
-            Event::Init => self.connect(cx.monitor().clone(), cx.ui().clone()),
+            Event::Init => {
+                self.configure(cx.ui().clone(), cx.monitor());
+            }
             Event::Shown => {
-                {
-                    let (lock, cvar) = &*self.control;
-                    lock.lock().unwrap().visible = true;
-                    cvar.notify_all();
-                }
+                self.ui.get_or_insert_with(|| cx.ui().clone());
+                self.visible = true;
                 self.check_core(cx.monitor());
             }
             Event::Hidden => {
-                let (lock, cvar) = &*self.control;
-                lock.lock().unwrap().visible = false;
-                cvar.notify_all();
+                self.visible = false;
+                self.sync_worker();
             }
             Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
                 self.check_core(cx.monitor());
@@ -451,63 +396,25 @@ impl Page for Logs {
     }
 
     fn on_action(&mut self, action: Action, cx: &mut ActionCx<'_, Self>, state: &mut Self::State) {
-        self.drain(state);
         match action {
-            Action::MoveUp => {
-                let len = self.visible_len();
-                filter::move_list_cursor(state, len, CursorMove::Up);
-            }
+            Action::MoveUp => filter::move_list_cursor(state, self.visible_len(), CursorMove::Up),
             Action::MoveDown => {
-                let len = self.visible_len();
-                filter::move_list_cursor(state, len, CursorMove::Down);
+                filter::move_list_cursor(state, self.visible_len(), CursorMove::Down)
             }
-            Action::GoTop => {
-                let len = self.visible_len();
-                filter::move_list_cursor(state, len, CursorMove::First);
-            }
+            Action::GoTop => filter::move_list_cursor(state, self.visible_len(), CursorMove::First),
             Action::GoBottom => {
-                let len = self.visible_len();
-                filter::move_list_cursor(state, len, CursorMove::Last);
+                filter::move_list_cursor(state, self.visible_len(), CursorMove::Last)
             }
-            Action::Search => {
-                let ui = cx.ui().clone();
-                async move {
-                    let filter = tri!(Input::prompt_filter(&ui).await, or_cancel);
-                    wrapper(move |content: &mut Logs| {
-                        content.filter = filter;
-                    })
-                }
-                .spawn_at(cx);
-            }
+            Action::Search => FilteredList::prompt_search(cx, |l| &mut l.list),
             Action::TogglePause => {
-                let now_paused = {
-                    let (lock, cvar) = &*self.control;
-                    let mut ctrl = lock.lock().unwrap();
-                    ctrl.ready = cx.monitor().status().ready().is_ok();
-                    ctrl.paused = !ctrl.paused;
-                    let now_paused = ctrl.paused;
-                    drop(ctrl);
-                    cvar.notify_all();
-                    now_paused
-                };
-                if now_paused {
-                    self.drain(state);
-                }
+                self.ui.get_or_insert_with(|| cx.ui().clone());
+                self.ready = cx.monitor().status().ready().is_ok();
+                self.paused = !self.paused;
+                self.sync_worker();
             }
             Action::FzfFind => {
-                let (names, ids) = self.finder_snapshot(state);
-                let ui = cx.ui().clone();
-                async move {
-                    let selected = FzfFinder::new(names)
-                        .with_title("Find Log")
-                        .send(&ui)
-                        .await
-                        .unwrap_or_default();
-                    wrapper(move |content: &mut Logs| {
-                        content.jump_target = selected.and_then(|index| ids.get(index).copied());
-                    })
-                }
-                .spawn_at(cx);
+                let candidates = self.finder_candidates();
+                FilteredList::prompt_fzf(cx, "Find Log", candidates, |l| &mut l.list);
             }
             Action::Clear => {
                 self.buffer.clear();
@@ -528,19 +435,13 @@ impl Page for Logs {
         _focused: bool,
         cx: &RenderCx<'_>,
     ) {
-        self.drain(state);
-
-        let (level, paused) = {
-            let ctrl = self.control.0.lock().unwrap();
-            (ctrl.level.clone(), ctrl.paused)
-        };
         let block = Footer::new()
-            .filter(&self.filter)
-            .paused(paused)
-            .right_text(level)
+            .filter(&self.list.filter)
+            .paused(self.paused)
+            .right_text(self.level.as_str())
             .apply(
                 Block::bordered()
-                    .border_style(Theme::get().section("logs").border)
+                    .border_style(Theme::get().logs.border)
                     .title(Self::TITLE),
                 cx.notice_active,
             );
@@ -555,11 +456,11 @@ impl Page for Logs {
         let visible: Vec<(u64, &str)> = self
             .buffer
             .iter_with_ids()
-            .filter(|(_, line)| self.filter.matches(line))
+            .filter(|(_, line)| self.list.filter.matches(line))
             .collect();
 
-        // Pending arrivals may have shifted or evicted entries while the finder was open.
-        if let Some(id) = self.jump_target.take()
+        // Streamed arrivals may have shifted or evicted entries while the finder was open.
+        if let Some(id) = self.list.jump_target.take()
             && let Some(index) = visible.iter().position(|(candidate, _)| *candidate == id)
         {
             state.select(Some(index));
@@ -572,57 +473,121 @@ impl Page for Logs {
             .map(|(_, line)| ListItem::new(Line::raw(line)))
             .collect();
 
-        let highlight_style = Theme::get().section("logs").highlight;
         let list = List::new(visible_lines)
             .block(block)
-            .highlight_style(highlight_style);
+            .highlight_style(Theme::get().logs.highlight);
 
         f.render_stateful_widget(list, area, state);
     }
 }
 
 impl Logs {
+    fn can_connect(&self) -> bool {
+        self.visible && !self.paused && self.ready && self.unsupported_error.is_none()
+    }
+
     fn visible_len(&self) -> usize {
         self.buffer
             .iter_with_ids()
-            .filter(|(_, line)| self.filter.matches(line))
+            .filter(|(_, line)| self.list.filter.matches(line))
             .count()
     }
 
-    fn finder_snapshot(&mut self, state: &mut ListState) -> (Vec<String>, Vec<u64>) {
-        // Include pending logs without changing the user's capture state.
-        self.drain(state);
+    fn finder_candidates(&self) -> Vec<(String, u64)> {
         self.buffer
             .iter_with_ids()
-            .filter(|&(_, line)| self.filter.matches(line))
+            .filter(|&(_, line)| self.list.filter.matches(line))
             .map(|(id, line)| (line.to_owned(), id))
-            .unzip()
+            .collect()
     }
 
-    fn connect(&mut self, monitor: MonitorView, ui: UiTx) {
-        if self.ws_pending.is_some() {
+    fn configure(&mut self, ui: UiTx, monitor: &MonitorView) {
+        self.ui = Some(ui);
+        self.controller = CONFIG.controller_for_core().to_owned();
+        if self.controller.starts_with("https://") {
+            let msg = format!(
+                "HTTPS external-controller '{}' is not supported for WebSocket logs; only plain http:// controllers are supported",
+                self.controller
+            );
+            log::error!("{msg}");
+            self.unsupported_error = Some(msg.clone());
+            self.error = Some(msg);
             return;
         }
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        self.ws_pending = Some(Arc::clone(&pending));
-        let controller = CONFIG.controller_for_core().to_owned();
-        let secret = CONFIG.secret_for_core().map(|s| s.to_owned());
-        self.control.0.lock().unwrap().ready = monitor.status().ready().is_ok();
-        let control = Arc::clone(&self.control);
-        self.worker = Some(spawn_ws_logs(
-            controller, secret, pending, control, monitor, ui,
-        ));
+        self.secret = CONFIG.secret_for_core().map(str::to_owned);
+        self.connect_timeout = Duration::from_secs(CONFIG.http_timeout().max(1));
+        self.ready = monitor.status().ready().is_ok();
         self.error = Some("Log capture is paused".to_owned());
     }
 
-    fn drain(&mut self, state: &mut ListState) {
-        let Some(pending) = &self.ws_pending else {
-            return;
-        };
-        let entries: Vec<LogEntry> = pending.lock().unwrap().drain(..).collect();
-        if entries.is_empty() {
+    fn stop_session(&mut self) {
+        self.session_id = self.session_id.wrapping_add(1);
+        if let Some(session) = self.session.take() {
+            session.active.store(false, Ordering::Release);
+            if session.worker.is_finished() {
+                let _ = session.worker.join();
+            }
+        }
+    }
+
+    /// Lazily spawn a WebSocket worker only when `visible && !paused && ready`,
+    /// and cancel it whenever any condition stops holding or `level` changes.
+    fn sync_worker(&mut self) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.worker.is_finished())
+            && let Some(done) = self.session.take()
+        {
+            let _ = done.worker.join();
+        }
+        if !self.can_connect() || self.controller.is_empty() {
+            self.stop_session();
             return;
         }
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.level == self.level && s.active.load(Ordering::Acquire))
+        {
+            return;
+        }
+        let Some(ui) = self.ui.clone() else {
+            return;
+        };
+        self.stop_session();
+        let active = Arc::new(AtomicBool::new(true));
+        let worker = spawn_ws_session(
+            self.controller.clone(),
+            self.secret.clone(),
+            self.level.clone(),
+            self.connect_timeout,
+            self.session_id,
+            Arc::clone(&active),
+            ui,
+        );
+        self.session = Some(SessionHandle {
+            active,
+            level: self.level.clone(),
+            worker,
+        });
+    }
+
+    /// Append a batch of `LogEntry` items delivered via `UiMsg::Logs`, keeping `ListState`
+    /// pinned to the bottom only if it was already at the bottom.
+    pub fn append_logs(&mut self, session_id: u64, entries: Vec<LogEntry>, state: &mut ListState) {
+        if session_id != self.session_id || !self.can_connect() || entries.is_empty() {
+            return;
+        }
+        if entries.len() > LOG_BUFFER_SIZE {
+            let skip = entries.len() - LOG_BUFFER_SIZE;
+            self.push_batch(entries.into_iter().skip(skip), state);
+        } else {
+            self.push_batch(entries, state);
+        }
+    }
+
+    fn push_batch(&mut self, entries: impl IntoIterator<Item = LogEntry>, state: &mut ListState) {
         let prev_visible = self.visible_len();
         let follow_bottom =
             prev_visible == 0 || state.selected().is_none_or(|idx| idx + 1 >= prev_visible);
@@ -636,445 +601,56 @@ impl Logs {
     }
 
     /// Keep user `paused` and subscription `level` independent of core availability.
-    /// When unavailable, clear logs and set `ready = false`; when ready, wake the worker.
     fn check_core(&mut self, monitor: &MonitorView) {
-        let (lock, cvar) = &*self.control;
+        if let Some(msg) = self.unsupported_error.clone() {
+            self.ready = false;
+            self.stop_session();
+            self.error = Some(msg);
+            return;
+        }
         if let Err(reason) = monitor.status().ready() {
-            lock.lock().unwrap().ready = false;
-            cvar.notify_all();
-            if let Some(pending) = &self.ws_pending {
-                pending.lock().unwrap().clear();
-            }
+            self.ready = false;
+            self.stop_session();
             self.buffer.clear();
             self.error = Some(reason);
         } else {
-            let became_ready = {
-                let mut ctrl = lock.lock().unwrap();
-                let became_ready = !ctrl.ready;
-                ctrl.ready = true;
-                became_ready
-            };
-            if became_ready {
-                cvar.notify_all();
-            }
+            self.ready = true;
             self.error = None;
+            self.sync_worker();
         }
     }
 
     fn toggle_log_level(&mut self, level: &str) {
-        let (lock, cvar) = &*self.control;
-        let mut ctrl = lock.lock().unwrap();
-        if ctrl.level != level {
-            ctrl.level = level.to_owned();
-            drop(ctrl);
-            cvar.notify_all();
+        if self.level != level {
+            self.level = level.to_owned();
+            self.sync_worker();
         }
-    }
-
-    #[cfg(test)]
-    fn is_paused(&self) -> bool {
-        self.control.0.lock().unwrap().paused
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::{
+        TestUi,
+        event::{UiBus, UiMsg},
+    };
 
-    fn active_control(level: &str) -> Mutex<LogControl> {
-        Mutex::new(LogControl {
-            paused: false,
-            ready: true,
-            visible: true,
-            shutdown: false,
-            level: level.to_owned(),
-        })
-    }
-
-    fn set_capture(logs: &Logs, paused: bool, ready: bool) {
-        let (lock, cvar) = &*logs.control;
-        let mut ctrl = lock.lock().unwrap();
-        ctrl.paused = paused;
-        ctrl.ready = ready;
-        ctrl.visible = true;
-        drop(ctrl);
-        cvar.notify_all();
-    }
-
-    #[test]
-    fn unavailable_core_discards_stream_messages() {
-        let pending = Mutex::new(Vec::new());
-        let control = active_control("info");
-        let ui = UiTx::noop();
-        read_log_messages(
-            || {
-                // Core transitions to unavailable while read() is returning a frame.
-                control.lock().unwrap().ready = false;
-                Ok(tungstenite::Message::Text(
-                    r#"{"type":"info","payload":"stale"}"#.into(),
-                ))
-            },
-            &control,
-            "info",
-            &pending,
-            &ui,
-        );
-        assert!(pending.lock().unwrap().is_empty());
-    }
-
-    fn logs_with_pending(pending: &Arc<Mutex<Vec<LogEntry>>>) -> Logs {
-        let mut logs = Logs::default();
-        logs.ws_pending = Some(Arc::clone(pending));
-        logs
-    }
-
-    #[test]
-    fn unavailable_core_clears_pending_logs_without_changing_pause_or_subscription() {
-        let monitor = MonitorView::default();
-        assert!(monitor.status().ready().is_err());
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let mut logs = logs_with_pending(&pending);
-        let mut state = ListState::default();
-        set_capture(&logs, false, true);
-        logs.toggle_log_level("debug");
-        queue("buffered", &pending, &logs.control.0);
-        logs.drain(&mut state);
-        queue("pending", &pending, &logs.control.0);
-
-        logs.check_core(&monitor);
-
-        assert!(logs.buffer.is_empty());
-        assert!(pending.lock().unwrap().is_empty());
-        // Core unavailability must NOT overwrite the user's `paused` preference.
-        assert!(!logs.is_paused());
-        assert!(!logs.control.0.lock().unwrap().ready);
-        assert!(!logs.control.0.lock().unwrap().can_connect());
-        assert!(logs.error.is_some());
-        assert_eq!(logs.control.0.lock().unwrap().level, "debug");
-    }
-
-    #[tokio::test]
-    async fn hidden_and_background_status_updates_disconnect_without_mutating_pause() {
-        let monitor = MonitorView::default();
-        monitor.set_status(CoreStatus::Ready {
-            version: "1.0".into(),
-        });
-        let mut host = crate::tui::page::Host::<Logs>::default_with(UiTx::noop(), monitor.clone());
-        let (tx, _rx) = crate::tui::bus::UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
-            tx,
-            client,
-        );
-
-        host.deliver(&Event::Shown);
-        host.handle_action(Action::TogglePause, &mut commands);
-        assert!(!host.page().is_paused());
-        assert!(host.page().control.0.lock().unwrap().can_connect());
-
-        // Switching away disables streaming via `visible = false`, preserving user `paused`.
-        host.deliver(&Event::Hidden);
-        assert!(!host.page().is_paused());
-        assert!(!host.page().control.0.lock().unwrap().can_connect());
-
-        // Core going offline while hidden updates `ready = false` via background delivery.
-        monitor.set_status(CoreStatus::Stopped);
-        host.deliver_background(&Event::Core(CoreEvent::StatusChanged(CoreStatus::Stopped)));
-        assert!(!host.page().is_paused());
-        assert!(!host.page().control.0.lock().unwrap().ready);
-    }
-
-    #[tokio::test]
-    async fn subscription_level_survives_tab_and_core_config_events() {
-        let mut host =
-            crate::tui::page::Host::<Logs>::default_with(UiTx::noop(), MonitorView::default());
-        let (tx, _rx) = crate::tui::bus::UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
-            tx,
-            client,
-        );
-        assert_eq!(host.page().control.0.lock().unwrap().level, "info");
-        host.handle_action(Action::ToggleDebug, &mut commands);
-        for event in [
-            Event::Hidden,
-            Event::Shown,
-            Event::Core(CoreEvent::ConfigChanged),
-        ] {
-            host.deliver(&event);
-            assert_eq!(host.page().control.0.lock().unwrap().level, "debug");
-        }
-
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
-        terminal
-            .draw(|frame| host.render(frame, frame.area(), true, false))
-            .unwrap();
-        let footer = crate::test_support::buffer_row(&terminal, 9);
-        assert!(footer.ends_with("─  PAUSED  debug ┘"), "footer: {footer:?}");
-        assert!(!footer.contains("silent"));
-        let col = |needle: &str| footer[..footer.find(needle).unwrap()].chars().count() as u16;
-        assert!(
-            !terminal.backend().buffer()[(col("debug"), 9)]
-                .modifier
-                .contains(ratatui::style::Modifier::REVERSED)
-        );
-        assert!(
-            terminal.backend().buffer()[(col(" PAUSED "), 9)]
-                .modifier
-                .contains(ratatui::style::Modifier::REVERSED)
-        );
-    }
-
-    #[test]
-    fn footer_separates_filter_and_paused_badges_from_plain_level() {
-        use ratatui::style::Modifier;
-
-        let mut logs = Logs::default();
-        logs.filter.set("tun");
-        let monitor = MonitorView::default();
-        let cx = RenderCx {
-            monitor: &monitor,
-            notice_active: false,
-        };
-        let mut state = ListState::default();
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
-        terminal
-            .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let bottom = crate::test_support::buffer_row(&terminal, 9);
-        assert!(
-            bottom.ends_with("─  / tun   PAUSED  info ┘"),
-            "bottom: {bottom:?}"
-        );
-        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
-        assert!(
-            buf[(col(" / tun "), 9)]
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
-        assert!(
-            buf[(col(" PAUSED "), 9)]
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
-        assert!(!buf[(col("info"), 9)].modifier.contains(Modifier::REVERSED));
-
-        logs.filter.clear();
-        set_capture(&logs, false, true);
-        terminal
-            .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let bottom = crate::test_support::buffer_row(&terminal, 9);
-        assert!(bottom.ends_with("─ info ┘"), "bottom: {bottom:?}");
-        let info_x = bottom[..bottom.find("info").unwrap()].chars().count() as u16;
-        assert!(!buf[(info_x, 9)].modifier.contains(Modifier::REVERSED));
-    }
-
-    #[test]
-    fn stream_state_changes_are_detected_on_messages_and_timeouts() {
-        use tungstenite::{Error, Message};
-        let ui = UiTx::noop();
-        for response in [
-            Ok(Message::Text(r#"{"type":"info","payload":"busy"}"#.into())),
-            Ok(Message::Ping(Vec::new().into())),
-            Err(Error::Io(std::io::ErrorKind::TimedOut.into())),
-            Err(Error::Io(std::io::ErrorKind::WouldBlock.into())),
-        ] {
-            let control = active_control("info");
-            let pending = Mutex::new(Vec::new());
-            let mut response = Some(response);
-            let mut reads = 0;
-            read_log_messages(
-                || {
-                    reads += 1;
-                    assert_eq!(
-                        reads, 1,
-                        "must reconnect before reading the old stream again"
-                    );
-                    control.lock().unwrap().level = "debug".into();
-                    response.take().unwrap()
-                },
-                &control,
-                "info",
-                &pending,
-                &ui,
-            );
-            assert_eq!(reads, 1);
-            assert!(!control.lock().unwrap().paused);
-        }
-
-        // Pausing mid-stream also stops reading immediately and discards the frame.
-        let control = active_control("info");
-        let pending = Mutex::new(Vec::new());
-        let mut reads = 0;
-        read_log_messages(
-            || {
-                reads += 1;
-                control.lock().unwrap().paused = true;
-                Ok(Message::Text(r#"{"type":"info","payload":"late"}"#.into()))
-            },
-            &control,
-            "info",
-            &pending,
-            &ui,
-        );
-        assert_eq!(reads, 1);
-        assert!(pending.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn state_changed_during_connect_is_detected_before_reading() {
-        let ui = UiTx::noop();
-        for ctrl in [
-            LogControl {
-                paused: false,
-                ready: true,
-                visible: true,
-                shutdown: false,
-                level: "debug".into(),
-            },
-            LogControl {
-                paused: true,
-                ready: true,
-                visible: true,
-                shutdown: false,
-                level: "info".into(),
-            },
-            LogControl {
-                paused: false,
-                ready: false,
-                visible: true,
-                shutdown: false,
-                level: "info".into(),
-            },
-            LogControl {
-                paused: false,
-                ready: true,
-                visible: false,
-                shutdown: false,
-                level: "info".into(),
-            },
-        ] {
-            read_log_messages(
-                || panic!("must not read when control state already changed"),
-                &Mutex::new(ctrl),
-                "info",
-                &Mutex::new(Vec::new()),
-                &ui,
-            );
+    fn entry(payload: &str) -> LogEntry {
+        LogEntry {
+            level: "info".into(),
+            payload: payload.into(),
+            time: "00:00:00".into(),
         }
     }
 
-    #[test]
-    fn worker_never_dials_while_paused_or_offline_and_exits_cleanly_on_drop() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let control = Arc::new((Mutex::new(LogControl::default()), Condvar::new()));
-        let pending = Arc::new(Mutex::new(Vec::new()));
-
-        let worker = spawn_ws_logs(
-            format!("http://{addr}"),
-            None,
-            Arc::clone(&pending),
-            Arc::clone(&control),
-            MonitorView::default(),
-            UiTx::noop(),
-        );
-        let mut logs = logs_with_pending(&pending);
-        logs.control = Arc::clone(&control);
-        logs.worker = Some(worker);
-
-        // Paused + offline (startup default), and unpaused+visible while still offline: zero dials.
-        std::thread::sleep(Duration::from_millis(40));
-        assert!(listener.accept().is_err());
-
-        {
-            let (lock, cvar) = &*control;
-            let mut ctrl = lock.lock().unwrap();
-            ctrl.paused = false;
-            ctrl.visible = true;
-            cvar.notify_all();
+    fn set_capture(logs: &mut Logs, paused: bool, ready: bool) {
+        logs.paused = paused;
+        logs.ready = ready;
+        logs.visible = true;
+        if !logs.can_connect() {
+            logs.stop_session();
         }
-        std::thread::sleep(Duration::from_millis(40));
-        assert!(listener.accept().is_err());
-
-        // Dropping `Logs` sets `shutdown = true`, wakes the condvar, and joins the worker thread.
-        drop(logs);
-        assert!(control.0.lock().unwrap().shutdown);
-    }
-
-    fn queue(payload: &str, pending: &Mutex<Vec<LogEntry>>, control: &Mutex<LogControl>) {
-        let text = serde_json::json!({"type": "info", "payload": payload}).to_string();
-        queue_log_message(&text, pending, control, &UiTx::noop());
-    }
-
-    #[test]
-    fn paused_messages_are_discarded_without_replay() {
-        let logs = Logs::default();
-        let pending = Mutex::new(Vec::new());
-
-        queue("initially paused", &pending, &logs.control.0);
-        assert!(pending.lock().unwrap().is_empty());
-
-        set_capture(&logs, false, true);
-        queue("before pause", &pending, &logs.control.0);
-        set_capture(&logs, true, true);
-        for _ in 0..1000 {
-            queue("during pause", &pending, &logs.control.0);
-        }
-        let entries = std::mem::take(&mut *pending.lock().unwrap());
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].payload, "before pause");
-
-        set_capture(&logs, false, true);
-        queue("after resume", &pending, &logs.control.0);
-        let entries = pending.lock().unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].payload, "after resume");
-    }
-
-    #[test]
-    fn drain_keeps_entries_queued_before_pause() {
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let mut logs = logs_with_pending(&pending);
-        let mut state = ListState::default();
-        set_capture(&logs, false, true);
-        queue("before pause", &pending, &logs.control.0);
-        logs.drain(&mut state);
-        set_capture(&logs, true, true);
-        queue("during pause", &pending, &logs.control.0);
-
-        assert!(pending.lock().unwrap().is_empty());
-        assert_eq!(logs.buffer.count(), 1);
-        assert!(
-            logs.buffer
-                .iter_formatted()
-                .next()
-                .unwrap()
-                .ends_with("before pause")
-        );
-    }
-
-    #[test]
-    fn empty_drain_preserves_the_finder_selection_while_paused() {
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let mut logs = logs_with_pending(&pending);
-        let mut state = ListState::default();
-        set_capture(&logs, false, true);
-        queue("first", &pending, &logs.control.0);
-        queue("second", &pending, &logs.control.0);
-        set_capture(&logs, true, true);
-        logs.finder_snapshot(&mut state);
-        state.select(Some(0));
-        logs.drain(&mut state);
-        assert_eq!(state.selected(), Some(0));
     }
 
     fn draw(logs: &mut Logs, state: &mut ListState) {
@@ -1091,7 +667,160 @@ mod tests {
     }
 
     #[test]
-    fn filtered_navigation_uses_visible_count_and_clear_preserves_filter() {
+    fn stream_reader_stops_immediately_when_deactivated_on_messages_or_timeouts() {
+        use tungstenite::{Error, Message};
+        for response in [
+            Ok(Message::Text(r#"{"type":"info","payload":"stale"}"#.into())),
+            Ok(Message::Ping(Vec::new().into())),
+            Err(Error::Io(std::io::ErrorKind::TimedOut.into())),
+            Err(Error::Io(std::io::ErrorKind::WouldBlock.into())),
+        ] {
+            let active = AtomicBool::new(true);
+            let (ui, mut rx) = UiBus::channel();
+            let mut response = Some(response);
+            let mut reads = 0;
+            read_log_messages(
+                || {
+                    reads += 1;
+                    active.store(false, Ordering::Release);
+                    response.take().unwrap()
+                },
+                &active,
+                1,
+                &ui,
+            );
+            assert_eq!(reads, 1);
+            assert!(rx.try_recv().is_none());
+        }
+    }
+
+    #[test]
+    fn session_lifecycle_discards_paused_stale_and_offline_messages_and_preserves_level() {
+        crate::test_support::block_on(async {
+            let monitor = MonitorView::default();
+            let mut logs = Logs::default();
+            let mut state = ListState::default();
+
+            // Initially paused: incoming logs are discarded.
+            logs.append_logs(0, vec![entry("initially paused")], &mut state);
+            assert!(logs.buffer.is_empty());
+
+            // Unpaused + ready accepts logs for current session.
+            set_capture(&mut logs, false, true);
+            logs.toggle_log_level("debug");
+            let sid1 = logs.session_id;
+            logs.append_logs(sid1, vec![entry("before pause")], &mut state);
+            assert_eq!(logs.buffer.count(), 1);
+
+            // Pausing stops session; resuming bumps session_id and rejects old sid1 messages.
+            set_capture(&mut logs, true, true);
+            logs.append_logs(sid1, vec![entry("during pause")], &mut state);
+            set_capture(&mut logs, false, true);
+            logs.append_logs(sid1, vec![entry("stale session")], &mut state);
+            assert_eq!(logs.buffer.count(), 1);
+
+            let sid2 = logs.session_id;
+            logs.append_logs(sid2, vec![entry("after resume")], &mut state);
+            assert_eq!(logs.buffer.count(), 2);
+
+            // Core going offline clears buffered logs without altering pause or level.
+            logs.check_core(&monitor);
+            logs.append_logs(sid2, vec![entry("late")], &mut state);
+            assert!(logs.buffer.is_empty());
+            assert!(!logs.paused && !logs.ready && !logs.can_connect());
+            assert!(logs.error.is_some());
+            assert_eq!(logs.level, "debug");
+
+            // Host visibility, background core status, and level persistence across events.
+            monitor.set_status(CoreStatus::Ready {
+                version: "1.0".into(),
+            });
+            let mut ui = TestUi::new();
+            let mut host = Host::<Logs>::default_with(UiTx::noop(), monitor.clone());
+            assert!(host.page().session.is_none());
+            host.handle_action(Action::ToggleDebug, &mut ui.commands);
+            host.deliver(&Event::Shown);
+            host.handle_action(Action::TogglePause, &mut ui.commands);
+            assert!(!host.page().paused && host.page().can_connect());
+
+            host.deliver(&Event::Hidden);
+            assert!(!host.page().paused && !host.page().can_connect());
+            assert!(host.page().session.is_none());
+
+            monitor.set_status(CoreStatus::Stopped);
+            host.deliver_background(&Event::Core(CoreEvent::StatusChanged(CoreStatus::Stopped)));
+            assert!(!host.page().paused && !host.page().ready);
+            host.deliver(&Event::Core(CoreEvent::ConfigChanged));
+            assert_eq!(host.page().level, "debug");
+        });
+    }
+
+    #[test]
+    fn lazy_session_never_dials_until_visible_unpaused_and_ready_and_exits_on_drop() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (ui, mut rx) = UiBus::channel();
+        let mut logs = Logs::default();
+        logs.controller = format!("http://{addr}");
+        logs.connect_timeout = Duration::from_secs(1);
+        logs.ui = Some(ui);
+
+        logs.sync_worker();
+        assert!(logs.session.is_none());
+        assert!(listener.accept().is_err());
+
+        logs.visible = true;
+        logs.paused = false;
+        logs.sync_worker();
+        assert!(logs.session.is_none());
+        assert!(listener.accept().is_err());
+
+        let server_listener = listener;
+        let server = std::thread::spawn(move || {
+            server_listener.set_nonblocking(false).unwrap();
+            let (stream, _) = server_listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            ws.send(tungstenite::Message::Text(
+                r#"{"type":"info","payload":"hello-lazy"}"#.into(),
+            ))
+            .unwrap();
+            let _ = ws.close(None);
+        });
+
+        logs.ready = true;
+        logs.sync_worker();
+        assert!(logs.session.is_some());
+
+        server.join().unwrap();
+        let msg = crate::test_support::block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        let UiMsg::Logs {
+            session_id,
+            entries,
+        } = msg
+        else {
+            panic!("expected UiMsg::Logs");
+        };
+        let mut state = ListState::default();
+        logs.append_logs(session_id, entries, &mut state);
+        assert_eq!(logs.buffer.count(), 1);
+        assert!(
+            logs.buffer
+                .iter_formatted()
+                .next()
+                .unwrap()
+                .ends_with("hello-lazy")
+        );
+    }
+
+    #[test]
+    fn filtered_navigation_finder_and_ring_buffer_cap_work_together() {
         let mut logs = Logs::default();
         let mut state = ListState::default();
         for i in 0..100 {
@@ -1100,159 +829,118 @@ mod tests {
             } else {
                 format!("noise-{i}")
             };
-            logs.buffer.push(LogEntry {
-                type_: "info".into(),
-                payload,
-                time: "00:00:00".into(),
-            });
+            logs.buffer.push(entry(&payload));
         }
-        logs.filter.set("needle");
+        logs.list.filter.set("needle");
         draw(&mut logs, &mut state);
         assert_eq!(state.selected(), Some(0));
+        assert_eq!(logs.visible_len(), 2);
 
-        // Moving down once reaches the second (last) match; moving up returns immediately to 0.
-        let len = logs.visible_len();
-        assert_eq!(len, 2);
-        filter::move_list_cursor(&mut state, len, CursorMove::Last);
-        assert_eq!(state.selected(), Some(1));
-        filter::move_list_cursor(&mut state, len, CursorMove::Up);
-        assert_eq!(state.selected(), Some(0));
-
-        // Clear removes buffered logs without dropping the active filter.
-        let (tx, _rx) = crate::tui::bus::UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            Arc::new(Err("no scripts".into())),
-            tx.clone(),
-            client,
-        );
-        let mut host = crate::tui::page::Host::new(logs, tx, MonitorView::default());
-        host.handle_action(Action::Clear, &mut commands);
-        assert!(host.page().buffer.is_empty());
-        assert_eq!(host.page().filter.raw(), "needle");
-    }
-
-    #[test]
-    fn finder_preserves_capture_state_on_open_confirm_and_cancel() {
-        for paused in [false, true] {
-            let pending = Arc::new(Mutex::new(Vec::new()));
-            let mut logs = logs_with_pending(&pending);
-            let mut state = ListState::default();
-            set_capture(&logs, false, true);
-            queue("before finder", &pending, &logs.control.0);
-            set_capture(&logs, paused, true);
-            let (names, ids) = logs.finder_snapshot(&mut state);
-            assert_eq!(names.len(), 1);
-            assert!(names[0].ends_with("before finder"));
-            assert_eq!(logs.is_paused(), paused);
-
-            queue("during finder", &pending, &logs.control.0);
-            logs.drain(&mut state);
-            assert_eq!(logs.buffer.count(), if paused { 1 } else { 2 });
-            logs.jump_target = Some(ids[0]);
-            draw(&mut logs, &mut state);
-            assert_eq!(state.selected(), Some(0));
-            assert_eq!(logs.is_paused(), paused);
-
-            logs.jump_target = None;
-            draw(&mut logs, &mut state);
-            assert_eq!(state.selected(), Some(0));
-            assert_eq!(logs.is_paused(), paused);
-        }
-    }
-
-    #[test]
-    fn finder_tracks_duplicate_logs_through_overflow_until_render() {
-        let mut logs = Logs::default();
-        let mut state = ListState::default();
-        for _ in 0..LOG_BUFFER_SIZE {
-            logs.buffer.push(LogEntry {
-                type_: "info".into(),
-                payload: "same message".into(),
-                time: "same time".into(),
-            });
-        }
-        let (_, ids) = logs.finder_snapshot(&mut state);
-        logs.jump_target = Some(ids[20]);
-        // Simulate new logs arriving after the finder callback, before the next render.
-        for _ in 0..10 {
-            logs.buffer.push(LogEntry {
-                type_: "info".into(),
-                payload: "same message".into(),
-                time: "same time".into(),
-            });
-        }
-        draw(&mut logs, &mut state);
-        assert_eq!(state.selected(), Some(10));
-        assert_eq!(logs.buffer.iter_with_ids().nth(10).unwrap().0, ids[20]);
-
-        // An evicted target must not redirect the cursor to a replacement row.
-        logs.jump_target = Some(ids[0]);
-        draw(&mut logs, &mut state);
-        assert_eq!(state.selected(), Some(10));
-    }
-
-    #[test]
-    fn finder_target_does_not_survive_clear_and_refill() {
-        let pending = Arc::new(Mutex::new(Vec::new()));
-        let mut logs = logs_with_pending(&pending);
-        let mut state = ListState::default();
-        set_capture(&logs, false, true);
-        queue("old first", &pending, &logs.control.0);
-        queue("old second", &pending, &logs.control.0);
-        let (_, ids) = logs.finder_snapshot(&mut state);
-        logs.jump_target = Some(ids[1]);
-        logs.buffer.clear();
-        queue("new first", &pending, &logs.control.0);
-        queue("new second", &pending, &logs.control.0);
-        logs.drain(&mut state);
-        state.select(Some(0));
-        draw(&mut logs, &mut state);
-        assert_eq!(state.selected(), Some(0));
-        assert!(
-            logs.buffer
-                .iter_with_ids()
-                .all(|(id, _)| !ids.contains(&id))
-        );
-    }
-
-    #[test]
-    fn filtered_finder_scopes_logs_and_preserves_filter_on_jump() {
-        let mut logs = Logs::default();
-        let mut state = ListState::default();
-        for payload in ["noise 0", "TUN alpha", "noise 1", "tun beta", "noise 2"] {
-            logs.buffer.push(LogEntry {
-                type_: "info".into(),
-                payload: payload.into(),
-                time: "12:00:00".into(),
-            });
-        }
-        logs.filter.set("tun");
-
-        let (names, ids) = logs.finder_snapshot(&mut state);
+        let (names, ids): (Vec<_>, Vec<_>) = logs.finder_candidates().into_iter().unzip();
         assert_eq!(names.len(), 2);
-        assert!(names[0].ends_with("TUN alpha"));
-        assert!(names[1].ends_with("tun beta"));
-
-        logs.jump_target = Some(ids[1]);
+        logs.list.jump_target = Some(ids[1]);
         draw(&mut logs, &mut state);
-        assert_eq!(logs.filter.raw(), "tun");
         assert_eq!(state.selected(), Some(1));
+        assert_eq!(logs.list.filter.raw(), "needle");
+
+        let mut ui = TestUi::new();
+        let mut host = Host::new(logs, ui.tx, MonitorView::default());
+        host.handle_action(Action::Clear, &mut ui.commands);
+        assert!(host.page().buffer.is_empty());
+        assert_eq!(host.page().list.filter.raw(), "needle");
+
+        // Duplicate entries and ring-buffer eviction preserve unique entry IDs.
+        let mut overflow = Logs::default();
+        let mut st = ListState::default();
+        set_capture(&mut overflow, false, true);
+        let sid = overflow.session_id;
+        let batch: Vec<LogEntry> = (0..(LOG_BUFFER_SIZE + 25))
+            .map(|i| entry(&format!("m{i}")))
+            .collect();
+        overflow.append_logs(sid, batch, &mut st);
+        assert_eq!(overflow.buffer.count(), LOG_BUFFER_SIZE);
+        assert!(
+            overflow
+                .buffer
+                .iter_formatted()
+                .next()
+                .unwrap()
+                .ends_with("m25")
+        );
+
+        let (_, cur_ids): (Vec<_>, Vec<_>) = overflow.finder_candidates().into_iter().unzip();
+        overflow.list.jump_target = Some(cur_ids[20]);
+        overflow.append_logs(sid, (0..10).map(|_| entry("dup")).collect(), &mut st);
+        draw(&mut overflow, &mut st);
+        assert_eq!(st.selected(), Some(10));
+        // Evicted target ID must not jump cursor.
+        overflow.list.jump_target = Some(cur_ids[0]);
+        draw(&mut overflow, &mut st);
+        assert_eq!(st.selected(), Some(10));
     }
 
     #[test]
-    fn pending_queue_keeps_only_the_latest_entries() {
-        let pending = Mutex::new(Vec::new());
-        let control = active_control("info");
-        for i in 0..(LOG_BUFFER_SIZE + 25) {
-            queue(&format!("m{i}"), &pending, &control);
-        }
-        let entries = pending.lock().unwrap();
-        assert_eq!(entries.len(), LOG_BUFFER_SIZE);
-        assert_eq!(entries[0].payload, "m25");
+    #[allow(clippy::result_large_err)]
+    fn ws_request_rejects_https_and_handshakes_over_tcp_with_bearer_header() {
+        let err = build_ws_logs_request("https://127.0.0.1:9090", None, "info").unwrap_err();
+        assert!(err.contains("plain http://"));
+
+        let (target, req) = build_ws_logs_request(
+            "http://127.0.0.1:9090/",
+            Some("sec&ret=1?#/token"),
+            "warning",
+        )
+        .unwrap();
+        assert_eq!(target, "127.0.0.1:9090");
         assert_eq!(
-            entries.last().unwrap().payload,
-            format!("m{}", LOG_BUFFER_SIZE + 24)
+            req.uri().to_string(),
+            "ws://127.0.0.1:9090/logs?level=warning"
         );
+        assert_eq!(req.headers()["Host"], "127.0.0.1:9090");
+        assert_eq!(
+            req.headers()
+                .get(tungstenite::http::header::AUTHORIZATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "Bearer sec&ret=1?#/token"
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept_hdr(
+                stream,
+                |req: &tungstenite::handshake::server::Request, resp| {
+                    assert_eq!(
+                        req.uri().path_and_query().unwrap().as_str(),
+                        "/logs?level=debug"
+                    );
+                    assert_eq!(
+                        req.headers()[tungstenite::http::header::AUTHORIZATION],
+                        "Bearer top-secret"
+                    );
+                    Ok(resp)
+                },
+            )
+            .unwrap();
+            ws.send(tungstenite::Message::Text(
+                r#"{"type":"debug","payload":"ok"}"#.into(),
+            ))
+            .unwrap();
+            let _ = ws.close(None);
+        });
+
+        let (sock_target, client_req) =
+            build_ws_logs_request(&format!("http://{addr}"), Some("top-secret"), "debug").unwrap();
+        let mut client_ws =
+            connect_ws_logs(&sock_target, client_req, Duration::from_secs(2)).unwrap();
+        let msg = client_ws.read().unwrap();
+        assert_eq!(
+            msg,
+            tungstenite::Message::Text(r#"{"type":"debug","payload":"ok"}"#.into())
+        );
+        server.join().unwrap();
     }
 }
