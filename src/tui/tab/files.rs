@@ -157,8 +157,8 @@ pub(super) fn path_text(path: &std::path::Path) -> String {
 mod tests {
     use super::*;
     use crate::tui::{
+        TestUi,
         app::{Action, keymaps_from_config},
-        event::UiBus,
         key::{Match, Matcher, Scope},
         tab::Tab,
     };
@@ -176,13 +176,7 @@ mod tests {
             .unwrap();
             let mut tab = Tab::Files(FileTab::new(UiTx::noop(), MonitorView::default()));
             assert_eq!(tab.poll_scope(), PollScope::None);
-            let (tx, _rx) = UiBus::channel();
-            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-            let mut commands = crate::tui::commands::Commands::new_for_test(
-                crate::scripts::ScriptConfig::test_config(),
-                tx,
-                client,
-            );
+            let mut ui = TestUi::new();
             let mut input = Matcher::new(&maps);
             assert_eq!(tab.input_scope(), Scope::Profile);
             for scope in [Scope::Template, Scope::Profile] {
@@ -191,7 +185,7 @@ mod tests {
                 else {
                     panic!("the pane switch must resolve to an action");
                 };
-                tab.handle_action(action, &mut commands);
+                tab.handle_action(action, &mut ui.commands);
                 assert_eq!(tab.input_scope(), scope);
                 let result = input.feed(&"x".parse().unwrap(), scope, scope);
                 if scope == Scope::Template {

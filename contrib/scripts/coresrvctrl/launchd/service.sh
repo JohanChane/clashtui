@@ -4,7 +4,7 @@ set -eu
 
 . "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/../..}/lib/clashtui.sh"
 
-initialize_service() {
+check_environment() {
     command -v launchctl >/dev/null 2>&1 || fail 'launchctl is not available'
     if [ "$scope" = system ]; then
         domain=system
@@ -67,14 +67,10 @@ query_status() {
     state=$(inspect_plist) || fail "Cannot inspect $plist"
 }
 
-require_installed() {
-    [ "$state" != missing ] || fail "Service is not installed: $service"
-}
-
 unload_service() {
-    run_launchctl unload "$plist" || fail "Could not unload $plist"
+    run_launchctl bootout "$target" || fail "Could not bootout $target"
     query_status
-    [ "$loaded" = false ] || fail 'launchctl unload left the service loaded'
+    [ "$loaded" = false ] || fail 'launchctl bootout left the service loaded'
 }
 
 load_service() {
@@ -121,11 +117,6 @@ reload_service() {
     run_launchctl kill SIGHUP "$target"
 }
 
-print_status() {
-    query_status
-    printf '%s\n' "$state"
-}
-
 enable_autostart() {
     query_status
     require_installed
@@ -138,19 +129,16 @@ disable_autostart() {
     run_launchctl disable "$target"
 }
 
-main() {
-    parse_service_args "$@"
-    initialize_service
-
-    case "$operation" in
-        start) start_service ;;
-        stop) stop_service ;;
-        restart) restart_service ;;
-        reload) reload_service ;;
-        status) print_status ;;
-        enable-autostart) enable_autostart ;;
-        disable-autostart) disable_autostart ;;
-    esac
+uninstall_service() {
+    query_status
+    [ "$loaded" = false ] || unload_service
+    if [ -e "$plist" ] || [ -L "$plist" ]; then
+        if [ "$scope" = user ]; then
+            rm -f -- "$plist"
+        else
+            run_privileged rm -f -- "$plist"
+        fi
+    fi
 }
 
-main "$@"
+dispatch_service_op "$@"

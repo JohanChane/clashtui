@@ -239,10 +239,7 @@ mod tests {
     use crate::config::database::ProxyProviderGroups;
 
     fn testdata_path(name: &str) -> std::path::PathBuf {
-        let manifest_dir = std::env!("CARGO_MANIFEST_DIR");
-        std::path::PathBuf::from(manifest_dir)
-            .join("tests/templates/mihomo")
-            .join(name)
+        crate::test_support::fixture_path("tests/templates/mihomo").join(name)
     }
 
     fn load_yaml<P: AsRef<std::path::Path>>(path: P) -> anyhow::Result<serde_yml::Mapping> {
@@ -369,31 +366,66 @@ mod tests {
     }
 
     #[test]
-    fn test_missing_proxy_providers_section() {
-        let tpl = load_yaml(testdata_path("missing_pp_tpl.yaml")).unwrap();
-        let groups = ProxyProviderGroups::new();
-        assert!(gen_template(tpl, &groups).is_err());
-    }
+    fn test_invalid_template_schemas_and_bad_placeholders_return_errors() {
+        let missing_pp: serde_yml::Mapping = serde_yml::from_str(
+            "proxy-groups:\n  - name: Select\n    type: select\n    proxies:\n      - DIRECT\n",
+        )
+        .unwrap();
+        assert!(gen_template(missing_pp, &ProxyProviderGroups::new()).is_err());
 
-    #[test]
-    fn test_missing_proxy_groups_section() {
-        let tpl = load_yaml(testdata_path("missing_pg_tpl.yaml")).unwrap();
-        let groups = ProxyProviderGroups::new();
-        assert!(gen_template(tpl, &groups).is_err());
-    }
+        let missing_pg: serde_yml::Mapping = serde_yml::from_str(
+            "proxy-providers:\n  static:\n    type: http\n    interval: 3600\n    url: https://static.example.com/proxy.yaml\n    path: ./proxy-providers/static.yaml\n",
+        )
+        .unwrap();
+        assert!(gen_template(missing_pg, &ProxyProviderGroups::new()).is_err());
 
-    #[test]
-    fn test_missing_tpl_param_providers_key() {
-        let tpl = load_yaml(testdata_path("missing_providers_key_tpl.yaml")).unwrap();
-        let groups = make_groups("pvd", &["https://example.com/sub1.yaml"]);
-        assert!(gen_template(tpl, &groups).is_err());
-    }
+        let bad_expand: serde_yml::Mapping = serde_yml::from_str(
+            r#"proxy-providers:
+  pvd:
+    tpl_param:
+    type: http
+    interval: 3600
+    url: https://example.com/sub1.yaml
+proxy-groups:
+  - name: Auto
+    type: url-test
+    expand_group_with: "not-an-array"
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+"#,
+        )
+        .unwrap();
+        assert!(
+            gen_template(
+                bad_expand,
+                &make_groups("pvd", &["https://example.com/sub1.yaml"])
+            )
+            .is_err()
+        );
 
-    #[test]
-    fn test_placeholder_to_nonexistent_target() {
-        let tpl = load_yaml(testdata_path("bad_placeholder_tpl.yaml")).unwrap();
-        let groups = ProxyProviderGroups::new();
-        assert!(gen_template(tpl, &groups).is_err());
+        let bad_placeholder: serde_yml::Mapping = serde_yml::from_str(
+            r#"proxy-providers:
+  pvd:
+    tpl_param:
+    type: http
+    interval: 3600
+    url: https://example.com/sub1.yaml
+proxy-groups:
+  - name: Select
+    type: select
+    proxies:
+      - DIRECT
+      - ${PGG.NonExistent}
+  - name: Auto
+    type: url-test
+    expand_group_with:
+      - ${PPG.pvd}
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+"#,
+        )
+        .unwrap();
+        assert!(gen_template(bad_placeholder, &ProxyProviderGroups::new()).is_err());
     }
 
     #[test]

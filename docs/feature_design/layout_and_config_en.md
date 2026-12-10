@@ -17,7 +17,7 @@ ClashTui config directory (e.g. `~/.config/clashtui`):
 ├── config.yaml                     # Main ClashTui config
 ├── keymap.yaml                     # Optional: custom keybinding overrides
 ├── theme.yaml                      # Optional: custom theme palette
-├── scripts.json                    # External script actions (see script_en.md)
+├── scripts.json                    # Required: external script actions (see script_en.md)
 ├── scripts                         # Bundled service, clipboard, and file scripts
 │   ├── lib/clashtui.sh             # Shared Unix POSIX shell library
 │   ├── coresrvctrl/                # Service scripts (systemd / openrc / launchd / windows)
@@ -36,22 +36,20 @@ ClashTui config directory (e.g. `~/.config/clashtui`):
     └── templates
 ```
 
-See [script_en.md](script_en.md) for the script architecture. Core installation directory (e.g. `/opt/clashtui`):
+See [script_en.md](script_en.md) for the script architecture. Core installation directory (e.g. `/opt/clashtui`, with optional `/usr/local/bin/clashtui -> /opt/clashtui/bin/clashtui` symlink; systemd units live separately under `/usr/lib/systemd/system/` for system mode or `~/.config/systemd/user/` for user mode):
 
 ```
 .
 ├── bin
-│   └── clashtui -> /home/johan/.local/bin/clashtui
+│   └── clashtui
 ├── mihomo
-│   ├── clashtui_mihomo.service       # Mihomo systemd unit
 │   ├── config                        # Core Config Dir
 │   │   └── config.yaml               # Core Config Path
-│   └── mihomo -> /usr/bin/mihomo
+│   └── mihomo
 └── sing-box
-    ├── clashtui_singbox.service
     ├── config                        # Core Config Dir
     │   └── config.json               # Core Config Path
-    └── sing-box -> /usr/bin/sing-box
+    └── sing-box
 ```
 
 ## Dual-Core Isolation in `clashtui.db` and `config.yaml`
@@ -65,7 +63,7 @@ core_type: mihomo
 mihomo:
   cur_profile:
   profiles:
-singbox:
+sing-box:
   cur_profile:
   profiles:
 ```
@@ -80,7 +78,7 @@ mihomo:
     config_path: /opt/clashtui/mihomo/config/config.yaml
   core_service:
     service_name: clashtui_mihomo
-singbox:
+sing-box:
   core:
     bin_path: /opt/clashtui/sing-box/sing-box
     config_dir: /opt/clashtui/sing-box/config

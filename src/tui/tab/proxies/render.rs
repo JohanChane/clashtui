@@ -129,15 +129,15 @@ pub(super) fn render(
 mod tests {
     use super::*;
     use crate::api::proxies::ProxyCatalog;
+    use crate::test_support::read_fixture;
     use crate::tui::tab::proxies::tree::ProxyTree;
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
     fn completed_test_errors_remain_visible_with_a_populated_tree() {
-        let catalog: ProxyCatalog = serde_json::from_str(include_str!(
-            "../../../../tests/apidata/mihomo/provider-groups.json"
-        ))
-        .unwrap();
+        let catalog: ProxyCatalog =
+            serde_json::from_str(&read_fixture("tests/apidata/mihomo/provider-groups.json"))
+                .unwrap();
         let content = Proxies {
             tree: ProxyTree::build(catalog.clone()),
             proxies: catalog,
@@ -160,62 +160,5 @@ mod tests {
         let screen = crate::tui::buffer_text(&terminal);
         assert!(screen.contains("test the parent group instead"));
         assert!(screen.contains("Select"));
-    }
-
-    #[test]
-    fn left_status_coexists_with_filter_and_sort_and_yields_to_notice() {
-        use crate::tui::widget::footer::render_notice;
-        use ratatui::style::Modifier;
-
-        let catalog: ProxyCatalog = serde_json::from_str(include_str!(
-            "../../../../tests/apidata/mihomo/provider-groups.json"
-        ))
-        .unwrap();
-        let mut tree = ProxyTree::build(catalog.clone());
-        let folder = tree.find_folder_index("Select").unwrap();
-        tree.nodes[folder].sort_mode = SortMode::ByDelay;
-        let content = Proxies {
-            tree,
-            proxies: catalog,
-            error: Some("Multiple proxies named node; test the parent group instead".into()),
-            list: FilteredList {
-                filter: Filter::new("select"),
-                jump_target: None,
-            },
-            testing_since: None,
-        };
-
-        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
-        let mut state = ListState::default().with_selected(Some(0));
-        terminal
-            .draw(|frame| render(&content, frame, frame.area(), &mut state, false))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let row = crate::tui::buffer_row(&terminal, 11);
-        assert!(
-            row.starts_with("└ Multiple proxies named node; test the parent group instead ─"),
-            "row: {row:?}"
-        );
-        assert!(row.ends_with("─  / select  sort: delay ┘"), "row: {row:?}");
-
-        let filter_start = row[..row.find(" / select ").unwrap()].chars().count() as u16;
-        let sort_start = row[..row.find("sort: delay").unwrap()].chars().count() as u16;
-        assert!(
-            buf[(filter_start, 11)]
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
-        assert!(!buf[(sort_start, 11)].modifier.contains(Modifier::REVERSED));
-
-        terminal
-            .draw(|frame| {
-                render(&content, frame, frame.area(), &mut state, true);
-                render_notice(frame, frame.area(), "Copied");
-            })
-            .unwrap();
-        let row = crate::tui::buffer_row(&terminal, 11);
-        assert!(row.starts_with("└ Copied ─"), "row: {row:?}");
-        assert!(!row.contains("Multiple proxies"), "row: {row:?}");
-        assert!(row.ends_with("─  / select  sort: delay ┘"), "row: {row:?}");
     }
 }

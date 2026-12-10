@@ -59,3 +59,30 @@ pub(in crate::tui) fn buffer_row(
         .map(|x| buffer[(x, y)].symbol())
         .collect()
 }
+
+#[cfg(test)]
+pub(in crate::tui) struct TestUi {
+    pub tx: event::UiTx,
+    pub rx: event::UiRx,
+    pub commands: commands::Commands,
+    _coord: term::Coordinator,
+}
+
+#[cfg(test)]
+impl TestUi {
+    pub fn new() -> Self {
+        Self::with_scripts(crate::scripts::ScriptConfig::test_config())
+    }
+
+    pub fn with_scripts(scripts: std::sync::Arc<crate::scripts::ScriptConfig>) -> Self {
+        let (tx, rx) = event::UiBus::channel();
+        let (_coord, client) = term::Coordinator::new(tx.clone());
+        let commands = commands::Commands::new_for_test(scripts, tx.clone(), client);
+        Self {
+            tx,
+            rx,
+            commands,
+            _coord,
+        }
+    }
+}

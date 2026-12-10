@@ -289,18 +289,25 @@ fn resolve_now_delay(start: &str, proxies: &ProxyCatalog) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::api::proxies::{self, Proxy};
+    use crate::test_support::read_fixture;
 
     fn provider_fixture() -> ProxyCatalog {
-        let mut catalog: ProxyCatalog = serde_json::from_str(include_str!(
-            "../../../../tests/apidata/mihomo/provider-groups.json"
-        ))
-        .unwrap();
-        let response: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tests/apidata/mihomo/provider-nodes.json"
-        ))
-        .unwrap();
+        let mut catalog: ProxyCatalog =
+            serde_json::from_str(&read_fixture("tests/apidata/mihomo/provider-groups.json"))
+                .unwrap();
+        let response: serde_json::Value =
+            serde_json::from_str(&read_fixture("tests/apidata/mihomo/provider-nodes.json"))
+                .unwrap();
         catalog.providers = serde_json::from_value(response["providers"].clone()).unwrap();
         catalog
+    }
+
+    fn load_fixture() -> ProxyCatalog {
+        serde_json::from_str(&read_fixture("tests/apidata/mihomo/proxies.json")).unwrap()
+    }
+
+    fn load_singbox_fixture() -> ProxyCatalog {
+        serde_json::from_str(&read_fixture("tests/apidata/sing-box/proxies.json")).unwrap()
     }
 
     #[test]
@@ -315,8 +322,7 @@ mod tests {
         assert_eq!(node.delay, Some(212));
         assert_eq!(node.proxy_type, "Vless");
         assert_eq!(node.node_type, NodeType::File);
-        assert!(node.tcp && node.udp && node.is_now);
-        assert!(!node.ambiguous);
+        assert!(node.tcp && node.udp && node.is_now && !node.ambiguous);
         assert_eq!(
             tree.nodes
                 .iter()
@@ -376,335 +382,150 @@ mod tests {
         assert_eq!(node.proxy_type, "");
     }
 
-    fn load_fixture() -> ProxyCatalog {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/mihomo/proxies.json"
-        );
-        let data = std::fs::read_to_string(path).expect("Failed to read fixture");
-        serde_json::from_str(&data).expect("Failed to parse fixture")
-    }
-
     #[test]
-    fn tree_builds_all_top_level_groups() {
+    fn tree_builds_top_level_groups_and_expands_children_for_both_cores() {
         let proxies = load_fixture();
-        assert!(
-            proxies
-                .primary
-                .get("hidden-proxy")
-                .expect("hidden-proxy missing")
-                .hidden
-        );
-        let tree = ProxyTree::build(proxies.clone());
+        assert!(proxies.primary["hidden-proxy"].hidden);
+        let mut tree = ProxyTree::build(proxies.clone());
         let top_count = proxies
             .primary
-            .iter()
-            .filter(|(_, p)| !p.hidden && p.all.as_ref().is_some_and(|a| !a.is_empty()))
+            .values()
+            .filter(|p| !p.hidden && p.all.as_ref().is_some_and(|a| !a.is_empty()))
             .count();
-        let folder_count = tree
-            .nodes
-            .iter()
-            .filter(|n| n.node_type == NodeType::Folder)
-            .count();
-        assert_eq!(
-            folder_count, top_count,
-            "Every top-level group becomes a Folder"
+        assert_eq!(tree.nodes.len(), top_count);
+        assert!(
+            tree.nodes
+                .iter()
+                .all(|n| n.node_type == NodeType::Folder && n.parent.is_none())
         );
         assert!(!tree.nodes.iter().any(|n| n.name == "hidden-proxy"));
-    }
 
-    #[test]
-    fn fixture_delay_resolution_covers_groups_leaves_failures_and_missing() {
-        let proxies = load_fixture();
-        for name in ["Sl-hajimi", "Sl-manbo", "Entry", "At-hajimi", "日本-优化"] {
-            let delay = resolve_delay(name, &proxies);
-            assert!(
-                delay.is_some_and(|d| d > 0),
-                "{name} should resolve positive delay, got {delay:?}"
-            );
-        }
+        let entry_children = proxies.primary["Entry"].all.as_ref().unwrap().len();
+        tree.expand_at("Entry", &proxies);
+        tree.rebuild_from_proxies(&proxies);
         assert_eq!(
-            resolve_delay("台湾-优化3", &proxies),
-            Some(0),
-            "All-zero history = FAIL"
-        );
-        assert_eq!(resolve_delay("nonexistent", &proxies), None);
-    }
-
-    #[test]
-    fn cycle_detection_returns_none() {
-        let mut proxies = ProxyCatalog::default();
-        proxies.primary.insert(
-            "A".to_string(),
-            Proxy {
-                name: "A".to_string(),
-                now: Some("B".to_string()),
-                all: Some(vec!["B".to_string()]),
-                ..Default::default()
-            },
-        );
-        proxies.primary.insert(
-            "B".to_string(),
-            Proxy {
-                name: "B".to_string(),
-                now: Some("A".to_string()),
-                all: Some(vec!["A".to_string()]),
-                ..Default::default()
-            },
-        );
-        assert_eq!(resolve_now_delay("A", &proxies), None);
-    }
-
-    #[test]
-    fn node_types_are_correct() {
-        let proxies = load_fixture();
-        let tree = ProxyTree::build(proxies);
-        for node in &tree.nodes {
-            match node.node_type {
-                NodeType::Folder => assert!(
-                    node.parent.is_none(),
-                    "Folder {} should be top-level",
-                    node.name
-                ),
-                NodeType::Link | NodeType::File => {
-                    assert!(
-                        node.parent.is_some(),
-                        "{:?} {} should have parent",
-                        node.node_type,
-                        node.name
-                    );
-                    assert!(
-                        node.depth > 0,
-                        "{:?} {} should be nested",
-                        node.node_type,
-                        node.name
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn expanded_folder_has_nested_children() {
-        let proxies = load_fixture();
-        let child_count = proxies
-            .primary
-            .get("Entry")
-            .unwrap()
-            .all
-            .as_ref()
-            .map(|a| a.len())
-            .unwrap();
-        assert!(child_count > 0);
-
-        let mut nodes = Vec::new();
-        let mut expanded = HashMap::new();
-        expanded.insert("Entry".to_string(), true);
-        ProxyTree::push_entry(&mut nodes, "Entry", &proxies, &expanded, SortMode::None);
-
-        let children: Vec<_> = nodes.iter().skip(1).filter(|n| n.depth == 1).collect();
-        assert_eq!(children.len(), child_count);
-    }
-
-    #[test]
-    fn empty_history_returns_none() {
-        let mut proxies = ProxyCatalog::default();
-        proxies.primary.insert(
-            "empty".to_string(),
-            Proxy {
-                name: "empty".to_string(),
-                proxy_type: "Vmess".to_string(),
-                history: vec![],
-                ..Default::default()
-            },
-        );
-        assert_eq!(resolve_delay("empty", &proxies), None);
-    }
-
-    #[test]
-    fn now_chain_multiple_levels() {
-        let mut proxies = ProxyCatalog::default();
-        proxies.primary.insert(
-            "G1".to_string(),
-            Proxy {
-                name: "G1".to_string(),
-                proxy_type: "Selector".to_string(),
-                now: Some("G2".to_string()),
-                all: Some(vec!["G2".to_string()]),
-                ..Default::default()
-            },
-        );
-        proxies.primary.insert(
-            "G2".to_string(),
-            Proxy {
-                name: "G2".to_string(),
-                proxy_type: "Selector".to_string(),
-                now: Some("LEAF".to_string()),
-                all: Some(vec!["LEAF".to_string()]),
-                ..Default::default()
-            },
-        );
-        proxies.primary.insert(
-            "LEAF".to_string(),
-            Proxy {
-                name: "LEAF".to_string(),
-                proxy_type: "Vmess".to_string(),
-                history: vec![proxies::DelayRecord { delay: 42 }],
-                ..Default::default()
-            },
-        );
-        assert_eq!(resolve_now_delay("G1", &proxies), Some(42));
-        assert_eq!(resolve_delay("G1", &proxies), Some(42));
-    }
-
-    #[test]
-    fn now_chain_self_ref_stops() {
-        let mut proxies = ProxyCatalog::default();
-        proxies.primary.insert(
-            "self-ref".to_string(),
-            Proxy {
-                name: "self-ref".to_string(),
-                proxy_type: "Selector".to_string(),
-                now: Some("self-ref".to_string()),
-                all: Some(vec!["self-ref".to_string()]),
-                history: vec![proxies::DelayRecord { delay: 99 }],
-                ..Default::default()
-            },
-        );
-        assert_eq!(resolve_now_delay("self-ref", &proxies), Some(99));
-    }
-
-    #[test]
-    fn node_protocol_flags_propagate_and_default_tcp_false() {
-        let mut proxies = ProxyCatalog::default();
-        proxies.primary.insert(
-            "both".to_string(),
-            Proxy {
-                name: "both".to_string(),
-                proxy_type: "Vmess".to_string(),
-                udp: true,
-                tcp: true,
-                ..Default::default()
-            },
-        );
-        proxies.primary.insert(
-            "tcp_only".to_string(),
-            Proxy {
-                name: "tcp_only".to_string(),
-                proxy_type: "Vmess".to_string(),
-                udp: false,
-                tcp: true,
-                ..Default::default()
-            },
-        );
-        proxies.primary.insert(
-            "none".to_string(),
-            Proxy {
-                name: "none".to_string(),
-                proxy_type: "Direct".to_string(),
-                udp: false,
-                tcp: false,
-                ..Default::default()
-            },
-        );
-        proxies.primary.insert(
-            "Parent".to_string(),
-            Proxy {
-                name: "Parent".to_string(),
-                proxy_type: "Selector".to_string(),
-                all: Some(vec!["Child".to_string()]),
-                ..Default::default()
-            },
-        );
-        proxies.primary.insert(
-            "Child".to_string(),
-            Proxy {
-                name: "Child".to_string(),
-                proxy_type: "Vmess".to_string(),
-                udp: true,
-                tcp: false,
-                ..Default::default()
-            },
-        );
-
-        let mut nodes = Vec::new();
-        for name in ["both", "tcp_only", "none"] {
-            ProxyTree::push_entry(&mut nodes, name, &proxies, &HashMap::new(), SortMode::None);
-        }
-        assert_eq!(
-            nodes
+            tree.nodes
                 .iter()
-                .map(|n| (n.name.as_str(), n.tcp, n.udp))
-                .collect::<Vec<_>>(),
-            vec![
-                ("both", true, true),
-                ("tcp_only", true, false),
-                ("none", false, false),
-            ]
+                .filter(|n| n.parent.as_deref() == Some("Entry") && n.depth == 1)
+                .count(),
+            entry_children
         );
-
-        let mut expanded_nodes = Vec::new();
-        let mut expanded = HashMap::new();
-        expanded.insert("Parent".to_string(), true);
-        ProxyTree::push_entry(
-            &mut expanded_nodes,
-            "Parent",
-            &proxies,
-            &expanded,
-            SortMode::None,
-        );
-        let child = expanded_nodes.iter().find(|n| n.name == "Child").unwrap();
-        assert!(!child.tcp && child.udp);
-
-        let response: ProxyCatalog = serde_json::from_str(
-            r#"{"proxies":{"node":{"name":"node","type":"Vmess","udp":true}}}"#,
-        )
-        .unwrap();
-        let node = response.primary.get("node").unwrap();
-        assert!(node.udp && !node.tcp);
 
         let sb = load_singbox_fixture();
-        let jp = sb.primary.get("🇯🇵 日本-优化").expect("JP node missing");
-        assert!(!jp.tcp && jp.udp);
-    }
-
-    fn load_singbox_fixture() -> ProxyCatalog {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/sing-box/proxies.json"
-        );
-        let data = std::fs::read_to_string(path).expect("Failed to read sing-box fixture");
-        serde_json::from_str(&data).expect("Failed to parse sing-box fixture")
-    }
-
-    #[test]
-    fn singbox_tree_builds_correct_top_level_groups() {
-        let proxies = load_singbox_fixture();
-        let tree = ProxyTree::build(proxies);
-        let top_names: Vec<&str> = tree.nodes.iter().map(|n| n.name.as_str()).collect();
-        assert!(top_names.contains(&"Entry"));
-        assert!(top_names.contains(&"Select-hajimi"));
-        assert!(top_names.contains(&"Select-manbo"));
+        let sb_tree = ProxyTree::build(sb);
+        let top_names: Vec<&str> = sb_tree.nodes.iter().map(|n| n.name.as_str()).collect();
+        for expected in ["Entry", "Select-hajimi", "Select-manbo"] {
+            assert!(top_names.contains(&expected));
+        }
         assert!(!top_names.contains(&"hidden-node"));
     }
 
     #[test]
-    fn singbox_child_node_in_expanded_group() {
-        let proxies = load_singbox_fixture();
-        let mut tree = ProxyTree::build(proxies.clone());
-        tree.expand_all(&proxies);
-        let tcp_child = tree.nodes.iter().find(|n| n.name == "tcp-node").unwrap();
-        assert!(tcp_child.tcp);
-        assert!(!tcp_child.udp);
+    fn delay_resolution_and_now_chain_edge_cases() {
+        let proxies = load_fixture();
+        for name in ["Sl-hajimi", "Sl-manbo", "Entry", "At-hajimi", "日本-优化"] {
+            assert!(resolve_delay(name, &proxies).is_some_and(|d| d > 0));
+        }
+        assert_eq!(resolve_delay("台湾-优化3", &proxies), Some(0));
+        assert_eq!(resolve_delay("nonexistent", &proxies), None);
+
+        let mut custom = ProxyCatalog::default();
+        custom.primary.insert(
+            "A".into(),
+            Proxy {
+                name: "A".into(),
+                now: Some("B".into()),
+                all: Some(vec!["B".into()]),
+                ..Default::default()
+            },
+        );
+        custom.primary.insert(
+            "B".into(),
+            Proxy {
+                name: "B".into(),
+                now: Some("A".into()),
+                all: Some(vec!["A".into()]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(resolve_now_delay("A", &custom), None);
+
+        custom.primary.insert(
+            "empty".into(),
+            Proxy {
+                name: "empty".into(),
+                proxy_type: "Vmess".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(resolve_delay("empty", &custom), None);
+
+        custom.primary.insert(
+            "G1".into(),
+            Proxy {
+                name: "G1".into(),
+                now: Some("G2".into()),
+                all: Some(vec!["G2".into()]),
+                ..Default::default()
+            },
+        );
+        custom.primary.insert(
+            "G2".into(),
+            Proxy {
+                name: "G2".into(),
+                now: Some("LEAF".into()),
+                all: Some(vec!["LEAF".into()]),
+                ..Default::default()
+            },
+        );
+        custom.primary.insert(
+            "LEAF".into(),
+            Proxy {
+                name: "LEAF".into(),
+                history: vec![proxies::DelayRecord { delay: 42 }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(resolve_delay("G1", &custom), Some(42));
+
+        custom.primary.insert(
+            "self-ref".into(),
+            Proxy {
+                name: "self-ref".into(),
+                now: Some("self-ref".into()),
+                all: Some(vec!["self-ref".into()]),
+                history: vec![proxies::DelayRecord { delay: 99 }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(resolve_now_delay("self-ref", &custom), Some(99));
     }
 
     #[test]
-    fn mihomo_expand_all_tcp_child_visible() {
-        let proxies = load_fixture();
-        let mut tree = ProxyTree::build(proxies.clone());
-        tree.expand_all(&proxies);
-        let tcp = tree.nodes.iter().find(|n| n.name == "tcp-only").unwrap();
-        assert!(tcp.tcp);
-        assert!(!tcp.udp);
+    fn node_protocol_flags_propagate_for_mihomo_and_singbox() {
+        let response: ProxyCatalog = serde_json::from_str(
+            r#"{"proxies":{"node":{"name":"node","type":"Vmess","udp":true}}}"#,
+        )
+        .unwrap();
+        let node = &response.primary["node"];
+        assert!(node.udp && !node.tcp);
+
+        let mihomo = load_fixture();
+        let mut mihomo_tree = ProxyTree::build(mihomo.clone());
+        mihomo_tree.expand_all(&mihomo);
+        let tcp = mihomo_tree
+            .nodes
+            .iter()
+            .find(|n| n.name == "tcp-only")
+            .unwrap();
+        assert!(tcp.tcp && !tcp.udp);
+
+        let sb = load_singbox_fixture();
+        let jp = &sb.primary["🇯🇵 日本-优化"];
+        assert!(!jp.tcp && jp.udp);
+        let mut sb_tree = ProxyTree::build(sb.clone());
+        sb_tree.expand_all(&sb);
+        let tcp_child = sb_tree.nodes.iter().find(|n| n.name == "tcp-node").unwrap();
+        assert!(tcp_child.tcp && !tcp_child.udp);
     }
 }

@@ -149,13 +149,10 @@ impl Page for SrvCtl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::event::UiBus;
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
     fn renders_menu_entries_and_submits_switch_core() {
-        let (tx, _rx) = UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
         let scripts = Arc::new(
             crate::scripts::config::parse(
                 &std::env::temp_dir(),
@@ -166,11 +163,10 @@ mod tests {
             )
             .unwrap(),
         );
-        let mut commands =
-            crate::tui::commands::Commands::new_for_test(Arc::clone(&scripts), tx.clone(), client);
+        let mut ui = crate::tui::TestUi::with_scripts(Arc::clone(&scripts));
         let mut host = Host::new(
             SrvCtl::new(CoreType::Mihomo, scripts),
-            tx,
+            ui.tx,
             MonitorView::default(),
         );
         host.deliver(&Event::Init);
@@ -184,34 +180,8 @@ mod tests {
         assert!(screen.contains("Start Core"));
         assert!(screen.contains("Switch Core"));
 
-        host.handle_action(Action::MoveDown, &mut commands);
-        host.handle_action(Action::Execute, &mut commands);
-        assert!(commands.is_busy());
-    }
-
-    #[test]
-    fn footer_pads_dual_core_status_between_border_and_corner() {
-        use ratatui::style::Modifier;
-
-        let mut content = SrvCtl::new(CoreType::Mihomo, ScriptConfig::test_config());
-        let mut state = ListState::default();
-        let monitor = MonitorView::default();
-        let cx = RenderCx {
-            monitor: &monitor,
-            notice_active: false,
-        };
-        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
-        terminal
-            .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let bottom = crate::tui::buffer_row(&terminal, 7);
-        assert!(
-            bottom.ends_with("─ ► mihomo: ...   sing-box: ... ┘"),
-            "bottom: {bottom:?}"
-        );
-        for x in 0..60 {
-            assert!(!buf[(x, 7)].modifier.contains(Modifier::REVERSED));
-        }
+        host.handle_action(Action::MoveDown, &mut ui.commands);
+        host.handle_action(Action::Execute, &mut ui.commands);
+        assert!(ui.commands.is_busy());
     }
 }

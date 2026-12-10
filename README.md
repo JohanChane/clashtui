@@ -200,6 +200,7 @@ launchctl enable gui/$(id -u)/clashtui_singbox
 | Document | Description |
 |----------|-------------|
 | [Getting Started](docs/getting_started_en.md) | Detailed usage guide: UI operations, CLI, subscription management, config reference, FAQ |
+| [Scripts & Custom Actions (中文)](docs/script/overview_zh.md) | `scripts.json` guide: service control, custom menu actions, editor/directory opener, and clipboard |
 | [Manual Installation](docs/install_manually_en.md) | Step-by-step manual installation for system/user mode |
 | [Feature Design](docs/feature_design/README.md) | Feature design: config structure, subscription management, Template expansion, sing-box merge algorithm |
 | [Framework (中文)](docs/framework/README_ZH.md) | Filetree responsibilities and Excalidraw framework diagrams |

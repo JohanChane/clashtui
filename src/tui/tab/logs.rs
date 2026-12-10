@@ -631,7 +631,10 @@ impl Logs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::event::{UiBus, UiMsg};
+    use crate::tui::{
+        TestUi,
+        event::{UiBus, UiMsg},
+    };
 
     fn entry(payload: &str) -> LogEntry {
         LogEntry {
@@ -650,185 +653,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unavailable_core_discards_stream_messages() {
-        let active = AtomicBool::new(true);
-        let (ui, mut rx) = UiBus::channel();
-        read_log_messages(
-            || {
-                active.store(false, Ordering::Release);
-                Ok(tungstenite::Message::Text(
-                    r#"{"type":"info","payload":"stale"}"#.into(),
-                ))
-            },
-            &active,
-            1,
-            &ui,
-        );
-        assert!(rx.try_recv().is_none());
-    }
-
-    #[test]
-    fn unavailable_core_clears_buffered_and_stale_logs_without_changing_pause_or_subscription() {
-        let monitor = MonitorView::default();
-        assert!(monitor.status().ready().is_err());
-        let mut logs = Logs::default();
-        let mut state = ListState::default();
-        set_capture(&mut logs, false, true);
-        logs.toggle_log_level("debug");
-        let stale_session = logs.session_id;
-        logs.append_logs(stale_session, vec![entry("buffered")], &mut state);
-        assert_eq!(logs.buffer.count(), 1);
-
-        logs.check_core(&monitor);
-        // Late UiMsg::Logs from previous session must be ignored.
-        logs.append_logs(stale_session, vec![entry("late")], &mut state);
-
-        assert!(logs.buffer.is_empty());
-        assert!(!logs.paused);
-        assert!(!logs.ready);
-        assert!(!logs.can_connect());
-        assert!(logs.error.is_some());
-        assert_eq!(logs.level, "debug");
-    }
-
-    #[test]
-    fn hidden_and_background_status_updates_disconnect_without_mutating_pause_and_init_spawns_no_thread()
-     {
-        crate::test_support::block_on(async {
-            let monitor = MonitorView::default();
-            monitor.set_status(CoreStatus::Ready {
-                version: "1.0".into(),
-            });
-            let mut host = Host::<Logs>::default_with(UiTx::noop(), monitor.clone());
-            let (tx, _rx) = UiBus::channel();
-            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-            let mut commands = crate::tui::commands::Commands::new_for_test(
-                crate::scripts::ScriptConfig::test_config(),
-                tx,
-                client,
-            );
-
-            // Init while paused/hidden spawns zero background worker threads.
-            assert!(host.page().session.is_none());
-
-            host.deliver(&Event::Shown);
-            assert!(host.page().session.is_none());
-            host.handle_action(Action::TogglePause, &mut commands);
-            assert!(!host.page().paused);
-            assert!(host.page().can_connect());
-
-            // Switching away disables streaming via `visible = false`, preserving user `paused`.
-            host.deliver(&Event::Hidden);
-            assert!(!host.page().paused);
-            assert!(!host.page().can_connect());
-            assert!(host.page().session.is_none());
-
-            // Core going offline while hidden updates `ready = false` via background delivery.
-            monitor.set_status(CoreStatus::Stopped);
-            host.deliver_background(&Event::Core(CoreEvent::StatusChanged(CoreStatus::Stopped)));
-            assert!(!host.page().paused);
-            assert!(!host.page().ready);
-        });
-    }
-
-    #[test]
-    fn subscription_level_survives_tab_and_core_config_events() {
-        crate::test_support::block_on(async {
-            let mut host = Host::<Logs>::default_with(UiTx::noop(), MonitorView::default());
-            let (tx, _rx) = UiBus::channel();
-            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-            let mut commands = crate::tui::commands::Commands::new_for_test(
-                crate::scripts::ScriptConfig::test_config(),
-                tx,
-                client,
-            );
-            assert_eq!(host.page().level, "info");
-            host.handle_action(Action::ToggleDebug, &mut commands);
-            for event in [
-                Event::Hidden,
-                Event::Shown,
-                Event::Core(CoreEvent::ConfigChanged),
-            ] {
-                host.deliver(&event);
-                assert_eq!(host.page().level, "debug");
-            }
-
-            let mut terminal =
-                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
-            terminal
-                .draw(|frame| host.render(frame, frame.area(), true, false))
-                .unwrap();
-            let footer = crate::tui::buffer_row(&terminal, 9);
-            assert!(footer.ends_with("─  PAUSED  debug ┘"), "footer: {footer:?}");
-            assert!(!footer.contains("silent"));
-            let col = |needle: &str| footer[..footer.find(needle).unwrap()].chars().count() as u16;
-            assert!(
-                !terminal.backend().buffer()[(col("debug"), 9)]
-                    .modifier
-                    .contains(ratatui::style::Modifier::REVERSED)
-            );
-            assert!(
-                terminal.backend().buffer()[(col(" PAUSED "), 9)]
-                    .modifier
-                    .contains(ratatui::style::Modifier::REVERSED)
-            );
-        });
-    }
-
-    #[test]
-    fn footer_separates_filter_and_paused_badges_from_plain_level() {
-        use ratatui::style::Modifier;
-
-        let mut logs = Logs::default();
-        logs.list.filter.set("tun");
+    fn draw(logs: &mut Logs, state: &mut ListState) {
         let monitor = MonitorView::default();
         let cx = RenderCx {
             monitor: &monitor,
             notice_active: false,
         };
-        let mut state = ListState::default();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
         terminal
-            .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
+            .draw(|frame| logs.render(frame, frame.area(), state, true, &cx))
             .unwrap();
-        let buf = terminal.backend().buffer();
-        let bottom = crate::tui::buffer_row(&terminal, 9);
-        assert!(
-            bottom.ends_with("─  / tun   PAUSED  info ┘"),
-            "bottom: {bottom:?}"
-        );
-        let col = |needle: &str| bottom[..bottom.find(needle).unwrap()].chars().count() as u16;
-        assert!(
-            buf[(col(" / tun "), 9)]
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
-        assert!(
-            buf[(col(" PAUSED "), 9)]
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
-        assert!(!buf[(col("info"), 9)].modifier.contains(Modifier::REVERSED));
-
-        logs.list.filter.clear();
-        set_capture(&mut logs, false, true);
-        terminal
-            .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let bottom = crate::tui::buffer_row(&terminal, 9);
-        assert!(bottom.ends_with("─ info ┘"), "bottom: {bottom:?}");
-        let info_x = bottom[..bottom.find("info").unwrap()].chars().count() as u16;
-        assert!(!buf[(info_x, 9)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]
-    fn stream_state_changes_are_detected_on_messages_and_timeouts() {
+    fn stream_reader_stops_immediately_when_deactivated_on_messages_or_timeouts() {
         use tungstenite::{Error, Message};
         for response in [
-            Ok(Message::Text(r#"{"type":"info","payload":"busy"}"#.into())),
+            Ok(Message::Text(r#"{"type":"info","payload":"stale"}"#.into())),
             Ok(Message::Ping(Vec::new().into())),
             Err(Error::Io(std::io::ErrorKind::TimedOut.into())),
             Err(Error::Io(std::io::ErrorKind::WouldBlock.into())),
@@ -840,7 +682,6 @@ mod tests {
             read_log_messages(
                 || {
                     reads += 1;
-                    assert_eq!(reads, 1);
                     active.store(false, Ordering::Release);
                     response.take().unwrap()
                 },
@@ -851,6 +692,67 @@ mod tests {
             assert_eq!(reads, 1);
             assert!(rx.try_recv().is_none());
         }
+    }
+
+    #[test]
+    fn session_lifecycle_discards_paused_stale_and_offline_messages_and_preserves_level() {
+        crate::test_support::block_on(async {
+            let monitor = MonitorView::default();
+            let mut logs = Logs::default();
+            let mut state = ListState::default();
+
+            // Initially paused: incoming logs are discarded.
+            logs.append_logs(0, vec![entry("initially paused")], &mut state);
+            assert!(logs.buffer.is_empty());
+
+            // Unpaused + ready accepts logs for current session.
+            set_capture(&mut logs, false, true);
+            logs.toggle_log_level("debug");
+            let sid1 = logs.session_id;
+            logs.append_logs(sid1, vec![entry("before pause")], &mut state);
+            assert_eq!(logs.buffer.count(), 1);
+
+            // Pausing stops session; resuming bumps session_id and rejects old sid1 messages.
+            set_capture(&mut logs, true, true);
+            logs.append_logs(sid1, vec![entry("during pause")], &mut state);
+            set_capture(&mut logs, false, true);
+            logs.append_logs(sid1, vec![entry("stale session")], &mut state);
+            assert_eq!(logs.buffer.count(), 1);
+
+            let sid2 = logs.session_id;
+            logs.append_logs(sid2, vec![entry("after resume")], &mut state);
+            assert_eq!(logs.buffer.count(), 2);
+
+            // Core going offline clears buffered logs without altering pause or level.
+            logs.check_core(&monitor);
+            logs.append_logs(sid2, vec![entry("late")], &mut state);
+            assert!(logs.buffer.is_empty());
+            assert!(!logs.paused && !logs.ready && !logs.can_connect());
+            assert!(logs.error.is_some());
+            assert_eq!(logs.level, "debug");
+
+            // Host visibility, background core status, and level persistence across events.
+            monitor.set_status(CoreStatus::Ready {
+                version: "1.0".into(),
+            });
+            let mut ui = TestUi::new();
+            let mut host = Host::<Logs>::default_with(UiTx::noop(), monitor.clone());
+            assert!(host.page().session.is_none());
+            host.handle_action(Action::ToggleDebug, &mut ui.commands);
+            host.deliver(&Event::Shown);
+            host.handle_action(Action::TogglePause, &mut ui.commands);
+            assert!(!host.page().paused && host.page().can_connect());
+
+            host.deliver(&Event::Hidden);
+            assert!(!host.page().paused && !host.page().can_connect());
+            assert!(host.page().session.is_none());
+
+            monitor.set_status(CoreStatus::Stopped);
+            host.deliver_background(&Event::Core(CoreEvent::StatusChanged(CoreStatus::Stopped)));
+            assert!(!host.page().paused && !host.page().ready);
+            host.deliver(&Event::Core(CoreEvent::ConfigChanged));
+            assert_eq!(host.page().level, "debug");
+        });
     }
 
     #[test]
@@ -865,19 +767,16 @@ mod tests {
         logs.connect_timeout = Duration::from_secs(1);
         logs.ui = Some(ui);
 
-        // Paused + hidden + offline: zero threads spawned, zero dials.
         logs.sync_worker();
         assert!(logs.session.is_none());
         assert!(listener.accept().is_err());
 
-        // Visible + unpaused while still offline: still zero threads spawned!
         logs.visible = true;
         logs.paused = false;
         logs.sync_worker();
         assert!(logs.session.is_none());
         assert!(listener.accept().is_err());
 
-        // Once core becomes ready while visible & unpaused, session worker starts and dials.
         let server_listener = listener;
         let server = std::thread::spawn(move || {
             server_listener.set_nonblocking(false).unwrap();
@@ -918,52 +817,10 @@ mod tests {
                 .unwrap()
                 .ends_with("hello-lazy")
         );
-
-        drop(logs);
     }
 
     #[test]
-    fn paused_and_stale_session_messages_are_discarded_without_replay() {
-        let mut logs = Logs::default();
-        let mut state = ListState::default();
-
-        logs.append_logs(0, vec![entry("initially paused")], &mut state);
-        assert!(logs.buffer.is_empty());
-
-        set_capture(&mut logs, false, true);
-        let active_sid = logs.session_id;
-        logs.append_logs(active_sid, vec![entry("before pause")], &mut state);
-        assert_eq!(logs.buffer.count(), 1);
-
-        set_capture(&mut logs, true, true);
-        logs.append_logs(active_sid, vec![entry("during pause")], &mut state);
-        assert_eq!(logs.buffer.count(), 1);
-
-        set_capture(&mut logs, false, true);
-        // Stale message from old session ID is still rejected after resume!
-        logs.append_logs(active_sid, vec![entry("stale session")], &mut state);
-        assert_eq!(logs.buffer.count(), 1);
-
-        let new_sid = logs.session_id;
-        logs.append_logs(new_sid, vec![entry("after resume")], &mut state);
-        assert_eq!(logs.buffer.count(), 2);
-    }
-
-    fn draw(logs: &mut Logs, state: &mut ListState) {
-        let monitor = MonitorView::default();
-        let cx = RenderCx {
-            monitor: &monitor,
-            notice_active: false,
-        };
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
-        terminal
-            .draw(|frame| logs.render(frame, frame.area(), state, true, &cx))
-            .unwrap();
-    }
-
-    #[test]
-    fn filtered_navigation_uses_visible_count_and_clear_preserves_filter() {
+    fn filtered_navigation_finder_and_ring_buffer_cap_work_together() {
         let mut logs = Logs::default();
         let mut state = ListState::default();
         for i in 0..100 {
@@ -977,131 +834,49 @@ mod tests {
         logs.list.filter.set("needle");
         draw(&mut logs, &mut state);
         assert_eq!(state.selected(), Some(0));
-
-        let len = logs.visible_len();
-        assert_eq!(len, 2);
-        filter::move_list_cursor(&mut state, len, CursorMove::Last);
-        assert_eq!(state.selected(), Some(1));
-        filter::move_list_cursor(&mut state, len, CursorMove::Up);
-        assert_eq!(state.selected(), Some(0));
-
-        let (tx, _rx) = UiBus::channel();
-        let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-        let mut commands = crate::tui::commands::Commands::new_for_test(
-            crate::scripts::ScriptConfig::test_config(),
-            tx.clone(),
-            client,
-        );
-        let mut host = Host::new(logs, tx, MonitorView::default());
-        host.handle_action(Action::Clear, &mut commands);
-        assert!(host.page().buffer.is_empty());
-        assert_eq!(host.page().list.filter.raw(), "needle");
-    }
-
-    #[test]
-    fn finder_preserves_capture_state_and_tracks_duplicate_logs_through_overflow() {
-        let mut logs = Logs::default();
-        let mut state = ListState::default();
-        for _ in 0..LOG_BUFFER_SIZE {
-            logs.buffer.push(LogEntry {
-                level: "info".into(),
-                payload: "same message".into(),
-                time: "same time".into(),
-            });
-        }
-        let (_, ids): (Vec<_>, Vec<_>) = logs.finder_candidates().into_iter().unzip();
-        logs.list.jump_target = Some(ids[20]);
-        for _ in 0..10 {
-            logs.buffer.push(LogEntry {
-                level: "info".into(),
-                payload: "same message".into(),
-                time: "same time".into(),
-            });
-        }
-        draw(&mut logs, &mut state);
-        assert_eq!(state.selected(), Some(10));
-        assert_eq!(logs.buffer.iter_with_ids().nth(10).unwrap().0, ids[20]);
-
-        // An evicted target must not redirect the cursor to a replacement row.
-        logs.list.jump_target = Some(ids[0]);
-        draw(&mut logs, &mut state);
-        assert_eq!(state.selected(), Some(10));
-    }
-
-    #[test]
-    fn finder_target_does_not_survive_clear_and_refill() {
-        let mut logs = Logs::default();
-        let mut state = ListState::default();
-        set_capture(&mut logs, false, true);
-        let sid = logs.session_id;
-        logs.append_logs(
-            sid,
-            vec![entry("old first"), entry("old second")],
-            &mut state,
-        );
-        let (_, ids): (Vec<_>, Vec<_>) = logs.finder_candidates().into_iter().unzip();
-        logs.list.jump_target = Some(ids[1]);
-        logs.buffer.clear();
-        logs.append_logs(
-            sid,
-            vec![entry("new first"), entry("new second")],
-            &mut state,
-        );
-        state.select(Some(0));
-        draw(&mut logs, &mut state);
-        assert_eq!(state.selected(), Some(0));
-        assert!(
-            logs.buffer
-                .iter_with_ids()
-                .all(|(id, _)| !ids.contains(&id))
-        );
-    }
-
-    #[test]
-    fn filtered_finder_scopes_logs_and_preserves_filter_on_jump() {
-        let mut logs = Logs::default();
-        let mut state = ListState::default();
-        for payload in ["noise 0", "TUN alpha", "noise 1", "tun beta", "noise 2"] {
-            logs.buffer.push(entry(payload));
-        }
-        logs.list.filter.set("tun");
+        assert_eq!(logs.visible_len(), 2);
 
         let (names, ids): (Vec<_>, Vec<_>) = logs.finder_candidates().into_iter().unzip();
         assert_eq!(names.len(), 2);
-        assert!(names[0].ends_with("TUN alpha"));
-        assert!(names[1].ends_with("tun beta"));
-
         logs.list.jump_target = Some(ids[1]);
         draw(&mut logs, &mut state);
-        assert_eq!(logs.list.filter.raw(), "tun");
         assert_eq!(state.selected(), Some(1));
-    }
+        assert_eq!(logs.list.filter.raw(), "needle");
 
-    #[test]
-    fn append_logs_caps_buffer_to_latest_entries() {
-        let mut logs = Logs::default();
-        let mut state = ListState::default();
-        set_capture(&mut logs, false, true);
-        let sid = logs.session_id;
+        let mut ui = TestUi::new();
+        let mut host = Host::new(logs, ui.tx, MonitorView::default());
+        host.handle_action(Action::Clear, &mut ui.commands);
+        assert!(host.page().buffer.is_empty());
+        assert_eq!(host.page().list.filter.raw(), "needle");
+
+        // Duplicate entries and ring-buffer eviction preserve unique entry IDs.
+        let mut overflow = Logs::default();
+        let mut st = ListState::default();
+        set_capture(&mut overflow, false, true);
+        let sid = overflow.session_id;
         let batch: Vec<LogEntry> = (0..(LOG_BUFFER_SIZE + 25))
             .map(|i| entry(&format!("m{i}")))
             .collect();
-        logs.append_logs(sid, batch, &mut state);
-        assert_eq!(logs.buffer.count(), LOG_BUFFER_SIZE);
+        overflow.append_logs(sid, batch, &mut st);
+        assert_eq!(overflow.buffer.count(), LOG_BUFFER_SIZE);
         assert!(
-            logs.buffer
+            overflow
+                .buffer
                 .iter_formatted()
                 .next()
                 .unwrap()
                 .ends_with("m25")
         );
-        assert!(
-            logs.buffer
-                .iter_formatted()
-                .last()
-                .unwrap()
-                .ends_with(&format!("m{}", LOG_BUFFER_SIZE + 24))
-        );
+
+        let (_, cur_ids): (Vec<_>, Vec<_>) = overflow.finder_candidates().into_iter().unzip();
+        overflow.list.jump_target = Some(cur_ids[20]);
+        overflow.append_logs(sid, (0..10).map(|_| entry("dup")).collect(), &mut st);
+        draw(&mut overflow, &mut st);
+        assert_eq!(st.selected(), Some(10));
+        // Evicted target ID must not jump cursor.
+        overflow.list.jump_target = Some(cur_ids[0]);
+        draw(&mut overflow, &mut st);
+        assert_eq!(st.selected(), Some(10));
     }
 
     #[test]

@@ -57,8 +57,8 @@ Merge example:
 profile.json:                           core_override_config.json:
 {                                       {
   "inbounds": [                           "inbounds": [
-    {"type":"mixed","port":12345},          {"type":"mixed","port":20122},
-    {"type":"http","port":8080}             {"type":"tun","stack":"gvisor"}
+    {"type":"mixed","listen_port":12345},   {"type":"mixed","listen_port":20122},
+    {"type":"http","listen_port":8080}      {"type":"tun","stack":"gvisor"}
   ],                                      ],
   "route": { "rules": [...],              "log": { "level": "debug" }
     "final": "entry" },                  }
@@ -72,7 +72,7 @@ profile.json:                           core_override_config.json:
 Result (config.json):
 {
   "inbounds": [                           ← Array fully replaced
-    {"type":"mixed","port":20122},
+    {"type":"mixed","listen_port":20122},
     {"type":"tun","stack":"gvisor"}
   ],
   "route": { "rules": [...],              ← Object preserved (override didn't touch)
@@ -90,22 +90,22 @@ Result (config.json):
 
 ## Profile Management Design
 
-Under each core section in `clashtui.db`, `profiles` stores three `dtype` variants (`singbox` uses the same layout):
+Under each core section in `clashtui.db`, `profiles` stores three `kind` variants (`sing-box` uses the same layout):
 
 ```yaml
 mihomo:
   cur_profile: my
   profiles:
     my:
-      dtype: !Url https://example.com
+      kind: !Url https://example.com
       no_pp: false
       update_with_proxy: false
     local_cfg:
-      dtype: !File
+      kind: !File
       no_pp: false
       update_with_proxy: false
     generic_tpl.yaml.tpl:   # Template profile names end with `.tpl`
-      dtype: !Template
+      kind: !Template
         template: generic_tpl.yaml
       no_pp: false
       update_with_proxy: false

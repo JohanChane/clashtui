@@ -569,7 +569,7 @@ mod actions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::event::{UiBus, UiMsg};
+    use crate::tui::{TestUi, event::UiMsg};
 
     #[test]
     fn copy_selection_matches_filtered_display_and_clamps_cursor() {
@@ -639,16 +639,10 @@ mod tests {
 
             // When no profiles match the active filter, reopening Search ("/") still pushes the Filter popup.
             profile.list.filter.set("nonexistent");
-            let (tx, mut rx) = UiBus::channel();
-            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-            let mut commands = crate::tui::commands::Commands::new_for_test(
-                crate::scripts::ScriptConfig::test_config(),
-                tx.clone(),
-                client,
-            );
-            let mut host = Host::new(profile, tx, MonitorView::default());
-            host.handle_action(Action::Search, &mut commands);
-            let msg = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv())
+            let mut ui = TestUi::new();
+            let mut host = Host::new(profile, ui.tx, MonitorView::default());
+            host.handle_action(Action::Search, &mut ui.commands);
+            let msg = tokio::time::timeout(std::time::Duration::from_millis(100), ui.rx.recv())
                 .await
                 .expect("Filter popup should open even when zero profiles match")
                 .unwrap();

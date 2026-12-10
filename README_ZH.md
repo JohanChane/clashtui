@@ -23,7 +23,7 @@ ClashTui 是一个终端用户界面（TUI）代理管理工具，支持 **Mihom
   - Windows
 - **RESTful 面板功能** — 支持代理组/节点切换与延迟测试、活动连接实时监控与断开、核心日志实时查看、流量状态监控与运行模式切换
 - **订阅与服务管理** — 支持 File、URL、Template 三类订阅导入更新与 `core_override_config` 配置覆盖；管理跨平台核心服务启停与自启，支持通过 `scripts.json` 自定义脚本动作
-- **Template 模板** — 用模板 + 节点分组自动生成配置文件，支持变量展开 (对 singbox 建议使用该功能, 能解决烦人的配置的版本问题)
+- **Template 模板** — 用模板 + 节点分组自动生成配置文件，支持变量展开 (对 sing-box 建议使用该功能, 能解决烦人的配置的版本问题)
 - **命令行模式** — 支持 `profile`、`mode`、`service`（`start` / `stop` / `restart` / `reload` / `status`）等子命令，适合脚本和自动化
 - **SSH 友好** — 纯终端运行无需桌面环境，适合通过 SSH 管理无 GUI 服务器/软路由（配合 `scripts.json` 支持 `nvim`、`yazi` 与 OSC 52 剪贴板）
 - **自定义按键** — 每个标签页的快捷键都可以通过 `keymap.yaml` 自行定义

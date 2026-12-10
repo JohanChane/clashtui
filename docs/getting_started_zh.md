@@ -17,11 +17,11 @@ sudo mv clashtui /usr/local/bin/
 clashtui
 ```
 
-第一次运行会自动在 `~/.config/clashtui` 下创建配置目录和默认文件。
+第一次运行会在 `~/.config/clashtui`（Windows 为 `%APPDATA%\clashtui`）下初始化配置目录。启动 TUI 或执行 `clashtui service` 需要存在合法的 `scripts.json`（且为 `mihomo` 与 `sing-box` 均配置 `status_core`；官方安装脚本会自动生成，手动部署可从 `contrib/scripts/` 复制）。
 
 ### 指定配置目录
 
-可以用 `--config-dir` 参数或 `CLASHTUI_CONFIG_DIR` 环境变量指定其他目录：
+可以用 `--config-dir` 参数（支持 `--config-dir /my/config/path` 与 `--config-dir=/my/config/path`）或 `CLASHTUI_CONFIG_DIR` 环境变量指定其他目录：
 
 ```sh
 clashtui --config-dir /my/config/path
@@ -42,7 +42,7 @@ clashtui --config-dir /my/config/path
 | `3` | Proxies | 切换代理节点、查看延迟、管理代理组 |
 | `4` | Connections | 查看当前所有连接，可关闭单个或全部连接 |
 | `5` | Logs | 实时查看核心日志 |
-| `6` | Settings | 修改 Clashtui 设置项 |
+| `6` | Settings | 修改当前运行内核的运行时设置 |
 | `7` | CoreSrvCtl | 控制核心服务：启动、停止、重启、自启设置 |
 
 ### 快捷键
@@ -145,13 +145,13 @@ app:
 
 `TabNext` 切换到下一个页面（默认 `<Tab>`）；`TabPrev` 切换到上一个页面（默认 `<S-Tab>`）。两者均在首尾循环，可在 `app` 中修改或解绑。
 
-与 dev 一样，可以在顶层 `mihomo:` 或 `sing-box:` 下放置同样的页面配置。当前核心的页面配置会替换对应的公共页面配置，然后与内置默认值合并。
+可以在顶层 `mihomo:` 或 `sing-box:` 下放置同样的页面配置。当前核心的页面配置会替换对应的公共页面配置，然后与内置默认值合并。
 
 仅支持上述列表格式。旧的结构化 Key 映射、`common/submap`、`files/profile` 顶层路径以及嵌套动作（如 `action: { Action: Edit }`）不再支持；请改为 `file.profile` 嵌套页面和 `action: Edit` 这样的平铺动作名。
 
 完整参考见 [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml)。文件不存在、为空或内容为 `{}` 时，使用默认按键。
 
-File 页面用 `y s`（`CopySubscription`）复制选中 Profile 的订阅 URL，用 `y p`（`CopyPath`）复制选中 Profile/Template 的路径。脚本配置见[复制到剪贴板](script/files_clipboard_zh.md#复制到剪贴板)。
+File → Profile 面板中，按 `u`（`Update`）更新当前选中 Profile，按 `U`（`UpdateAll`）一键更新全部 Profile，用 `y s`（`CopySubscription`）复制选中 Profile 的订阅 URL，用 `y p`（`CopyPath`）复制选中 Profile/Template 的路径。脚本配置见[复制到剪贴板](script/files_clipboard_zh.md#复制到剪贴板)。
 
 ## 命令行模式
 
@@ -257,7 +257,7 @@ Clashtui 支持三种订阅方式：
 
 **Template 工作原理：**
 
-- 模板放在 `mihomo/templates/`（或 `sing-box/templates/`）目录
+- 模板放在 `mihomo/templates/`（内置：`generic_tpl.yaml`、`generic_tpl_with_filter.yaml`）或 `sing-box/templates/`（内置 1.14+：`tun_common_tpl.json`、`tun_bypass_tpl.json`）目录
 - 节点分组定义在 `template_proxy_providers.yaml` 中
 - 模板中用 `${PPG.分组名}` 等变量引用节点
 - Clashtui 自动将变量展开为具体的代理，生成最终配置文件
@@ -278,7 +278,7 @@ mihomo:
     config_path: /opt/clashtui/mihomo/config/config.yaml  # 最终配置文件路径
   core_service:
     service_name: clashtui_mihomo                # systemd 服务名
-singbox:
+sing-box:
   core:
     bin_path: /opt/clashtui/sing-box/sing-box
     config_dir: /opt/clashtui/sing-box/config
@@ -376,21 +376,20 @@ sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保�
 ├── clashtui.db                     # 数据库：保存订阅列表、当前选择等
 ├── clashtui.log                    # 日志文件
 ├── config.yaml                     # 主配置
-├── scripts.json                    # 服务、剪贴板、编辑器与目录打开命令
+├── scripts.json                    # 必需：服务、剪贴板、编辑器与目录打开命令
 ├── scripts/                        # 附带脚本目录
 ├── keymap.yaml                     # 自定义按键（可选）
 ├── theme.yaml                      # 自定义主题（可选）
 ├── mihomo/
 │   ├── core_override_config.yaml   # 覆盖配置
-│   ├── profiles/                   # 下载的订阅原始文件
+│   ├── profiles/                   # 下载或展开后的订阅文件
 │   ├── templates/                  # 模板文件
-│   ├── provider-cache/             # provider 缓存
 │   └── template_proxy_providers.yaml  # 模板的节点分组
 └── sing-box/
     ├── core_override_config.json
     ├── profiles/
     ├── templates/
-    ├── proxy-providers/
+    ├── proxy-providers/            # 模板订阅节点缓存目录（按需自动创建）
     └── template_proxy_providers.yaml
 ```
 

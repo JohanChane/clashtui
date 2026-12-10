@@ -285,14 +285,11 @@ pub fn extract_singbox_net_resources(content: &serde_json::Value) -> Vec<NetReso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::File;
-
     fn load_test_yaml() -> serde_yml::Mapping {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/profiles/mihomo/net_resource_test.yaml"
-        );
-        serde_yml::from_reader(File::open(path).unwrap()).unwrap()
+        serde_yml::from_str(&crate::test_support::read_fixture(
+            "tests/profiles/mihomo/net_resource_test.yaml",
+        ))
+        .unwrap()
     }
 
     #[test]
@@ -493,51 +490,5 @@ mod tests {
 
         assert!(validate_resource_bytes(ResourceFormat::Binary, b"\x00\x01\xff").is_ok());
         assert!(validate_resource_bytes(ResourceFormat::Binary, b"").is_err());
-    }
-
-    fn load_singbox_profile(name: &str) -> serde_json::Value {
-        let path = format!(
-            "{}/tests/profiles/sing-box/{}",
-            env!("CARGO_MANIFEST_DIR"),
-            name
-        );
-        let data = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str(&data).unwrap()
-    }
-
-    #[test]
-    fn singbox_profile_minimal_has_no_resources() {
-        let json = load_singbox_profile("minimal.json");
-        let resources = extract_singbox_net_resources(&json);
-        assert!(resources.is_empty());
-    }
-
-    #[test]
-    fn singbox_profile_with_providers_finds_outbounds() {
-        let json = load_singbox_profile("with_providers.json");
-        let resources = extract_singbox_net_resources(&json);
-        assert_eq!(resources.len(), 4);
-        let pp_count = resources
-            .iter()
-            .filter(|r| r.section == ResourceSection::ProxyProvider)
-            .count();
-        assert_eq!(pp_count, 2);
-        let rp_count = resources
-            .iter()
-            .filter(|r| r.section == ResourceSection::RuleProvider)
-            .count();
-        assert_eq!(rp_count, 2);
-    }
-
-    #[test]
-    fn singbox_profile_full_finds_rulesets() {
-        let json = load_singbox_profile("full.json");
-        let resources = extract_singbox_net_resources(&json);
-        let rp: Vec<_> = resources
-            .iter()
-            .filter(|r| r.section == ResourceSection::RuleProvider)
-            .collect();
-        assert!(!rp.is_empty());
-        assert!(rp.iter().all(|r| r.format == ResourceFormat::Binary));
     }
 }

@@ -372,7 +372,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::event::{UiBus, UiMsg};
+    use crate::tui::{TestUi, event::UiMsg};
 
     #[test]
     fn for_core_exposes_only_supported_clash_api_controls() {
@@ -395,28 +395,21 @@ mod tests {
     }
 
     #[test]
-    fn available_modes_prefers_core_mode_list_and_falls_back_to_defaults() {
+    fn available_modes_and_tun_stacks_include_defaults_deduplicate_and_append_custom() {
         let mut settings = Settings::default();
         assert_eq!(settings.available_modes(), vec!["Rule", "Global", "Direct"]);
-
         settings.mode_list = vec!["Rule".into(), "Proxy".into(), "Direct".into()];
         assert_eq!(settings.available_modes(), vec!["Rule", "Proxy", "Direct"]);
-    }
 
-    #[test]
-    fn available_tun_stacks_includes_presets_deduplicates_current_and_appends_custom() {
-        let mut settings = Settings::default();
         assert_eq!(
             settings.available_tun_stacks(),
             vec!["Mips", "Mixed", "gVisor", "System", "Custom..."]
         );
-
         settings.tun_stack = "gvisor".into();
         assert_eq!(
             settings.available_tun_stacks(),
             vec!["Mips", "Mixed", "gVisor", "System", "Custom..."]
         );
-
         settings.tun_stack = "FutureStack".into();
         assert_eq!(
             settings.available_tun_stacks(),
@@ -432,35 +425,31 @@ mod tests {
     }
 
     #[test]
-    fn tun_stack_custom_option_opens_input_popup() {
+    fn tun_stack_custom_and_switch_mode_open_modal_popups() {
         crate::test_support::block_on(async {
             use crate::tui::Key;
             use crate::tui::popup::Route;
             use ratatui::crossterm::event::KeyModifiers;
 
-            let (tx, mut rx) = UiBus::channel();
-            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-            let mut commands = crate::tui::commands::Commands::new_for_test(
-                crate::scripts::ScriptConfig::test_config(),
-                tx.clone(),
-                client,
-            );
+            let mut ui = TestUi::new();
             let content = Settings {
-                ops: vec![SettingsOp::TunStackOp],
+                ops: vec![SettingsOp::TunStackOp, SettingsOp::SwitchMode],
                 tun_stack: "Mips".into(),
+                current_mode: "Proxy".into(),
+                mode_list: vec!["Rule".into(), "Proxy".into(), "Direct".into()],
                 ..Default::default()
             };
-            let mut host = Host::new(content, tx, MonitorView::default());
+            let mut host = Host::new(content, ui.tx, MonitorView::default());
             let mut terminal =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
             terminal
                 .draw(|f| host.render(f, f.area(), true, false))
                 .unwrap();
 
-            host.handle_action(Action::Execute, &mut commands);
+            host.handle_action(Action::Execute, &mut ui.commands);
             tokio::task::yield_now().await;
 
-            let Some(UiMsg::Popup(mut select_popup)) = rx.try_recv() else {
+            let Some(UiMsg::Popup(mut select_popup)) = ui.rx.try_recv() else {
                 panic!("expected SelectPopup on UiBus");
             };
             assert!(matches!(
@@ -480,54 +469,19 @@ mod tests {
             select_popup.send();
 
             tokio::task::yield_now().await;
-            let msg = rx
-                .try_recv()
-                .expect("selecting Custom... should push Input popup to UiBus");
-            assert!(matches!(msg, UiMsg::Popup(_)));
-        });
-    }
+            assert!(matches!(ui.rx.try_recv().unwrap(), UiMsg::Popup(_)));
 
-    #[test]
-    fn switch_mode_opens_modal_select_popup_instead_of_inline_selector() {
-        crate::test_support::block_on(async {
-            let (tx, mut rx) = UiBus::channel();
-            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-            let mut commands = crate::tui::commands::Commands::new_for_test(
-                crate::scripts::ScriptConfig::test_config(),
-                tx.clone(),
-                client,
-            );
-            let content = Settings {
-                ops: vec![SettingsOp::SwitchMode],
-                current_mode: "Proxy".into(),
-                mode_list: vec!["Rule".into(), "Proxy".into(), "Direct".into()],
-                ..Default::default()
-            };
-            let mut host = Host::new(content, tx, MonitorView::default());
-            let mut terminal =
-                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
-            terminal
-                .draw(|f| host.render(f, f.area(), true, false))
-                .unwrap();
-            host.handle_action(Action::Execute, &mut commands);
+            host.handle_action(Action::MoveDown, &mut ui.commands);
+            host.handle_action(Action::Execute, &mut ui.commands);
             tokio::task::yield_now().await;
-            let msg = rx
-                .try_recv()
-                .expect("SelectPopup should be pushed to UiBus");
-            assert!(matches!(msg, UiMsg::Popup(_)));
+            assert!(matches!(ui.rx.try_recv().unwrap(), UiMsg::Popup(_)));
         });
     }
 
     #[test]
     fn offline_monitor_does_not_flip_allow_lan_or_tun_enable_and_load_errors_render_inline() {
         crate::test_support::block_on(async {
-            let (tx, mut rx) = UiBus::channel();
-            let (_coord, client) = crate::tui::term::Coordinator::new(tx.clone());
-            let mut commands = crate::tui::commands::Commands::new_for_test(
-                crate::scripts::ScriptConfig::test_config(),
-                tx.clone(),
-                client,
-            );
+            let mut ui = TestUi::new();
             let content = Settings {
                 ops: vec![SettingsOp::AllowLan, SettingsOp::TunEnable],
                 allow_lan: false,
@@ -536,13 +490,13 @@ mod tests {
                 ..Default::default()
             };
             let monitor = MonitorView::default();
-            let mut host = Host::new(content, tx, monitor.clone());
-            host.handle_action(Action::MoveDown, &mut commands);
-            host.handle_action(Action::Execute, &mut commands);
+            let mut host = Host::new(content, ui.tx, monitor.clone());
+            host.handle_action(Action::MoveDown, &mut ui.commands);
+            host.handle_action(Action::Execute, &mut ui.commands);
             assert!(!host.page().allow_lan);
 
-            host.handle_action(Action::MoveDown, &mut commands);
-            host.handle_action(Action::Execute, &mut commands);
+            host.handle_action(Action::MoveDown, &mut ui.commands);
+            host.handle_action(Action::Execute, &mut ui.commands);
             assert!(host.page().tun_enable);
 
             monitor.set_status(CoreStatus::Ready {
@@ -554,7 +508,7 @@ mod tests {
                 .draw(|f| host.render(f, f.area(), true, false))
                 .unwrap();
             assert!(crate::tui::buffer_text(&terminal).contains("API timeout"));
-            assert!(rx.try_recv().is_none());
+            assert!(ui.rx.try_recv().is_none());
         });
     }
 }

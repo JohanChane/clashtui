@@ -293,14 +293,6 @@ impl Config {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn ensure_test_init() {
-    let _ = _CONFIG.get_or_init(|| {
-        let dir = crate::test_support::TempDir::new("clashtui-shared-test-cfg");
-        Config::load_for_test(dir.path().to_path_buf()).expect("test config init failed")
-    });
-}
-
 pub const DEFAULT_HTTP_TIMEOUT: u64 = 5;
 
 pub fn init(base_path: Option<PathBuf>) -> Result<()> {

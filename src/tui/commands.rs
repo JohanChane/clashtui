@@ -156,6 +156,8 @@ pub(in crate::tui) struct Commands {
     pending_user: Option<Job>,
     cancel: CancelToken,
     closing: bool,
+    #[cfg(test)]
+    status_fn: Option<Arc<dyn Fn(CoreType) -> Result<crate::scripts::StatusReport> + Send + Sync>>,
 }
 
 impl Commands {
@@ -175,7 +177,18 @@ impl Commands {
             pending_user: None,
             cancel,
             closing: false,
+            #[cfg(test)]
+            status_fn: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_status_fn(
+        mut self,
+        f: impl Fn(CoreType) -> Result<crate::scripts::StatusReport> + Send + Sync + 'static,
+    ) -> Self {
+        self.status_fn = Some(Arc::new(f));
+        self
     }
 
     #[cfg(test)]
@@ -261,12 +274,22 @@ impl Commands {
         let term = self.term.clone();
         let query = job.is_query();
         let copy = job.is_copy();
+        #[cfg(test)]
+        let status_fn = self.status_fn.clone();
         self.active = Some(Active {
             query,
             copy,
             discard: false,
             worker: thread::spawn(move || {
                 let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    #[cfg(test)]
+                    if let (Some(f), Job::Script(core, ActionRequest::Status)) = (&status_fn, &job)
+                    {
+                        return CommandEvent::Status {
+                            core: *core,
+                            result: f(*core),
+                        };
+                    }
                     job.execute(&scripts, &sections, &term, &cancel)
                 }))
                 .unwrap_or_else(|_| CommandEvent::Failed {

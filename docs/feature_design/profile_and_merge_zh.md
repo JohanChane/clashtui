@@ -57,8 +57,8 @@ sing-box 顶层字段耦合度高（如仅覆盖 `inbounds` 时需保留 Profile
 profile.json:                           core_override_config.json:
 {                                       {
   "inbounds": [                           "inbounds": [
-    {"type":"mixed","port":12345},          {"type":"mixed","port":20122},
-    {"type":"http","port":8080}             {"type":"tun","stack":"gvisor"}
+    {"type":"mixed","listen_port":12345},   {"type":"mixed","listen_port":20122},
+    {"type":"http","listen_port":8080}      {"type":"tun","stack":"gvisor"}
   ],                                      ],
   "route": { "rules": [...],              "log": { "level": "debug" }
     "final": "entry" },                  }
@@ -72,7 +72,7 @@ profile.json:                           core_override_config.json:
 结果 (config.json):
 {
   "inbounds": [                           ← 数组整体替换
-    {"type":"mixed","port":20122},
+    {"type":"mixed","listen_port":20122},
     {"type":"tun","stack":"gvisor"}
   ],
   "route": { "rules": [...],              ← 对象保留（override 未涉及）
@@ -90,22 +90,22 @@ profile.json:                           core_override_config.json:
 
 ## Profile 管理设计
 
-`clashtui.db` 中每个内核段下的 `profiles` 记录三类 Profile 元数据（`singbox` 段结构相同）：
+`clashtui.db` 中每个内核段下的 `profiles` 记录三类 `kind` 元数据（`sing-box` 段结构相同）：
 
 ```yaml
 mihomo:
   cur_profile: my
   profiles:
     my:
-      dtype: !Url https://example.com
+      kind: !Url https://example.com
       no_pp: false
       update_with_proxy: false
     local_cfg:
-      dtype: !File
+      kind: !File
       no_pp: false
       update_with_proxy: false
     generic_tpl.yaml.tpl:   # Template Profile 名称以 `.tpl` 结尾
-      dtype: !Template
+      kind: !Template
         template: generic_tpl.yaml
       no_pp: false
       update_with_proxy: false

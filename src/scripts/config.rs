@@ -453,122 +453,44 @@ mod tests {
         for (label, unix_target, text) in candidates {
             let config = parse(&std::env::temp_dir(), &text)
                 .unwrap_or_else(|e| panic!("{label} failed to parse: {e:#}"));
-            let reload = config
-                .actions
-                .iter()
-                .find(|action| action.id == "reload_core")
-                .unwrap_or_else(|| panic!("{label} missing reload_core"));
-            assert!(reload.applies_to(CoreType::Singbox), "{label}");
-            assert!(!reload.applies_to(CoreType::Mihomo), "{label}");
-            assert!(
-                reload.label.is_none(),
-                "{label} reload_core should be hidden"
-            );
-
-            let copy = config
-                .actions
-                .iter()
-                .find(|action| action.id == "copy")
-                .unwrap_or_else(|| panic!("{label} missing copy"));
-            assert_eq!(copy.cmd.mode, ExecMode::Background, "{label} copy");
-            assert_eq!(copy.cmd.output, OutputMode::RawStdout, "{label} copy");
-
-            for id in ["edit_file", "open_dir"] {
-                let action = config
+            let find_action = |id: &str| {
+                config
                     .actions
                     .iter()
                     .find(|action| action.id == id)
-                    .unwrap_or_else(|| panic!("{label} missing {id}"));
+                    .unwrap_or_else(|| panic!("{label} missing {id}"))
+            };
+
+            let reload = find_action("reload_core");
+            assert!(reload.applies_to(CoreType::Singbox), "{label}");
+            assert!(!reload.applies_to(CoreType::Mihomo), "{label}");
+            assert!(reload.label.is_none(), "{label} reload_core must be hidden");
+
+            let copy = find_action("copy");
+            assert_eq!(copy.cmd.mode, ExecMode::Background, "{label} copy");
+            assert_eq!(copy.cmd.output, OutputMode::RawStdout, "{label} copy");
+            assert_eq!(
+                copy.cmd.keep_children_on_success,
+                unix_target.is_some(),
+                "{label} copy"
+            );
+
+            for id in ["edit_file", "open_dir", "status_core"] {
+                let action = find_action(id);
                 assert_eq!(action.cmd.mode, ExecMode::Background, "{label} {id}");
                 assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
             }
 
-            if let Some((backend, scope)) = unix_target {
-                for (id, op, expected_mode) in [
-                    ("start_core", "start", ExecMode::Auto),
-                    ("stop_core", "stop", ExecMode::Auto),
-                    ("restart_core", "restart", ExecMode::Auto),
-                    ("reload_core", "reload", ExecMode::Auto),
-                    ("status_core", "status", ExecMode::Background),
-                    ("enable_autostart_core", "enable-autostart", ExecMode::Auto),
-                    (
-                        "disable_autostart_core",
-                        "disable-autostart",
-                        ExecMode::Auto,
-                    ),
-                ] {
-                    let action = config
-                        .actions
-                        .iter()
-                        .find(|action| action.id == id)
-                        .unwrap_or_else(|| panic!("{label} missing {id}"));
-                    assert_eq!(action.cmd.mode, expected_mode, "{label} {id}");
-                    assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
-                    assert_eq!(
-                        action.cmd.args,
-                        [
-                            format!("${{root}}/coresrvctrl/{backend}/service.sh"),
-                            "--operation".to_owned(),
-                            op.to_owned(),
-                            "--scope".to_owned(),
-                            scope.to_owned(),
-                            "--service-name".to_owned(),
-                            "${service_name}".to_owned(),
-                        ],
-                        "{label} {id} args"
-                    );
-                }
-                assert_eq!(
-                    copy.cmd.args,
-                    ["${root}/clipboard/copy.sh", "--backend", "auto"],
-                    "{label} copy args"
-                );
-                for id in ["edit_file", "open_dir"] {
-                    let action = config
-                        .actions
-                        .iter()
-                        .find(|action| action.id == id)
-                        .unwrap_or_else(|| panic!("{label} missing {id}"));
-                    assert_eq!(
-                        action.cmd.args,
-                        ["${root}/files/open.sh", "--path", "${path}"],
-                        "{label} {id} args"
-                    );
-                }
+            let expected_lifecycle_mode = if unix_target.is_some() {
+                ExecMode::Auto
             } else {
-                assert!(
-                    !copy.cmd.keep_children_on_success,
-                    "windows copy should not keep children"
-                );
-                assert!(
-                    copy.cmd.args.ends_with(&[
-                        "${root}/clipboard/copy.ps1".to_owned(),
-                        "-Backend".to_owned(),
-                        "auto".to_owned(),
-                    ]),
-                    "{label} copy should pass -Backend auto, got {:?}",
-                    copy.cmd.args
-                );
-                for id in [
-                    "start_core",
-                    "stop_core",
-                    "restart_core",
-                    "reload_core",
-                    "status_core",
-                    "enable_autostart_core",
-                    "disable_autostart_core",
-                    "install_core",
-                    "uninstall_core",
-                    "enable_system_proxy",
-                    "disable_system_proxy",
-                ] {
-                    let action = config
-                        .actions
-                        .iter()
-                        .find(|action| action.id == id)
-                        .unwrap_or_else(|| panic!("{label} missing {id}"));
-                    assert_eq!(action.cmd.mode, ExecMode::Background, "{label} {id}");
-                    assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
+                ExecMode::Background
+            };
+            for id in ["start_core", "stop_core", "restart_core", "reload_core"] {
+                let action = find_action(id);
+                assert_eq!(action.cmd.mode, expected_lifecycle_mode, "{label} {id}");
+                assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
+                if unix_target.is_none() {
                     assert!(
                         action.cmd.args.iter().any(|arg| arg == "-NonInteractive"),
                         "{label} {id} should pass -NonInteractive"

@@ -513,9 +513,7 @@ mod tests {
     }
 
     fn load_json_fixture(path: &str) -> JsonValue {
-        let full = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), path);
-        let data = std::fs::read_to_string(full).unwrap();
-        serde_json::from_str(&data).unwrap()
+        serde_json::from_str(&crate::test_support::read_fixture(path)).unwrap()
     }
 
     fn make_groups() -> ProxyProviderGroups {
