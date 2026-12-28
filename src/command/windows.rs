@@ -43,7 +43,7 @@ use windows_sys::Win32::{
 
 use super::{
     CommandSpec, Input, ProcessOutputMode,
-    win_cmdline::{encode_command_line, encode_env_block, ensure_no_nul},
+    win_cmdline::{encode_command_line, encode_env_block, ensure_no_nul, probe_pe_candidate},
 };
 
 /// Serialize inheritable-handle creation and `CreateProcessW` so concurrent spawns never
@@ -214,38 +214,10 @@ fn to_wide_nul(s: &OsStr, what: &str) -> Result<Vec<u16>> {
     Ok(wide)
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
-}
-
 fn probe_executable_candidates(base: &Path) -> Option<PathBuf> {
-    if base.extension().is_some() {
-        return is_executable_file(base).then(|| base.to_path_buf());
-    }
-    if let Some(pathext) = std::env::var_os("PATHEXT") {
-        let pathext = pathext.to_string_lossy();
-        let exts: Vec<&str> = pathext
-            .split(';')
-            .map(|e| e.trim().trim_start_matches('.'))
-            .filter(|e| !e.is_empty())
-            .collect();
-        if !exts.is_empty() {
-            for ext in exts {
-                let with_ext = base.with_extension(ext);
-                if is_executable_file(&with_ext) {
-                    return Some(with_ext);
-                }
-            }
-            return is_executable_file(base).then(|| base.to_path_buf());
-        }
-    }
-    for ext in ["exe", "com"] {
-        let with_ext = base.with_extension(ext);
-        if is_executable_file(&with_ext) {
-            return Some(with_ext);
-        }
-    }
-    is_executable_file(base).then(|| base.to_path_buf())
+    let pathext = std::env::var_os("PATHEXT");
+    let pathext = pathext.as_ref().map(|v| v.to_string_lossy());
+    probe_pe_candidate(base, pathext.as_deref())
 }
 
 pub(super) fn resolve_in_path(program: &OsStr) -> Result<PathBuf> {
