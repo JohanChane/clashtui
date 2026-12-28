@@ -209,8 +209,7 @@ impl App {
                         } else {
                             #[cfg(unix)]
                             if suspend_req {
-                                if let Err(error) = coordinator.suspend(&mut events, &cancel).await
-                                {
+                                if let Err(error) = coordinator.suspend(&mut events).await {
                                     log::warn!("Could not suspend terminal: {error:#}");
                                 }
                                 terminal.autoresize()?;

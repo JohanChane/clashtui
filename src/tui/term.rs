@@ -613,32 +613,78 @@ impl Coordinator {
     }
 
     #[cfg(unix)]
-    pub async fn suspend(&mut self, input: &mut InputReader, cancel: &CancelToken) -> Result<()> {
+    pub async fn suspend(&mut self, input: &mut InputReader) -> Result<()> {
+        self.suspend_with(
+            input,
+            || raw_mode::restore().and_then(|()| TerminalState::capture()),
+            TerminalState::restore,
+            raw_mode::setup,
+            || unsafe { libc::raise(libc::SIGSTOP) },
+        )
+        .await
+    }
+
+    #[cfg(unix)]
+    async fn suspend_with<S>(
+        &mut self,
+        input: &mut InputReader,
+        restore_and_capture: impl FnOnce() -> std::io::Result<S>,
+        restore_modes: impl Fn(&S) -> std::io::Result<()>,
+        setup_raw: impl Fn() -> std::io::Result<()>,
+        stop: impl FnOnce() -> libc::c_int,
+    ) -> Result<()> {
         if self.closed.load(Ordering::Acquire)
             || self.external.load(Ordering::Acquire)
-            || cancel.is_cancelled()
+            || crate::command::shutdown_requested()
         {
             return Ok(());
         }
-        if let Err(error) = pause_input_until_cancelled(input, cancel).await {
+        if let Err(error) = input.pause().await {
             input.resume();
             return Err(error);
         }
-        let state = match raw_mode::restore().and_then(|()| TerminalState::capture()) {
+        if crate::command::shutdown_requested() {
+            input.resume();
+            return Ok(());
+        }
+        let state = match restore_and_capture() {
             Ok(state) => state,
             Err(error) => {
-                let _ = raw_mode::setup();
+                let _ = setup_raw();
                 input.resume();
                 return Err(error.into());
             }
         };
-        let mut restore = RestoreTerminal {
+        struct SuspendGuard<S, R: Fn(&S) -> std::io::Result<()>, U: Fn() -> std::io::Result<()>> {
+            state: Option<S>,
+            external: Arc<AtomicBool>,
+            restore_modes: R,
+            setup_raw: U,
+        }
+        impl<S, R: Fn(&S) -> std::io::Result<()>, U: Fn() -> std::io::Result<()>> Drop
+            for SuspendGuard<S, R, U>
+        {
+            fn drop(&mut self) {
+                self.external.store(false, Ordering::SeqCst);
+                if let Some(state) = self.state.take() {
+                    let _ = (self.restore_modes)(&state);
+                    let _ = (self.setup_raw)();
+                }
+            }
+        }
+        self.external.store(true, Ordering::SeqCst);
+        let mut guard = SuspendGuard {
             state: Some(state),
             external: Arc::clone(&self.external),
+            restore_modes,
+            setup_raw,
         };
-        let stop_rc = unsafe { libc::raise(libc::SIGSTOP) };
-        let modes = restore.state.take().unwrap().restore();
-        let setup = raw_mode::setup();
+        let stop_rc = stop();
+        self.external.store(false, Ordering::SeqCst);
+        let captured = guard.state.take().unwrap();
+        let modes = (guard.restore_modes)(&captured);
+        let setup = (guard.setup_raw)();
+        drop(guard);
         input.resume();
         if stop_rc != 0 {
             return Err(std::io::Error::last_os_error().into());
@@ -1029,5 +1075,76 @@ mod tests {
             ("TERM", "xterm-ghostty"),
             ("HERDR_SOCKET_PATH", "/tmp/herdr.sock")
         ]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn suspend_ignores_sticky_command_cancel_and_gates_external_signals() {
+        use crate::tui::event::SignalEvent;
+        use std::time::Duration;
+
+        let _serial = crate::command::SIGNAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        crate::test_support::block_on(async {
+            let (tx, mut rx) = UiBus::channel();
+            let (mut coordinator, _client) = Coordinator::new(tx.clone());
+            let cancel = CancelToken::new();
+            let ext = coordinator.external_flag();
+            let _signals =
+                crate::tui::signals::Signals::start(cancel.clone(), tx, Arc::clone(&ext)).unwrap();
+            let mut input = InputReader::with_source(|timeout| {
+                std::thread::sleep(timeout.min(Duration::from_millis(5)));
+                Ok(None)
+            });
+
+            // Simulate a prior idle Ctrl-C that left the command CancelToken sticky-cancelled.
+            cancel.cancel();
+            assert!(cancel.is_cancelled());
+
+            let mut suspended = false;
+            let ext_in_stop = Arc::clone(&ext);
+            coordinator
+                .suspend_with(
+                    &mut input,
+                    || Ok(()),
+                    |()| Ok(()),
+                    || Ok(()),
+                    || {
+                        suspended = true;
+                        assert!(
+                            ext_in_stop.load(Ordering::Acquire),
+                            "external flag must be set while process is suspended"
+                        );
+                        assert_eq!(unsafe { libc::raise(libc::SIGCONT) }, 0);
+                        assert_eq!(unsafe { libc::raise(libc::SIGTSTP) }, 0);
+                        std::thread::sleep(Duration::from_millis(20));
+                        0
+                    },
+                )
+                .await
+                .unwrap();
+
+            assert!(suspended, "suspend must still run after idle Ctrl-C");
+            assert!(
+                !ext.load(Ordering::Acquire),
+                "external flag must clear after resume"
+            );
+            assert!(
+                rx.try_recv().is_none(),
+                "SIGCONT/SIGTSTP raised during suspend must not emit extra TUI signal events"
+            );
+
+            // Subsequent SIGTSTP while back in TUI ownership emits SignalEvent::Suspend normally.
+            assert_eq!(unsafe { libc::raise(libc::SIGTSTP) }, 0);
+            let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+                .await
+                .expect("SIGTSTP should emit after resume")
+                .unwrap();
+            assert!(matches!(msg, UiMsg::Signal(SignalEvent::Suspend)));
+
+            input.shutdown();
+        });
     }
 }

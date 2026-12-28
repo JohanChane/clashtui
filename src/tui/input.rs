@@ -163,7 +163,7 @@ impl InputReader {
         }
     }
 
-    fn with_source(
+    pub(in crate::tui) fn with_source(
         mut source: impl FnMut(Duration) -> io::Result<Option<Event>> + Send + 'static,
     ) -> Self {
         let control = Arc::new(Control::default());
