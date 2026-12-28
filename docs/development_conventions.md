@@ -9,23 +9,28 @@
 
 ## Branch Naming Convention
 
+Recommended format (reusing the same `<type>` prefixes as Commit Conventions):
+
 ```
-feature/<short-description>
-improvement/<short-description>
-bugfix/<short-description>
+<type>/<short-description>
 ```
 
-- `feature` — New features
-- `improvement` — Improvements and optimizations
-- `bugfix` — Bug fixes
+Common prefixes:
+- `feat` — New features or user-facing enhancements
+- `fix` — Bug fixes
+- `refactor` — Code refactoring without behavior changes
+- `perf` — Performance optimizations
+- `docs` — Documentation updates
+- `chore` — Tooling, dependencies, or maintenance (also `ci`, `test`)
 - `<short-description>` — Short lowercase description, separated by hyphens
 
 Examples:
 
 ```
-feature/add-proxy-provider
-improvement/refactor-config-parser
-bugfix/fix-dns-leak
+feat/add-proxy-provider
+fix/dns-leak
+refactor/config-parser
+docs/update-install-guide
 ```
 
 Reference related issues in the PR description or commit message (e.g., `Closes #42`, `Refs #15`) rather than in the branch name.
@@ -46,17 +51,16 @@ Follow the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/
 
 #### Type
 
-| type       | Description                |
-| ---------- | -------------------------- |
-| `feat`     | New feature                |
-| `fix`      | Bug fix                    |
-| `improve`  | Improvement                |
-| `refactor` | Code refactoring           |
-| `perf`     | Performance optimization   |
-| `docs`     | Documentation              |
-| `chore`    | Build/tooling/dependencies |
-| `test`     | Testing                    |
-| `ci`       | CI/CD                      |
+| type       | Description                                 |
+| ---------- | ------------------------------------------- |
+| `feat`     | New feature or user-facing enhancement      |
+| `fix`      | Bug fix                                     |
+| `refactor` | Code refactoring                            |
+| `perf`     | Performance optimization                    |
+| `docs`     | Documentation                               |
+| `test`     | Testing                                     |
+| `ci`       | CI/CD                                       |
+| `chore`    | Build, tooling, or dependency maintenance   |
 
 Examples:
 
@@ -65,10 +69,10 @@ feat: add proxy provider support
 
 fix(config): correct DNS rule parsing
 
-improve(ui): optimize connection list rendering
+perf(ui): optimize connection list rendering
 ```
 
-- For breaking changes, add `BREAKING CHANGE:` in the footer.
+- For breaking changes, append `!` after the type/scope (e.g., `feat!:`, `refactor(config)!:`) or add `BREAKING CHANGE:` in the footer.
 - Reference related issues in the body: `Closes #42` or `Refs #15`.
 
 ## CHANGELOG
