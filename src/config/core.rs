@@ -50,7 +50,7 @@ impl std::fmt::Display for CoreType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CoreConfig {
     pub config_dir: PathBuf,
     pub bin_path: PathBuf,
@@ -58,13 +58,13 @@ pub struct CoreConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CoreServiceConfig {
     pub service_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CoreSection {
     #[serde(default)]
     pub core: CoreConfig,
@@ -73,7 +73,7 @@ pub struct CoreSection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ConfigFile {
     pub mihomo: CoreSection,
     #[serde(rename = "sing-box")]
@@ -291,5 +291,18 @@ timeout: 5
         assert_eq!(empty.mihomo, CoreSection::default());
         assert_eq!(empty.singbox, CoreSection::default());
         assert_eq!(empty.timeout, None);
+
+        // Legacy/unknown fields must fail fast instead of silently resetting sections to defaults.
+        for legacy in [
+            "singbox:\n  core_service:\n    service_name: custom\n",
+            "mihomo:\n  core_service:\n    service_name: clashtui_mihomo\n    is_user: true\n",
+            "extra:\n  edit_cmd: nvim\n",
+            "mihomo:\n  core:\n    unknown_path: /tmp\n",
+        ] {
+            assert!(
+                serde_yml::from_str::<ConfigFile>(legacy).is_err(),
+                "expected legacy/unknown config.yaml to fail: {legacy}"
+            );
+        }
     }
 }

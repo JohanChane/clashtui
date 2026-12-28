@@ -19,7 +19,7 @@ pub struct Profile {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ProfileData {
     pub kind: ProfileType,
     pub no_pp: bool,
@@ -61,7 +61,7 @@ type ProfileDataMap = std::collections::HashMap<String, ProfileData>;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CoreProfileData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cur_profile: Option<String>,
@@ -71,6 +71,7 @@ pub struct CoreProfileData {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[serde(default, deny_unknown_fields)]
 /// Manage profiles with mihomo/sing-box sections.
 pub struct ProfileManager {
     #[serde(default)]
@@ -297,5 +298,17 @@ mod tests {
         assert_eq!(pf1.core, CoreType::Mihomo);
         assert!(!pf1.no_pp);
         assert!(!pf1.update_with_proxy);
+
+        // Unmigrated legacy fields must fail fast instead of silently wiping URLs/sections.
+        for legacy in [
+            "core_type: mihomo\nsingbox:\n  profiles:\n    sb: {kind: File}\n",
+            "core_type: mihomo\nmihomo:\n  profiles:\n    sub: {dtype: !Url 'https://example.com'}\n",
+            "core_type: mihomo\nmihomo:\n  profiles:\n    tpl: {kind: !Template {template: a.yaml}, proxy_provider_groups: {}}\n",
+        ] {
+            assert!(
+                serde_yml::from_str::<ProfileManager>(legacy).is_err(),
+                "expected unmigrated clashtui.db to fail: {legacy}"
+            );
+        }
     }
 }
