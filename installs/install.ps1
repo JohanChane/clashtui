@@ -18,6 +18,7 @@ param(
     [switch]$Prerelease,
     [switch]$Upgrade,
     [switch]$NoCoreUpgrade,
+    [switch]$ResetConfig,
     [Alias("u")][switch]$Uninstall,
     [Alias("Yes", "y")][switch]$NoPrompt,
     [Alias("h")][switch]$Help,
@@ -44,6 +45,7 @@ Without options, ask for choices using the defaults below.
   -Uninstall, -u             Stop/remove selected core services and binaries
   -Upgrade                   Overwrite existing ClashTui and core binaries
   -NoCoreUpgrade             Keep existing core binaries when using -Upgrade
+  -ResetConfig               Reset existing config files to defaults (.bak.N)
   -Prerelease                Install latest ClashTui release including pre-releases
   -ContribDir PATH           Use this contrib directory (relative or absolute)
   -Repo OWNER/REPO           Download repository (default: JohanChane/clashtui)
@@ -66,6 +68,7 @@ Examples:
   .\installs\install.ps1 -NoPrompt                           # Install with defaults
   .\installs\install.ps1 -Upgrade -NoPrompt                  # Upgrade existing binaries
   .\installs\install.ps1 -Upgrade -NoCoreUpgrade -NoPrompt   # Upgrade ClashTui only
+  .\installs\install.ps1 -ResetConfig -NoPrompt              # Reset configs to defaults (.bak.N)
   .\installs\install.ps1 -Prerelease -NoPrompt               # Install latest (incl. pre-release)
   .\installs\install.ps1 -Version v0.4.0 -NoPrompt           # Install specific release tag
   .\installs\install.ps1 -InstallDir "C:\My Tools\ClashTui"  # Custom install directory
@@ -84,6 +87,52 @@ function Get-ConfigDir {
     if (-not [string]::IsNullOrWhiteSpace($env:CLASHTUI_CONFIG_DIR)) { return $env:CLASHTUI_CONFIG_DIR }
     $base = if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) { $env:APPDATA } else { Join-Path $env:USERPROFILE "AppData\Roaming" }
     Join-Path $base "clashtui"
+}
+
+function Get-InstallReceiptPath([string]$ConfigDir) {
+    Join-Path $ConfigDir ".install.json"
+}
+
+function Read-InstallReceiptDir([string]$ConfigDir) {
+    $receiptPath = Get-InstallReceiptPath $ConfigDir
+    if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { return $null }
+    try {
+        $data = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $dir = [string]$data.install_dir
+        if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Get-InstallDirError $dir)) {
+            return (Resolve-NormalizedPath $dir)
+        }
+    } catch {
+        Write-Warn "Ignoring unreadable install receipt: $receiptPath"
+    }
+    return $null
+}
+
+function Save-InstallReceipt([string]$ConfigDir, [string]$InstallDir) {
+    if (-not (Test-Path -LiteralPath $ConfigDir)) {
+        New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
+    }
+    $receiptPath = Get-InstallReceiptPath $ConfigDir
+    $json = @{ install_dir = (Resolve-NormalizedPath $InstallDir) } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($receiptPath, $json + "`n", (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Test-ExistingInstallAt([string]$Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
+    return (
+        (Test-Path -LiteralPath (Join-Path $Dir "bin\clashtui.exe") -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $Dir "mihomo\mihomo.exe") -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $Dir "sing-box\sing-box.exe") -PathType Leaf)
+    )
+}
+
+function Get-InstalledCoresAt([string]$Dir) {
+    $hasMihomo = Test-Path -LiteralPath (Join-Path $Dir "mihomo\mihomo.exe") -PathType Leaf
+    $hasSingbox = Test-Path -LiteralPath (Join-Path $Dir "sing-box\sing-box.exe") -PathType Leaf
+    if ($hasMihomo -and $hasSingbox) { return "all" }
+    if ($hasMihomo) { return "mihomo" }
+    if ($hasSingbox) { return "sing-box" }
+    return $null
 }
 
 function Get-SelectedCores([string]$CoreType) { if ($CoreType -eq "all") { @("mihomo", "sing-box") } else { @($CoreType) } }
@@ -173,9 +222,45 @@ function Read-InstallDir([string]$Default) {
     }
 }
 
+function Resolve-ExistingInstallDir([pscustomobject]$Opts, [hashtable]$BoundParams) {
+    if ($BoundParams.ContainsKey('InstallDir')) { return }
+    $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
+    $receiptDir = Read-InstallReceiptDir $Opts.ConfigDir
+    if ($receiptDir) {
+        $Opts.InstallDir = $receiptDir
+        if ($isMaintenance -and ((Test-ExistingInstallAt $receiptDir) -or ($Opts.Action -eq "uninstall" -and (Test-Path -LiteralPath $receiptDir -PathType Container)))) {
+            $BoundParams['InstallDir'] = $receiptDir
+            Write-Info "Detected existing installation: $receiptDir"
+        }
+    } elseif ($isMaintenance -and (Test-ExistingInstallAt $Opts.InstallDir)) {
+        $BoundParams['InstallDir'] = $Opts.InstallDir
+    }
+}
+
+function Resolve-ExistingCores([pscustomobject]$Opts, [hashtable]$BoundParams) {
+    if ($BoundParams.ContainsKey('Core')) { return }
+    $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
+    if (-not $isMaintenance) { return }
+    $detected = Get-InstalledCoresAt $Opts.InstallDir
+    if ($detected) {
+        if ($detected -ne "all") {
+            $Opts.Core = $detected
+            $BoundParams['Core'] = $detected
+            Write-Info "Detected installed core: $detected"
+        } elseif ($Opts.Action -ne "uninstall") {
+            $Opts.Core = "all"
+            $BoundParams['Core'] = "all"
+        }
+    }
+}
+
 function Resolve-Choices([pscustomobject]$Opts, [hashtable]$BoundParams) {
+    Resolve-ExistingInstallDir $Opts $BoundParams
+    if (-not $Opts.NoPrompt -and -not $BoundParams.ContainsKey('InstallDir')) {
+        $Opts.InstallDir = Read-InstallDir $Opts.InstallDir
+    }
+    Resolve-ExistingCores $Opts $BoundParams
     if ($Opts.NoPrompt) { return $true }
-    if (-not $BoundParams.ContainsKey('InstallDir')) { $Opts.InstallDir = Read-InstallDir $Opts.InstallDir }
     if (-not $BoundParams.ContainsKey('Core')) { $Opts.Core = Read-Choice "Cores" $Opts.Core @("all", "mihomo", "sing-box") }
     if ($Opts.Action -eq "uninstall") {
         return ((Read-Choice "Uninstall $($Opts.Core) in $($Opts.InstallDir)?" "no" @("yes", "no")) -eq "yes")
@@ -430,6 +515,23 @@ function Publish-File {
     }
 }
 
+function Publish-ConfigFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [bool]$ResetConfig = $false
+    )
+    $destPath = Resolve-NormalizedPath $Destination
+    if (-not $ResetConfig -and (Test-Path -LiteralPath $destPath)) {
+        if (Test-Path -LiteralPath $destPath -PathType Container) {
+            throw "Expected config file, found directory: $destPath"
+        }
+        Write-Info "Keep config: $destPath"
+        return
+    }
+    Publish-File -Source $Source -Destination $destPath -Backup
+}
+
 function Render-ConfigYaml([string]$InstallDir) {
     $mihomoDir = Join-Path $InstallDir "mihomo"
     $mihomoCfg = Join-Path $mihomoDir "config"
@@ -487,8 +589,8 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
         New-Item -ItemType Directory -Path (Join-Path $userCoreDir "profiles") -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $userCoreDir "templates") -Force | Out-Null
 
-        Publish-File -Source $overrideSrc -Destination (Join-Path $coreCfgDir "config.$ext") -Backup
-        Publish-File -Source $overrideSrc -Destination (Join-Path $userCoreDir "core_override_config.$ext") -Backup
+        Publish-ConfigFile -Source $overrideSrc -Destination (Join-Path $coreCfgDir "config.$ext") -ResetConfig ([bool]$Opts.ResetConfig)
+        Publish-ConfigFile -Source $overrideSrc -Destination (Join-Path $userCoreDir "core_override_config.$ext") -ResetConfig ([bool]$Opts.ResetConfig)
         $tppDest = Join-Path $userCoreDir "template_proxy_providers.yaml"
         if (-not (Test-Path -LiteralPath $tppDest -PathType Leaf)) {
             Publish-File -Source (Join-Path $contribDir "default_configs/template_proxy_providers.yaml") -Destination $tppDest
@@ -510,17 +612,26 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
     if ([string]::Equals($binaries["clashtui"], $clashtuiDest, [StringComparison]::OrdinalIgnoreCase)) { Write-Info "Keep binary: $clashtuiDest" }
     else { Publish-File -Source $binaries["clashtui"] -Destination $clashtuiDest }
 
-    $userResources = @(
-        @("scripts/coresrvctrl/windows/service.ps1", "scripts/coresrvctrl/windows/service.ps1"),
-        @("scripts/coresrvctrl/windows/sysproxy.ps1", "scripts/coresrvctrl/windows/sysproxy.ps1"),
-        @("scripts/clipboard/copy.ps1", "scripts/clipboard/copy.ps1"),
-        @("scripts/files/open.ps1", "scripts/files/open.ps1"),
-        @("scripts/windows.json", "scripts.json")
+    $builtinScripts = @(
+        "scripts/coresrvctrl/windows/service.ps1",
+        "scripts/coresrvctrl/windows/sysproxy.ps1",
+        "scripts/clipboard/copy.ps1",
+        "scripts/files/open.ps1"
     )
-    foreach ($pair in $userResources) {
-        Publish-File -Source (Join-Path $contribDir $pair[0]) -Destination (Join-Path $Opts.ConfigDir $pair[1]) -Backup
+    foreach ($rel in $builtinScripts) {
+        Publish-File -Source (Join-Path $contribDir $rel) -Destination (Join-Path $Opts.ConfigDir $rel) -Backup
     }
-    Publish-File -Source $stagedConfig -Destination (Join-Path $Opts.ConfigDir "config.yaml") -Backup
+    Publish-ConfigFile -Source (Join-Path $contribDir "scripts/windows.json") -Destination (Join-Path $Opts.ConfigDir "scripts.json") -ResetConfig ([bool]$Opts.ResetConfig)
+    $configYamlDest = Join-Path $Opts.ConfigDir "config.yaml"
+    Publish-ConfigFile -Source $stagedConfig -Destination $configYamlDest -ResetConfig ([bool]$Opts.ResetConfig)
+    if (-not $Opts.ResetConfig -and (Test-Path -LiteralPath $configYamlDest -PathType Leaf)) {
+        $escapedInstallDir = $Opts.InstallDir -replace "'", "''"
+        $rawCfg = [System.IO.File]::ReadAllText($configYamlDest)
+        if ($rawCfg.IndexOf($escapedInstallDir, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+            Write-Warn "Kept existing $configYamlDest (pass -ResetConfig to rewrite paths for $($Opts.InstallDir))"
+        }
+    }
+    Save-InstallReceipt $Opts.ConfigDir $Opts.InstallDir
 
     Write-Info "Installed: $clashtuiDest"
     Write-Info "Config: $($Opts.ConfigDir)"
@@ -584,6 +695,10 @@ function Uninstall-Project([pscustomobject]$Opts) {
             Remove-Item -LiteralPath $clashtuiExe -Force
             Write-Info "Removed: $clashtuiExe"
         }
+        $receiptPath = Get-InstallReceiptPath $Opts.ConfigDir
+        if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
+            Remove-Item -LiteralPath $receiptPath -Force -ErrorAction SilentlyContinue
+        }
     }
     Write-Info "Uninstalled $($Opts.Core) in $($Opts.InstallDir); configs, backups, and logs are preserved."
 }
@@ -601,6 +716,7 @@ function Main([pscustomobject]$Opts, [hashtable]$BoundParams, [bool]$HelpFlag, [
         if ($Opts.Version -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') { throw "Invalid -Version: expected a release tag or latest" }
         if ($Opts.Prerelease -and $Opts.Version -ne "latest") { throw "Cannot combine -Prerelease with -Version" }
         if ($Opts.NoCoreUpgrade -and -not $Opts.Upgrade) { throw "-NoCoreUpgrade requires -Upgrade" }
+        if ($Opts.ResetConfig -and $Opts.Action -eq "uninstall") { throw "Cannot combine -ResetConfig with -Uninstall" }
         if ($BoundParams.ContainsKey('InstallDir')) {
             $err = Get-InstallDirError $Opts.InstallDir
             if ($err) { throw $err }
@@ -628,7 +744,7 @@ function Main([pscustomobject]$Opts, [hashtable]$BoundParams, [bool]$HelpFlag, [
 if ($MyInvocation.InvocationName -ne '.') {
     Main ([pscustomobject]@{
         Action          = if ($Uninstall.IsPresent) { "uninstall" } else { "install" }
-        InstallDir      = if ([string]::IsNullOrWhiteSpace($InstallDir)) { Get-DefaultInstallDir } else { $InstallDir }
+        InstallDir      = if ($PSBoundParameters.ContainsKey('InstallDir')) { $InstallDir } else { Get-DefaultInstallDir }
         ConfigDir       = Get-ConfigDir
         Core            = $Core.ToLowerInvariant()
         Templates       = $Templates.ToLowerInvariant()
@@ -638,6 +754,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         Prerelease      = $Prerelease.IsPresent
         Upgrade         = $Upgrade.IsPresent
         NoCoreUpgrade   = $NoCoreUpgrade.IsPresent
+        ResetConfig     = $ResetConfig.IsPresent
         NoPrompt        = $NoPrompt.IsPresent
         ContribDir      = $ContribDir
         ContribDirBound = $PSBoundParameters.ContainsKey('ContribDir')

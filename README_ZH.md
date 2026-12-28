@@ -62,13 +62,13 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 
 脚本资源、默认配置和模板按以下顺序选择：`--contrib-dir PATH`、安装脚本同级或上一级的 `contrib/`（仅默认 `latest` 且未指定 `--version <tag>` / `--prerelease` 时生效）、release 的 `contrib.tar.gz`。`PATH` 支持相对或绝对路径，目录内须包含 `scripts/`、`default_configs/` 和 `templates/`。显式指定的目录缺失或不完整时直接报错，不回退。此参数只选择资源目录，缺失的程序和已启用的规则数据仍可能需要下载。
 
-脚本优先复用安装目录中的程序，再查找 `PATH`，只下载缺失的程序；传入 `--upgrade`（Windows 为 `-Upgrade`）可覆盖升级已安装的 ClashTui 与核心二进制，配合 `--no-core-upgrade`（Windows 为 `-NoCoreUpgrade`）可保留现有核心二进制、仅升级 ClashTui。下载的 `clashtui` 与 `contrib.tar.gz` 使用同一 release：`--version <tag>`（`-Version <tag>`）固定指定版本，`--prerelease`（`-Prerelease`）自动安装含预发布版在内的最新 release（与 `--version <tag>` 互斥）；未显式传 `--contrib-dir`（`-ContribDir`）时两者均下载同版本 `contrib.tar.gz`。缺失的核心始终下载各自的最新正式版。用 `--repo <owner/repo>` 指定 ClashTui 下载仓库。
+脚本优先复用安装目录中的程序，再查找 `PATH`，只下载缺失的程序；传入 `--upgrade`（Windows 为 `-Upgrade`）可覆盖升级已安装的 ClashTui 与核心二进制，配合 `--no-core-upgrade`（Windows 为 `-NoCoreUpgrade`）可保留现有核心二进制、仅升级 ClashTui。未显式传 `--is-user` / `-InstallDir` 或 `--core` / `-Core` 时，`--upgrade`、`--reset-config` 与 `--uninstall` 会自动沿用已有的唯一安装位置及已安装的核心。下载的 `clashtui` 与 `contrib.tar.gz` 使用同一 release：`--version <tag>`（`-Version <tag>`）固定指定版本，`--prerelease`（`-Prerelease`）自动安装含预发布版在内的最新 release（与 `--version <tag>` 互斥）；未显式传 `--contrib-dir`（`-ContribDir`）时两者均下载同版本 `contrib.tar.gz`。缺失的核心始终下载各自的最新正式版。用 `--repo <owner/repo>` 指定 ClashTui 下载仓库。
 
-重装会用安装默认值覆盖 `config.yaml`、`scripts.json`、核心配置和 override，以及安装资源。原内容保存为 `<文件名>.bak.N`；内容相同的文件不重复备份。安装后不会自动启动服务或开启自启动。
+重装或升级会同步更新自带脚本（及 Unix 服务定义），默认保留已有的 `config.yaml`、`scripts.json`、核心配置与 override、`template_proxy_providers.yaml` 及模板。传入 `--reset-config`（Windows 为 `-ResetConfig`）可将 `config.yaml`、`scripts.json`、核心配置与 override 重置为安装默认值；被覆盖的脚本或重置的配置会先保存为 `<文件名>.bak.N`（内容相同不重复备份）。安装后不会自动启动服务或开启自启动。
 
 免询问模式使用 `sudo -n`，权限不足会立即失败。系统安装前先运行 `sudo -v`，或以 root 身份运行。OpenRC 用户服务写入 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`，无需 sudo。
 
-免询问卸载：`bash installs/install --uninstall --no-prompt`（用户安装加 `--is-user`）；Windows 使用 `-Uninstall -NoPrompt`（已注册核心服务时需以管理员身份运行 PowerShell）。卸载会保留配置、备份、日志和系统账号。
+免询问卸载：`bash installs/install --uninstall --no-prompt`（系统与用户目录同时安装过时需显式加 `--is-user`）；Windows 使用 `-Uninstall -NoPrompt`（已注册核心服务时需以管理员身份运行 PowerShell）。卸载会保留配置、备份、日志和系统账号。
 
 ### 想开启 tun 并有 root 权限
 

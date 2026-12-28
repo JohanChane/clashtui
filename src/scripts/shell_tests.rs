@@ -144,7 +144,7 @@ exit 0
         );
         write_exec(
             "uname",
-            "#!/bin/sh\nprintf '%s\\n' \"${MOCK_UNAME:-Linux}\"\n",
+            "#!/bin/sh\nif [ \"${1:-}\" = \"-m\" ]; then printf '%s\\n' \"${MOCK_ARCH:-x86_64}\"; else printf '%s\\n' \"${MOCK_UNAME:-Linux}\"; fi\n",
         );
         write_exec(
             "open",
@@ -902,4 +902,362 @@ exit 0
 "#;
     std::fs::write(&rc_service, body).unwrap();
     std::fs::set_permissions(&rc_service, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn unix_installer_preserves_configs_auto_detects_install_and_resets_with_flag() {
+    let h = ShellHarness::new("installer-lifecycle");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let installer = manifest_dir.join("installs/install");
+    let contrib = manifest_dir.join("contrib");
+
+    let home = h.dir.join("home");
+    let xdg_cfg = home.join(".config");
+    let cfg_dir = xdg_cfg.join("clashtui");
+    let user_install = home.join(".local/clashtui");
+    let sys_install = h.dir.join("mock-opt-clashtui");
+    let preinstalled_bins = h.dir.join("prebins");
+    let curl_log = h.dir.join("curl.log");
+    std::fs::create_dir_all(&preinstalled_bins).unwrap();
+    std::fs::create_dir_all(&xdg_cfg).unwrap();
+
+    for (name, ver) in [("clashtui", "v1"), ("sing-box", "v1"), ("mihomo", "v1")] {
+        let p = preinstalled_bins.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\nprintf '%s-%s\\n' {name} {ver}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let curl_stub = h.dir.join("stubs/curl");
+    let curl_body = r#"#!/bin/sh
+set -eu
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o|--output) out="$2"; shift 2 ;;
+        -H) shift 2 ;;
+        --connect-timeout|--retry) shift 2 ;;
+        -*) shift ;;
+        *) url="$1"; shift ;;
+    esac
+done
+printf '%s\n' "$url" >> "$MOCK_CURL_LOG"
+ver="${MOCK_DL_VER:-v2}"
+case "$url" in
+    */releases/latest*|*/releases?per_page=1*)
+        printf '{"tag_name": "v1.0.0"}\n' > "$out"
+        ;;
+    *sing-box-*.tar.gz)
+        tmp=$(mktemp -d)
+        base=$(basename "$url" .tar.gz)
+        mkdir -p "$tmp/$base"
+        printf '#!/bin/sh\nprintf "sing-box-%s\\n"\n' "$ver" > "$tmp/$base/sing-box"
+        chmod 755 "$tmp/$base/sing-box"
+        tar -czf "$out" -C "$tmp" "$base"
+        rm -rf "$tmp"
+        ;;
+    *clashtui-*.gz)
+        printf '#!/bin/sh\nprintf "clashtui-%s\\n"\n' "$ver" | gzip -c > "$out"
+        ;;
+    *mihomo-*.gz)
+        printf '#!/bin/sh\nprintf "mihomo-%s\\n"\n' "$ver" | gzip -c > "$out"
+        ;;
+    *)
+        printf 'mock-data-%s\n' "$ver" > "$out"
+        ;;
+esac
+"#;
+    std::fs::write(&curl_stub, curl_body).unwrap();
+    std::fs::set_permissions(&curl_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let wrapper = h.dir.join("run_installer.sh");
+    let wrapper_body = format!(
+        r#"#!/usr/bin/env bash
+source "{}"
+installation_dir() {{
+  case "$1:$2" in
+    user:*) printf '%s/.local/clashtui' "$HOME" ;;
+    *) printf '%s' "$MOCK_SYS_DIR" ;;
+  esac
+}}
+main "$@"
+"#,
+        installer.display()
+    );
+    std::fs::write(&wrapper, wrapper_body).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_with_prebins = format!("{}:{}", preinstalled_bins.display(), h.path_env);
+    let run_installer = |args: &[&str], dl_ver: &str| -> ProcessOutput {
+        let mut cmd_args = vec![wrapper.as_os_str().to_os_string()];
+        cmd_args.extend(args.iter().map(OsString::from));
+        crate::command::run(
+            CommandSpec {
+                program: "bash".into(),
+                args: cmd_args,
+                cwd: Some(h.dir.to_path_buf()),
+                envs: vec![
+                    ("PATH".into(), path_with_prebins.clone().into()),
+                    ("HOME".into(), home.as_os_str().to_os_string()),
+                    ("XDG_CONFIG_HOME".into(), xdg_cfg.as_os_str().to_os_string()),
+                    (
+                        "MOCK_SYS_DIR".into(),
+                        sys_install.as_os_str().to_os_string(),
+                    ),
+                    ("MOCK_CURL_LOG".into(), curl_log.as_os_str().to_os_string()),
+                    ("MOCK_DL_VER".into(), dl_ver.into()),
+                ],
+                stdin: Input::Closed,
+                output: capture_mode(),
+                timeout: Some(Duration::from_secs(10)),
+                keep_children_on_success: false,
+            },
+            &h.cancel,
+        )
+        .unwrap()
+    };
+
+    // 1. Flag conflict validations
+    let bad_no_core = run_installer(&["--no-core-upgrade", "--no-prompt"], "v2");
+    assert_ne!(bad_no_core.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&bad_no_core.captured.stderr)
+            .contains("--no-core-upgrade requires --upgrade")
+    );
+
+    let bad_reset_uninstall =
+        run_installer(&["--uninstall", "--reset-config", "--no-prompt"], "v2");
+    assert_ne!(bad_reset_uninstall.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&bad_reset_uninstall.captured.stderr)
+            .contains("Cannot combine --reset-config with --uninstall")
+    );
+
+    let contrib_arg = contrib.to_str().unwrap();
+
+    // 2. Initial user install with sing-box only
+    let init = run_installer(
+        &[
+            "--is-user",
+            "--core",
+            "sing-box",
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            contrib_arg,
+            "--no-prompt",
+        ],
+        "v2",
+    );
+    assert_eq!(
+        init.status.code(),
+        Some(0),
+        "init stderr: {}",
+        String::from_utf8_lossy(&init.captured.stderr)
+    );
+    assert!(user_install.join("bin/clashtui").is_file());
+    assert!(user_install.join("sing-box/sing-box").is_file());
+    assert!(!user_install.join("mihomo/mihomo").exists());
+
+    // 3. Customize user configs, built-in script, and service unit
+    let config_yaml = cfg_dir.join("config.yaml");
+    let scripts_json = cfg_dir.join("scripts.json");
+    let override_json = cfg_dir.join("sing-box/core_override_config.json");
+    let runtime_json = user_install.join("sing-box/config/config.json");
+    let copy_sh = cfg_dir.join("scripts/clipboard/copy.sh");
+    let unit_file = xdg_cfg.join("systemd/user/clashtui_singbox.service");
+
+    let custom_cfg = "# custom config referencing /custom/bin/sing-box\ntimeout: 15\n";
+    let custom_scripts = "{\"custom_scripts\": true}\n";
+    let custom_override = "{\"custom_override\": true}\n";
+    let custom_runtime = "{\"active_profile\": \"my-sub\"}\n";
+    std::fs::write(&config_yaml, custom_cfg).unwrap();
+    std::fs::write(&scripts_json, custom_scripts).unwrap();
+    std::fs::write(&override_json, custom_override).unwrap();
+    std::fs::write(&runtime_json, custom_runtime).unwrap();
+    std::fs::write(&copy_sh, "#!/bin/sh\n# local copy tweak\n").unwrap();
+    std::fs::write(&unit_file, "[Unit]\n# local unit tweak\n").unwrap();
+
+    // 4. Upgrade without --is-user or --core: auto-detects user scope & sing-box, keeps user configs
+    let _ = std::fs::remove_file(&curl_log);
+    let upg = run_installer(
+        &[
+            "--upgrade",
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            contrib_arg,
+            "--no-prompt",
+        ],
+        "v2",
+    );
+    let upg_stderr = String::from_utf8_lossy(&upg.captured.stderr);
+    assert_eq!(upg.status.code(), Some(0), "upgrade stderr: {upg_stderr}");
+    assert!(upg_stderr.contains("Detected existing user installation"));
+    assert!(upg_stderr.contains("Detected installed core: sing-box"));
+    assert!(upg_stderr.contains("pass --reset-config to rewrite paths"));
+
+    let downloads = std::fs::read_to_string(&curl_log).unwrap();
+    assert!(downloads.contains("clashtui-"));
+    assert!(downloads.contains("sing-box-"));
+    assert!(!downloads.contains("mihomo"));
+    assert!(!downloads.contains("geoip.metadb"));
+
+    assert!(
+        std::fs::read_to_string(user_install.join("bin/clashtui"))
+            .unwrap()
+            .contains("clashtui-v2")
+    );
+    assert!(
+        std::fs::read_to_string(user_install.join("sing-box/sing-box"))
+            .unwrap()
+            .contains("sing-box-v2")
+    );
+    // Binaries and service units must not leave .bak.N clutter
+    assert!(!user_install.join("bin/clashtui.bak.1").exists());
+    assert!(!user_install.join("sing-box/sing-box.bak.1").exists());
+    assert!(
+        !xdg_cfg
+            .join("systemd/user/clashtui_singbox.service.bak.1")
+            .exists()
+    );
+    assert!(
+        !std::fs::read_to_string(&unit_file)
+            .unwrap()
+            .contains("# local unit tweak")
+    );
+
+    // Built-in script is synced and its local tweak is backed up
+    assert!(cfg_dir.join("scripts/clipboard/copy.sh.bak.1").is_file());
+    assert!(
+        !std::fs::read_to_string(&copy_sh)
+            .unwrap()
+            .contains("# local copy tweak")
+    );
+
+    // All 4 user config files remain untouched without .bak.1
+    assert_eq!(std::fs::read_to_string(&config_yaml).unwrap(), custom_cfg);
+    assert_eq!(
+        std::fs::read_to_string(&scripts_json).unwrap(),
+        custom_scripts
+    );
+    assert_eq!(
+        std::fs::read_to_string(&override_json).unwrap(),
+        custom_override
+    );
+    assert_eq!(
+        std::fs::read_to_string(&runtime_json).unwrap(),
+        custom_runtime
+    );
+    assert!(!cfg_dir.join("config.yaml.bak.1").exists());
+    assert!(!cfg_dir.join("scripts.json.bak.1").exists());
+    assert!(
+        !cfg_dir
+            .join("sing-box/core_override_config.json.bak.1")
+            .exists()
+    );
+    assert!(
+        !user_install
+            .join("sing-box/config/config.json.bak.1")
+            .exists()
+    );
+
+    // 5. Upgrade with --no-core-upgrade keeps sing-box at v2 while updating clashtui to v3
+    let upg_nocore = run_installer(
+        &[
+            "--upgrade",
+            "--no-core-upgrade",
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            contrib_arg,
+            "--no-prompt",
+        ],
+        "v3",
+    );
+    assert_eq!(
+        upg_nocore.status.code(),
+        Some(0),
+        "upg_nocore stderr: {}",
+        String::from_utf8_lossy(&upg_nocore.captured.stderr)
+    );
+    assert!(
+        std::fs::read_to_string(user_install.join("bin/clashtui"))
+            .unwrap()
+            .contains("clashtui-v3")
+    );
+    assert!(
+        std::fs::read_to_string(user_install.join("sing-box/sing-box"))
+            .unwrap()
+            .contains("sing-box-v2")
+    );
+
+    // 6. --reset-config backs up customized configs to .bak.1 and restores defaults without re-downloading binaries
+    let _ = std::fs::remove_file(&curl_log);
+    let reset = run_installer(
+        &[
+            "--reset-config",
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            contrib_arg,
+            "--no-prompt",
+        ],
+        "v4",
+    );
+    assert_eq!(
+        reset.status.code(),
+        Some(0),
+        "reset stderr: {}",
+        String::from_utf8_lossy(&reset.captured.stderr)
+    );
+    assert!(!curl_log.exists());
+    assert_eq!(
+        std::fs::read_to_string(cfg_dir.join("config.yaml.bak.1")).unwrap(),
+        custom_cfg
+    );
+    assert_eq!(
+        std::fs::read_to_string(cfg_dir.join("scripts.json.bak.1")).unwrap(),
+        custom_scripts
+    );
+    assert_eq!(
+        std::fs::read_to_string(cfg_dir.join("sing-box/core_override_config.json.bak.1")).unwrap(),
+        custom_override
+    );
+    assert_eq!(
+        std::fs::read_to_string(user_install.join("sing-box/config/config.json.bak.1")).unwrap(),
+        custom_runtime
+    );
+    assert!(
+        std::fs::read_to_string(&config_yaml)
+            .unwrap()
+            .contains(&user_install.display().to_string())
+    );
+    assert_ne!(
+        std::fs::read_to_string(&scripts_json).unwrap(),
+        custom_scripts
+    );
+
+    // 7. --uninstall without --is-user auto-detects user installation and preserves configs/backups
+    let uninst = run_installer(
+        &[
+            "--uninstall",
+            "--service-controller",
+            "systemd",
+            "--no-prompt",
+        ],
+        "v4",
+    );
+    assert_eq!(
+        uninst.status.code(),
+        Some(0),
+        "uninst stderr: {}",
+        String::from_utf8_lossy(&uninst.captured.stderr)
+    );
+    assert!(!user_install.join("bin/clashtui").exists());
+    assert!(!user_install.join("sing-box/sing-box").exists());
+    assert!(!unit_file.exists());
+    assert!(config_yaml.is_file());
+    assert!(cfg_dir.join("config.yaml.bak.1").is_file());
+    assert!(runtime_json.is_file());
 }

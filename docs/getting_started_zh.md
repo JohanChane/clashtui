@@ -227,7 +227,7 @@ clashtui service status
 
 ### 升级二进制程序
 
-升级 ClashTui 与代理核心二进制文件请使用官方安装脚本的升级模式（如需保留现有核心二进制、仅升级 ClashTui，可加 `--no-core-upgrade` / `-NoCoreUpgrade`）：
+升级 ClashTui 与代理核心二进制文件请使用官方安装脚本的升级模式。升级默认保留现有配置并自动沿用已有安装位置与核心（仅升级 ClashTui 可加 `--no-core-upgrade` / `-NoCoreUpgrade`；需将配置重置为默认值并备份 `.bak.N` 可加 `--reset-config` / `-ResetConfig`）：
 
 ```sh
 # Linux / macOS
