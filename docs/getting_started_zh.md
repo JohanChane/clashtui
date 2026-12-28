@@ -17,7 +17,7 @@ sudo mv clashtui /usr/local/bin/
 clashtui
 ```
 
-第一次运行会在 `~/.config/clashtui`（Windows 为 `%APPDATA%\clashtui`）下初始化配置目录。启动 TUI 或执行 `clashtui service` 需要存在合法的 `scripts.json`（且为 `mihomo` 与 `sing-box` 均配置 `status_core`；官方安装脚本会自动生成，手动部署可从 `contrib/scripts/` 复制）。
+第一次运行会在 `~/.config/clashtui`（Windows 为 `%APPDATA%\clashtui`）下初始化配置目录。启动 TUI、执行 `clashtui service`，或通过 `clashtui profile select --name` / `clashtui profile update` 应用激活配置时，均需存在合法的 `scripts.json`（且为 `mihomo` 与 `sing-box` 均配置 `status_core`；官方安装脚本会自动生成，手动部署可从 `contrib/scripts/` 复制）。
 
 ### 指定配置目录
 

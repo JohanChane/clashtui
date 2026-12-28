@@ -17,7 +17,7 @@ sudo mv clashtui /usr/local/bin/
 clashtui
 ```
 
-On first run, Clashtui initializes the config directory under `~/.config/clashtui` (`%APPDATA%\clashtui` on Windows). A valid `scripts.json` defining `status_core` for both `mihomo` and `sing-box` is required to start the TUI or run `clashtui service` (created automatically by `installs/install` and `installs/install.ps1`, or copied from `contrib/scripts/` for manual setups).
+On first run, Clashtui initializes the config directory under `~/.config/clashtui` (`%APPDATA%\clashtui` on Windows). A valid `scripts.json` defining `status_core` for both `mihomo` and `sing-box` is required to start the TUI, run `clashtui service`, or apply an active profile via `clashtui profile select --name` / `clashtui profile update` (created automatically by `installs/install` and `installs/install.ps1`, or copied from `contrib/scripts/` for manual setups).
 
 ### Specifying a Config Directory
 

@@ -19,7 +19,7 @@
   - `output` 默认为 `"error_only"`（成功静默、失败展示转义诊断），另支持 `"show"`（无论成功或失败均展示转义后的捕获输出，供用户阅读）、`"silent"` 与 `"raw_stdout"`（成功时将原始 `stdout` 不经转义直通宿主终端，目前用于 `copy` 转发 OSC 52 剪贴板控制序列）。
   - TUI 仅设单个任务槽：用户触发动作时自动取消在途的后台状态轮询，优先响应用户操作。
 - **公共 Shell 库与环境变量注入**：执行所有脚本动作时无条件向子进程注入 `CLASHTUI_SCRIPT_DIR`（值与 `${root}` 一致）。Unix 提供同进程加载的 POSIX 库 `scripts/lib/clashtui.sh`（导出 `run_privileged`、`fail`、退出码 `77`、`require_installed`、`print_status`、`dispatch_service_op` 以及纯 POSIX 具名选项解析函数），无终端输入时执行 `LC_ALL=C sudo -n`，缺认证直接 `exit 77`，避免后台进程碰触 `/dev/tty` 挂起。
-- **前置强校验与只读加载**：支持符号链接部署（如 dotfiles 管理工具）；在进入 TUI 或执行 `clashtui service` 子命令前强制校验 `scripts.json`（含双核 `status_core` 必填契约），启动失败立即给出清晰报错；运行时只读不写，绝不覆盖用户修改。
+- **前置强校验与只读加载**：支持符号链接部署（如 dotfiles 管理工具）；在进入 TUI、执行 `clashtui service` 子命令，或通过 `clashtui profile select --name` / `clashtui profile update` 应用激活配置时强制校验 `scripts.json`（含双核 `status_core` 必填契约），缺失或格式错误立即给出清晰报错；运行时只读不写，绝不覆盖用户修改。
 
 ## 各平台默认脚本分工
 

@@ -53,11 +53,11 @@ CONFIG_ROOT/
 ## 修改后如何生效
 
 1. 编辑并保存 `CONFIG_ROOT/scripts.json`。
-2. **重启 Clashtui**：图形终端界面（TUI）只在启动时读取并检查一次 `scripts.json`，重启后新配置才会生效。（命令行 `clashtui service {start,stop,restart,reload,status}` 每次执行时都会重新读取。）
+2. **重启 Clashtui**：图形终端界面（TUI）只在启动时读取并检查一次 `scripts.json`，重启后新配置才会生效。（命令行 `clashtui service` 及应用激活配置的 `clashtui profile select --name` / `clashtui profile update` 每次执行时都会重新读取。）
 
 运行与校验规则：
 - Clashtui 只读取 `scripts.json` 和脚本，绝不会在运行时自动生成或覆盖你的修改。
-- `scripts.json`（含覆盖 `mihomo` 与 `sing-box` 的 `status_core` 动作）是启动 TUI 与执行 `clashtui service` 的**必需配置文件**；缺失或格式错误时会在启动阶段直接报错退出（`clashtui profile` 与 `clashtui mode` 子命令不依赖 `scripts.json`）。
+- `scripts.json`（含覆盖 `mihomo` 与 `sing-box` 的 `status_core` 动作）是启动 TUI、执行 `clashtui service`（`restart --soft` 除外）以及应用激活配置（`clashtui profile select --name`、命中当前激活配置的 `clashtui profile update`）的**必需配置文件**，缺失或格式错误时会直接报错退出；仅 `clashtui mode`、`clashtui profile list`、无参 `clashtui profile select`（查看当前配置名）及更新非激活配置时不读取 `scripts.json`。
 - 界面同一时间只运行一个脚本动作。非交互命令在后台运行时界面不会卡住；如果后台正在自动查服务状态时你触发了操作，Clashtui 会自动取消状态查询，优先执行你的操作。
 
 ## 安装、重装与手动部署
