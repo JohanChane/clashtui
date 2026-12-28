@@ -5,11 +5,11 @@ ClashTui synthesizes complete `sing-box` profiles from JSON templates by fetchin
 ## File Locations in `CONFIG_ROOT`
 
 - **Templates**: `CONFIG_ROOT/sing-box/templates/<name>.json`
-  *(Repository examples: `contrib/templates/sing-box/v1.12-tun_common_tpl.json` and `contrib/templates/sing-box/v1.12-tun_bypass.json`.)*
-- **Provider URLs**: `CONFIG_ROOT/sing-box/template_proxy_providers.yaml` (shared default), or embedded per template under top-level `"clashtui": { "proxy_provider_groups": { ... } }`:
+  *(Repository examples: `contrib/templates/sing-box/tun_common_tpl.json` and `contrib/templates/sing-box/tun_bypass_tpl.json`.)*
+- **Provider URLs**: `CONFIG_ROOT/sing-box/template_proxy_providers.yaml` (shared default), or embedded per template under top-level `"clashtui": { "proxy_provider_groups": { ... } }` (subscriptions must return `sing-box` JSON outbounds; Clash/Mihomo YAML subscriptions are rejected):
   ```yaml
   pvd:
-    pvd0: "https://example.com/sub1.yaml"
+    pvd0: "https://example.com/sub1.json"
     pvd1: "https://example.com/sub2.json"
   ```
 - **Runtime Override**: `CONFIG_ROOT/sing-box/core_override_config.json` is deep-merged onto the selected profile when writing `sing-box/config/config.json` (JSON objects merge recursively; **JSON arrays such as `inbounds` replace the profile's array wholesale** if present in `core_override_config.json`).
@@ -25,7 +25,7 @@ Placeholders are used inside `outbounds[]` (`expand_group_with`, `outbounds`, an
 | `"expand_group_with": ["${PPG.<group>}"]` | Generate one `selector` or `urltest` outbound (`<tag>-<provider>`) per non-empty provider in `<group>` |
 | `"expand_group_with": ["${PPG.<group>.<provider>}"]` | Generate an outbound group for a single named provider |
 | `"${PGG.<name>}"` | All group tags generated from the template outbound whose `tag` is `"<name>"` (e.g. `Auto-pvd0`, `Auto-pvd1`) |
-| `"${PGG.<name>.<provider>}"` | Specific generated group tag `<name>-<provider>` (also valid in `"default"`) |
+| `"${PGG.<name>.<provider>}"` | Specific generated group tag `<name>-<provider>` (also valid in `"default"` on non-`expand_group_with` outbounds) |
 | `"${PPG.<group>}"` (inside `outbounds: [...]`) | All concrete proxy node tags across every provider in `<group>` |
 | `"${PPG.<group>.<provider>}"` (inside `outbounds: [...]`) | All concrete proxy node tags from `<provider>` |
 
