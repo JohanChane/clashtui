@@ -741,6 +741,54 @@ mod tests {
 
     #[test]
     fn offline_selection_and_current_profile_update_save_both_cores() {
+        use std::io::{Read, Write};
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::sync::Arc;
+
+        struct OfflineApiServer {
+            addr: SocketAddr,
+            stop: Arc<AtomicBool>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl OfflineApiServer {
+            fn start() -> Self {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let stop = Arc::new(AtomicBool::new(false));
+                let thread_stop = stop.clone();
+                let handle = std::thread::spawn(move || {
+                    for mut stream in listener.incoming().flatten() {
+                        if thread_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let mut buf = [0u8; 512];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        let _ = stream.flush();
+                    }
+                });
+                Self {
+                    addr,
+                    stop,
+                    handle: Some(handle),
+                }
+            }
+        }
+
+        impl Drop for OfflineApiServer {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Release);
+                let _ = TcpStream::connect(self.addr);
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+
+        let offline_api = OfflineApiServer::start();
         let root = crate::test_support::TempDir::new("clashtui-offline");
         let config = serde_json::json!({
             "mihomo": {"core": {"config_dir": root.join("mihomo-runtime"),
@@ -761,7 +809,30 @@ mod tests {
         )
         .unwrap();
 
+        // Point default override controllers at the isolated offline endpoint so a live
+        // Mihomo/sing-box daemon on the host's 127.0.0.1:9090 is never probed or reloaded.
+        Config::load_for_test(root.path().to_path_buf()).unwrap();
+        for rel in [
+            "mihomo/core_override_config.yaml",
+            "sing-box/core_override_config.json",
+        ] {
+            let path = root.join(rel);
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                raw.contains("127.0.0.1:9090"),
+                "{rel} missing default controller"
+            );
+            std::fs::write(
+                &path,
+                raw.replace("127.0.0.1:9090", &offline_api.addr.to_string()),
+            )
+            .unwrap();
+        }
+
         let cfg = Config::load_for_test(root.path().to_path_buf()).unwrap();
+        let expected_controller = format!("http://{}", offline_api.addr);
+        assert_eq!(cfg.controller(CoreType::Mihomo), expected_controller);
+        assert_eq!(cfg.controller(CoreType::Singbox), expected_controller);
         for core in CoreType::ALL {
             let (source, target, mut content) = match core {
                 CoreType::Mihomo => (
