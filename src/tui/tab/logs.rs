@@ -249,18 +249,32 @@ fn build_ws_logs_request(
             "HTTPS external-controller '{controller}' is not supported for WebSocket logs; only plain http:// controllers are supported"
         ));
     }
-    let addr = controller
-        .strip_prefix("http://")
-        .unwrap_or(controller)
-        .trim_end_matches('/');
-    if addr.is_empty() || addr.contains('/') {
+    let rest = match controller.strip_prefix("http://") {
+        Some(rest) => rest,
+        None if !controller.contains("://") => controller,
+        None => return Err(format!("Invalid WebSocket log controller '{controller}'")),
+    }
+    .trim_end_matches('/');
+    let (addr, base_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if addr.is_empty() || addr.contains(['?', '#']) || base_path.contains(['?', '#']) {
         return Err(format!("Invalid WebSocket log controller '{controller}'"));
     }
-    let socket_target = if addr.starts_with('[') {
-        if addr.contains("]:") {
+    let socket_target = if let Some(after_bracket) = addr.strip_prefix('[') {
+        let Some((host_inside, suffix)) = after_bracket.split_once(']') else {
+            return Err(format!("Invalid WebSocket log controller '{controller}'"));
+        };
+        if host_inside.is_empty() {
+            return Err(format!("Invalid WebSocket log controller '{controller}'"));
+        }
+        if suffix.is_empty() {
+            format!("{addr}:80")
+        } else if suffix.starts_with(':') && suffix.len() > 1 {
             addr.to_owned()
         } else {
-            format!("{addr}:80")
+            return Err(format!("Invalid WebSocket log controller '{controller}'"));
         }
     } else if addr.contains(':') {
         addr.to_owned()
@@ -268,7 +282,7 @@ fn build_ws_logs_request(
         format!("{addr}:80")
     };
 
-    let url_str = format!("ws://{addr}/logs?level={level}");
+    let url_str = format!("ws://{addr}{base_path}/logs?level={level}");
     let mut request = Request::builder()
         .method("GET")
         .uri(&url_str)
@@ -313,12 +327,14 @@ fn connect_ws_logs(
             .map(|e| format!("TCP connect to '{socket_target}' failed: {e}"))
             .unwrap_or_else(|| format!("No socket addresses resolved for '{socket_target}'"))
     })?;
-    // Short read timeout keeps pause/hide/level/shutdown transitions responsive.
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_read_timeout(Some(connect_timeout));
     let _ = stream.set_write_timeout(Some(connect_timeout));
-    tungstenite::client(request, stream)
-        .map(|(ws, _)| ws)
-        .map_err(|e| e.to_string())
+    let (mut ws, _) = tungstenite::client(request, stream).map_err(|e| e.to_string())?;
+    // Short post-handshake read timeout keeps pause/hide/level/shutdown transitions responsive.
+    let _ = ws
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(250)));
+    Ok(ws)
 }
 
 fn spawn_ws_session(
@@ -502,20 +518,37 @@ impl Logs {
     }
 
     fn configure(&mut self, ui: UiTx, monitor: &MonitorView) {
+        self.configure_with(
+            ui,
+            monitor,
+            CONFIG.controller_for_core().to_owned(),
+            CONFIG.secret_for_core().map(str::to_owned),
+            Duration::from_secs(CONFIG.http_timeout().max(1)),
+        );
+    }
+
+    fn configure_with(
+        &mut self,
+        ui: UiTx,
+        monitor: &MonitorView,
+        controller: String,
+        secret: Option<String>,
+        connect_timeout: Duration,
+    ) {
         self.ui = Some(ui);
-        self.controller = CONFIG.controller_for_core().to_owned();
-        if self.controller.starts_with("https://") {
-            let msg = format!(
-                "HTTPS external-controller '{}' is not supported for WebSocket logs; only plain http:// controllers are supported",
-                self.controller
-            );
+        self.controller = controller;
+        self.secret = secret;
+        self.connect_timeout = connect_timeout;
+        if let Err(msg) =
+            build_ws_logs_request(&self.controller, self.secret.as_deref(), &self.level)
+        {
             log::error!("{msg}");
             self.unsupported_error = Some(msg.clone());
+            self.ready = false;
             self.error = Some(msg);
             return;
         }
-        self.secret = CONFIG.secret_for_core().map(str::to_owned);
-        self.connect_timeout = Duration::from_secs(CONFIG.http_timeout().max(1));
+        self.unsupported_error = None;
         self.ready = monitor.status().ready().is_ok();
         self.error = Some("Log capture is paused".to_owned());
     }
@@ -881,12 +914,23 @@ mod tests {
 
     #[test]
     #[allow(clippy::result_large_err)]
-    fn ws_request_rejects_https_and_handshakes_over_tcp_with_bearer_header() {
+    fn ws_request_supports_path_prefix_delayed_handshake_and_surfaces_validation_errors() {
         let err = build_ws_logs_request("https://127.0.0.1:9090", None, "info").unwrap_err();
         assert!(err.contains("plain http://"));
+        assert!(build_ws_logs_request("http://", None, "info").is_err());
+        assert!(build_ws_logs_request("http://[::1:9090", None, "info").is_err());
+
+        let (ipv6_target, ipv6_req) =
+            build_ws_logs_request("http://[::1]/clash/api/", None, "info").unwrap();
+        assert_eq!(ipv6_target, "[::1]:80");
+        assert_eq!(
+            ipv6_req.uri().to_string(),
+            "ws://[::1]/clash/api/logs?level=info"
+        );
+        assert_eq!(ipv6_req.headers()["Host"], "[::1]");
 
         let (target, req) = build_ws_logs_request(
-            "http://127.0.0.1:9090/",
+            "http://127.0.0.1:9090/clash/",
             Some("sec&ret=1?#/token"),
             "warning",
         )
@@ -894,7 +938,7 @@ mod tests {
         assert_eq!(target, "127.0.0.1:9090");
         assert_eq!(
             req.uri().to_string(),
-            "ws://127.0.0.1:9090/logs?level=warning"
+            "ws://127.0.0.1:9090/clash/logs?level=warning"
         );
         assert_eq!(req.headers()["Host"], "127.0.0.1:9090");
         assert_eq!(
@@ -906,17 +950,48 @@ mod tests {
             "Bearer sec&ret=1?#/token"
         );
 
+        // Non-HTTPS validation failures (e.g. control bytes in secret) must populate
+        // unsupported_error so check_core keeps the error visible and never spawns workers.
+        let monitor = MonitorView::default();
+        monitor.set_status(CoreStatus::Ready {
+            version: "1.0".into(),
+        });
+        let mut bad_logs = Logs::default();
+        bad_logs.visible = true;
+        bad_logs.paused = false;
+        bad_logs.configure_with(
+            UiTx::noop(),
+            &monitor,
+            "http://127.0.0.1:9090".into(),
+            Some("bad\x7fsecret".into()),
+            Duration::from_secs(1),
+        );
+        bad_logs.check_core(&monitor);
+        assert!(bad_logs.unsupported_error.is_some());
+        assert!(
+            bad_logs
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Invalid secret"))
+        );
+        assert!(!bad_logs.can_connect());
+        bad_logs.sync_worker();
+        assert!(bad_logs.session.is_none());
+
+        // Upgrade handshake taking >250ms must honor connect_timeout, then switch to 250ms reads.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(350));
             let mut ws = tungstenite::accept_hdr(
                 stream,
                 |req: &tungstenite::handshake::server::Request, resp| {
                     assert_eq!(
                         req.uri().path_and_query().unwrap().as_str(),
-                        "/logs?level=debug"
+                        "/clash/logs?level=debug"
                     );
+                    assert_eq!(req.headers()["Host"], addr.to_string());
                     assert_eq!(
                         req.headers()[tungstenite::http::header::AUTHORIZATION],
                         "Bearer top-secret"
@@ -933,9 +1008,14 @@ mod tests {
         });
 
         let (sock_target, client_req) =
-            build_ws_logs_request(&format!("http://{addr}"), Some("top-secret"), "debug").unwrap();
+            build_ws_logs_request(&format!("http://{addr}/clash"), Some("top-secret"), "debug")
+                .unwrap();
         let mut client_ws =
             connect_ws_logs(&sock_target, client_req, Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            client_ws.get_ref().read_timeout().unwrap(),
+            Some(Duration::from_millis(250))
+        );
         let msg = client_ws.read().unwrap();
         assert_eq!(
             msg,
