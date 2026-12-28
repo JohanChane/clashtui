@@ -1,5 +1,20 @@
+use crate::config::Config;
+use crate::http::{self, DEFAULT_CONCURRENCY};
 use anyhow::{Result, bail, ensure};
 use serde_yml::Value;
+use std::path::Path;
+
+pub fn md5_hex(bytes: &[u8]) -> String {
+    format!("{:x}", md5::compute(bytes))
+}
+
+pub fn mihomo_provider_cache_rel_path(url: &str) -> String {
+    format!("proxies/{}", md5_hex(url.as_bytes()))
+}
+
+pub fn singbox_provider_cache_filename(url: &str) -> String {
+    format!("{}.json", md5_hex(url.as_bytes()))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResourceSection {
@@ -66,7 +81,7 @@ pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
     updates
         .iter()
         .map(|u| {
-            let domain = crate::functions::http::extract_domain(&u.url).unwrap_or(&u.url);
+            let domain = http::extract_domain(&u.url).unwrap_or(&u.url);
             if u.ok {
                 format!("  {} {} {}: ok", u.section, u.name, domain)
             } else {
@@ -81,6 +96,59 @@ pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Download only net resources whose local cache files are currently missing on disk.
+pub fn fetch_missing_net_resources(
+    cfg: &Config,
+    yaml: &serde_yml::Mapping,
+    base_dir: &Path,
+    with_proxy: bool,
+) -> Vec<NetResourceUpdate> {
+    let missing: Vec<NetResource> = yaml
+        .extract(&[
+            ResourceSection::ProxyProvider,
+            ResourceSection::RuleProvider,
+        ])
+        .into_iter()
+        .filter(|resource| !base_dir.join(&resource.path).exists())
+        .collect();
+    fetch_net_resource_statuses_from_resources(cfg, &missing, base_dir, with_proxy)
+}
+
+pub(crate) fn fetch_net_resource_statuses_from_resources(
+    cfg: &Config,
+    resources: &[NetResource],
+    base_dir: &Path,
+    with_proxy: bool,
+) -> Vec<NetResourceUpdate> {
+    if resources.is_empty() {
+        return Vec::new();
+    }
+
+    let items: Vec<NetResource> = resources.to_vec();
+    http::parallel_map(items, DEFAULT_CONCURRENCY, |resource| {
+        let dest = base_dir.join(&resource.path);
+        match http::download_profile_with(cfg, &resource.url, with_proxy).and_then(|buf| {
+            validate_resource_bytes(resource.format, &buf)?;
+            crate::config::atomic_write(&dest, &buf)
+        }) {
+            Ok(()) => NetResourceUpdate {
+                name: resource.name,
+                url: resource.url,
+                section: resource.section,
+                ok: true,
+                error: None,
+            },
+            Err(e) => NetResourceUpdate {
+                name: resource.name,
+                url: resource.url,
+                section: resource.section,
+                ok: false,
+                error: Some(format!("{e:#}")),
+            },
+        }
+    })
 }
 
 pub trait ExtractNetResources {
@@ -121,16 +189,11 @@ impl ExtractNetResources for serde_yml::Mapping {
                     None => continue,
                 };
 
-                let path = match provider_map
+                let path = provider_map
                     .get(Value::String("path".to_string()))
                     .and_then(|v| v.as_str())
-                {
-                    Some(s) => s.to_owned(),
-                    None => {
-                        let hash = format!("{:x}", md5::compute(url.as_bytes()));
-                        format!("proxies/{hash}")
-                    }
-                };
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| mihomo_provider_cache_rel_path(&url));
 
                 resources.push(NetResource {
                     name,
@@ -155,7 +218,7 @@ fn singbox_rule_set_format(path: &str, declared_format: Option<&str>) -> Resourc
 }
 
 fn default_rule_set_path(tag: &str, url: &str, declared_format: Option<&str>) -> String {
-    let hash = format!("{:x}", md5::compute(format!("{tag}\0{url}").as_bytes()));
+    let hash = md5_hex(format!("{tag}\0{url}").as_bytes());
     let url_path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
     let ext = if declared_format == Some("source") || url_path.ends_with(".json") {
         "json"
@@ -222,14 +285,11 @@ pub fn extract_singbox_net_resources(content: &serde_json::Value) -> Vec<NetReso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::File;
-
     fn load_test_yaml() -> serde_yml::Mapping {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/profiles/mihomo/net_resource_test.yaml"
-        );
-        serde_yml::from_reader(File::open(path).unwrap()).unwrap()
+        serde_yml::from_str(&crate::test_support::read_fixture(
+            "tests/profiles/mihomo/net_resource_test.yaml",
+        ))
+        .unwrap()
     }
 
     #[test]
@@ -430,51 +490,5 @@ mod tests {
 
         assert!(validate_resource_bytes(ResourceFormat::Binary, b"\x00\x01\xff").is_ok());
         assert!(validate_resource_bytes(ResourceFormat::Binary, b"").is_err());
-    }
-
-    fn load_singbox_profile(name: &str) -> serde_json::Value {
-        let path = format!(
-            "{}/tests/profiles/sing-box/{}",
-            env!("CARGO_MANIFEST_DIR"),
-            name
-        );
-        let data = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str(&data).unwrap()
-    }
-
-    #[test]
-    fn singbox_profile_minimal_has_no_resources() {
-        let json = load_singbox_profile("minimal.json");
-        let resources = extract_singbox_net_resources(&json);
-        assert!(resources.is_empty());
-    }
-
-    #[test]
-    fn singbox_profile_with_providers_finds_outbounds() {
-        let json = load_singbox_profile("with_providers.json");
-        let resources = extract_singbox_net_resources(&json);
-        assert_eq!(resources.len(), 4);
-        let pp_count = resources
-            .iter()
-            .filter(|r| r.section == ResourceSection::ProxyProvider)
-            .count();
-        assert_eq!(pp_count, 2);
-        let rp_count = resources
-            .iter()
-            .filter(|r| r.section == ResourceSection::RuleProvider)
-            .count();
-        assert_eq!(rp_count, 2);
-    }
-
-    #[test]
-    fn singbox_profile_full_finds_rulesets() {
-        let json = load_singbox_profile("full.json");
-        let resources = extract_singbox_net_resources(&json);
-        let rp: Vec<_> = resources
-            .iter()
-            .filter(|r| r.section == ResourceSection::RuleProvider)
-            .collect();
-        assert!(!rp.is_empty());
-        assert!(rp.iter().all(|r| r.format == ResourceFormat::Binary));
     }
 }

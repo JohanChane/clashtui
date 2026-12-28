@@ -1,14 +1,11 @@
-use ratatui::{text::Text, widgets::Paragraph};
-
-use super::dev::*;
-
-newtype_tab!(@no_action StatusTab(Status));
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use ratatui::{text::Text, widgets::Paragraph};
+
+use super::dev::*;
+use crate::api::{self, types::ClashConfig};
 use crate::config::{CONFIG, CoreType, singbox::SingboxInbound};
-use crate::functions::restful::{self, types::ClashConfig};
 
 type InboundStamp = (PathBuf, SystemTime, u64);
 
@@ -50,7 +47,7 @@ fn read_inbounds_cached(path: &Path, cached: Option<&InboundStamp>) -> InboundRe
 }
 
 #[derive(Default)]
-struct Status {
+pub(in crate::tui) struct Status {
     config: Option<ClashConfig>,
     singbox_inbounds: Option<Vec<SingboxInbound>>,
     inbound_stamp: Option<InboundStamp>,
@@ -107,7 +104,7 @@ impl Page for Status {
         _cx: &RenderCx<'_>,
     ) {
         let block = Block::bordered()
-            .border_style(Theme::get().section("status").border)
+            .border_style(Theme::get().status.border)
             .title(Self::TITLE);
         let mut lines: Vec<String> = vec![];
         if let Some(ref ver) = self.version {
@@ -162,36 +159,35 @@ impl Status {
         let core = CONFIG.current_core();
         let singbox_config_path = (core == CoreType::Singbox)
             .then(|| CONFIG.cfg_file.singbox.core.config_path.clone())
-            .filter(|path| !path.is_empty());
+            .filter(|path| !path.as_os_str().is_empty());
         let cached_stamp = self
             .singbox_inbounds
             .is_some()
             .then(|| self.inbound_stamp.clone())
             .flatten();
-        async move {
-            let (config, refresh) = tri!(
-                tokio::task::spawn_blocking(move || {
-                    let config = restful::config::fetch()?;
-                    let refresh = match singbox_config_path.as_deref() {
-                        Some(path) => read_inbounds_cached(Path::new(path), cached_stamp.as_ref()),
-                        None => InboundRefresh::NotSingbox,
-                    };
-                    Ok::<_, anyhow::Error>((config, refresh))
-                })
-                .await
-                .unwrap(),
-                or_set
-            );
-            wrapper(move |content: &mut Self| {
-                if CONFIG.current_core() != core {
-                    return;
-                }
-                content.config = Some(config);
-                content.apply_inbound_refresh(refresh);
-                content.error = None;
+        cx.spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                let config = api::config::fetch()?;
+                let refresh = match singbox_config_path.as_deref() {
+                    Some(path) => read_inbounds_cached(path, cached_stamp.as_ref()),
+                    None => InboundRefresh::NotSingbox,
+                };
+                Ok::<_, anyhow::Error>((config, refresh))
             })
-        }
-        .spawn_at(cx);
+            .await
+            .unwrap();
+            move |content: &mut Self| match result {
+                Ok((config, refresh)) => {
+                    if CONFIG.current_core() != core {
+                        return;
+                    }
+                    content.config = Some(config);
+                    content.apply_inbound_refresh(refresh);
+                    content.error = None;
+                }
+                Err(err) => content.error = Some(err.to_string()),
+            }
+        });
     }
 }
 
@@ -303,21 +299,17 @@ mod tests {
     use super::*;
 
     fn load_singbox_config() -> ClashConfig {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/sing-box/configs.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str(&data).unwrap()
+        serde_json::from_str(&crate::test_support::read_fixture(
+            "tests/apidata/sing-box/configs.json",
+        ))
+        .unwrap()
     }
 
     fn load_mihomo_config() -> ClashConfig {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/mihomo/configs.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str(&data).unwrap()
+        serde_json::from_str(&crate::test_support::read_fixture(
+            "tests/apidata/mihomo/configs.json",
+        ))
+        .unwrap()
     }
 
     #[test]
@@ -401,13 +393,11 @@ mod tests {
         assert!(status.inbound_stamp.is_some());
         assert_eq!(status.singbox_inbounds.as_ref().unwrap().len(), 1);
 
-        // Unchanged metadata skips re-reading the file.
         let second = read_inbounds_cached(&file, status.inbound_stamp.as_ref());
         assert!(matches!(second, InboundRefresh::Unchanged));
         status.apply_inbound_refresh(second);
         assert_eq!(status.singbox_inbounds.as_ref().unwrap().len(), 1);
 
-        // Changing file size/content reloads inbounds.
         std::fs::write(
             &file,
             r#"{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":2080},{"type":"tun"}]}"#,
@@ -418,7 +408,6 @@ mod tests {
         status.apply_inbound_refresh(third);
         assert_eq!(status.singbox_inbounds.as_ref().unwrap().len(), 2);
 
-        // Invalidating inbound_stamp forces a reload even without file changes.
         status.inbound_stamp = None;
         let fourth = read_inbounds_cached(&file, status.inbound_stamp.as_ref());
         assert!(matches!(fourth, InboundRefresh::Loaded { .. }));

@@ -196,7 +196,7 @@ impl IndexedItem {
     }
 }
 
-pub struct FzfFinder {
+pub(in crate::tui) struct FzfFinder {
     items: Vec<String>,
     indexed: Vec<IndexedItem>,
     input: super::input::Input,

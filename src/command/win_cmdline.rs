@@ -3,6 +3,7 @@
 //! Kept free of Win32 syscalls so every quoting and environment rule is unit-tested on all hosts.
 
 use anyhow::{Result, bail, ensure};
+use std::path::{Path, PathBuf};
 
 const QUOTE: u16 = b'"' as u16;
 const BACKSLASH: u16 = b'\\' as u16;
@@ -18,6 +19,46 @@ pub fn ensure_no_nul(units: &[u16], what: &str) -> Result<()> {
         "{what} cannot contain an interior NUL character"
     );
     Ok(())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// Probe a candidate executable path for direct `CreateProcessW` execution.
+///
+/// When `base` has no extension, only native PE/DOS extensions (`exe` and `com`) are considered
+/// (honoring their relative priority in `pathext` when listed). Batch shims (`.bat`/`.cmd`, which
+/// `CreateProcessW` implicitly wraps in `cmd.exe /c` without `cmd.exe` metacharacter escaping) and
+/// non-PE script extensions (`.vbs`, `.js`, `.msc`, `.ps1`, etc., which fail with
+/// `ERROR_BAD_EXE_FORMAT`) are intentionally ignored.
+pub fn probe_pe_candidate(base: &Path, pathext: Option<&str>) -> Option<PathBuf> {
+    if base.extension().is_some() {
+        return is_executable_file(base).then(|| base.to_path_buf());
+    }
+
+    let mut order: [&str; 2] = ["exe", "com"];
+    if let Some(pathext) = pathext {
+        for token in pathext.split(';') {
+            let ext = token.trim().trim_start_matches('.');
+            if ext.eq_ignore_ascii_case("com") {
+                order = ["com", "exe"];
+                break;
+            }
+            if ext.eq_ignore_ascii_case("exe") {
+                order = ["exe", "com"];
+                break;
+            }
+        }
+    }
+
+    for ext in order {
+        let with_ext = base.with_extension(ext);
+        if is_executable_file(&with_ext) {
+            return Some(with_ext);
+        }
+    }
+    is_executable_file(base).then(|| base.to_path_buf())
 }
 
 /// Encode `program` (`argv[0]`) and `args` (`argv[1..]`) into a NUL-terminated UTF-16 command
@@ -341,5 +382,39 @@ mod tests {
         assert!(encode_env_block([], [(utf16("BAD=KEY"), utf16("v"))]).is_err());
         assert!(encode_env_block([], [(vec![b'A' as u16, 0], utf16("v"))]).is_err());
         assert!(encode_env_block([], [(utf16("A"), vec![b'v' as u16, 0])]).is_err());
+    }
+
+    #[test]
+    fn probe_pe_candidate_ignores_batch_and_script_shims_in_pathext() {
+        let dir = crate::test_support::TempDir::new("clashtui-win-probe");
+        let pathext = Some(".BAT;.CMD;.VBS;.JS;.PS1;.COM;.EXE");
+
+        for shim in ["code.cmd", "code.bat", "code.vbs", "code.ps1"] {
+            std::fs::write(dir.join(shim), b"shim").unwrap();
+        }
+        // Must not resolve bare "code" to .cmd/.bat/.vbs/.ps1 even when listed earlier in PATHEXT.
+        assert_eq!(probe_pe_candidate(&dir.join("code"), pathext), None);
+
+        // Explicit extension is still checked verbatim.
+        assert_eq!(
+            probe_pe_candidate(&dir.join("code.cmd"), pathext),
+            Some(dir.join("code.cmd"))
+        );
+
+        // Once native .exe/.com exist, respects relative .COM vs .EXE priority from PATHEXT.
+        std::fs::write(dir.join("tool.exe"), b"pe").unwrap();
+        std::fs::write(dir.join("tool.com"), b"pe").unwrap();
+        assert_eq!(
+            probe_pe_candidate(&dir.join("tool"), Some(".COM;.EXE;.BAT;.CMD")),
+            Some(dir.join("tool.com"))
+        );
+        assert_eq!(
+            probe_pe_candidate(&dir.join("tool"), Some(".EXE;.COM;.BAT;.CMD")),
+            Some(dir.join("tool.exe"))
+        );
+        assert_eq!(
+            probe_pe_candidate(&dir.join("tool"), None),
+            Some(dir.join("tool.exe"))
+        );
     }
 }

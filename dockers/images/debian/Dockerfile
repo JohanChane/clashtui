@@ -11,7 +11,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     curl \
     ca-certificates \
-    fzf \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

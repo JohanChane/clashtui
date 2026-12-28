@@ -1,39 +1,40 @@
 use super::super::dev::*;
-use crate::functions::restful::proxies::{self};
+use crate::api::proxies;
 use std::time::{Duration, Instant};
 
+use super::Action;
 use super::tree::{NodeItem, NodeType, ProxyTree, SortMode};
 
-#[derive(Default)]
-pub(super) struct Proxies {
-    pub tree: ProxyTree,
-    pub proxies: proxies::ProxyCatalog,
-    pub error: Option<String>,
-    pub testing_since: Option<Instant>,
-    pub jump_target: Option<SelectionKey>,
-    pub filter: Filter,
-}
+pub(super) type SelectionKey = (String, Option<String>, NodeType);
 
-type SelectionKey = (String, Option<String>, NodeType);
+#[derive(Default)]
+pub(in crate::tui) struct Proxies {
+    pub(super) tree: ProxyTree,
+    pub(super) proxies: proxies::ProxyCatalog,
+    pub(super) error: Option<String>,
+    pub(super) testing_since: Option<Instant>,
+    pub(super) list: FilteredList<SelectionKey>,
+}
 
 impl Proxies {
     pub(super) fn visible_indices(&self) -> Vec<usize> {
-        filter::visible_indices(&self.tree.nodes, |node| self.filter.matches(&node.name))
+        self.list
+            .visible_indices(&self.tree.nodes, |f, node| f.matches(&node.name))
     }
 
-    pub(super) fn finder_items(
+    pub(super) fn finder_candidates(
         &self,
         parent_filter: Option<&Option<String>>,
-    ) -> Vec<(String, usize)> {
+    ) -> Vec<(String, SelectionKey)> {
         self.tree
             .nodes
             .iter()
             .enumerate()
             .filter(|(_, n)| {
                 parent_filter.is_none_or(|parent| &n.parent == parent)
-                    && self.filter.matches(&n.name)
+                    && self.list.filter.matches(&n.name)
             })
-            .map(|(i, n)| (Self::fzf_display(n), i))
+            .filter_map(|(i, n)| Some((Self::fzf_display(n), self.selection_key_at(i)?)))
             .collect()
     }
 
@@ -43,7 +44,7 @@ impl Proxies {
     }
 
     fn apply_finder_target(&mut self, state: &mut ListState) {
-        if let Some(target) = self.jump_target.take() {
+        if let Some(target) = self.list.jump_target.take() {
             let mut found = ListState::default();
             self.restore_selection(Some(target), &mut found);
             // A removed target cancels the jump; keep the current page selection.
@@ -53,18 +54,18 @@ impl Proxies {
         }
     }
 
-    fn resolve_group_for_sort(&self, node_idx: usize) -> Option<String> {
-        let node = self.tree.node_at(node_idx)?;
-        match node.node_type {
-            NodeType::Folder => Some(node.name.clone()),
-            NodeType::Link | NodeType::File => node.parent.clone(),
-        }
+    pub(super) fn resolve_group_for_sort(&self, node_idx: usize) -> Option<String> {
+        self.tree
+            .node_at(node_idx)
+            .and_then(NodeItem::group_name)
+            .map(str::to_owned)
     }
 
     fn fzf_display(node: &NodeItem) -> String {
         let mut s = node.name.clone();
-        if !node.proxy_type.is_empty() {
-            s.push_str(&format!("  [{}]", node.proxy_type));
+        if let Some(badge) = node.type_badge() {
+            s.push_str("  ");
+            s.push_str(&badge);
         }
         if node.node_type != NodeType::Folder {
             if node.tcp {
@@ -74,13 +75,8 @@ impl Proxies {
                 s.push_str(" UDP");
             }
         }
-        if let Some(d) = node.delay {
-            let delay_str = if d == 0 {
-                "  FAIL".to_owned()
-            } else {
-                format!("  {}ms", d)
-            };
-            s.push_str(&delay_str);
+        if let Some(delay) = node.delay_badge() {
+            s.push_str(&delay);
         }
         if node.ambiguous {
             s.push_str("  (ambiguous name)");
@@ -88,18 +84,18 @@ impl Proxies {
         s
     }
 
-    pub(crate) fn selection_key_at(&self, node_index: usize) -> Option<SelectionKey> {
+    pub(super) fn selection_key_at(&self, node_index: usize) -> Option<SelectionKey> {
         self.tree
             .node_at(node_index)
             .map(|n| (n.name.clone(), n.parent.clone(), n.node_type.clone()))
     }
 
-    pub(crate) fn selection_key(&self, state: &ListState) -> Option<SelectionKey> {
+    pub(super) fn selection_key(&self, state: &ListState) -> Option<SelectionKey> {
         self.selected_node_index(state)
             .and_then(|idx| self.selection_key_at(idx))
     }
 
-    pub(crate) fn restore_selection(&self, key: Option<SelectionKey>, state: &mut ListState) {
+    pub(super) fn restore_selection(&self, key: Option<SelectionKey>, state: &mut ListState) {
         state.select(None);
         if let Some((name, parent, ntype)) = key
             && let Some(src_idx) = self
@@ -115,109 +111,50 @@ impl Proxies {
         }
     }
 
-    fn handle_sort(&mut self, sort_mode: super::Sort, state: &mut ListState) {
-        match sort_mode {
-            super::Sort::ByName => {
-                if let Some(node_idx) = self.selected_node_index(state)
-                    && let Some(group_name) = self.resolve_group_for_sort(node_idx)
-                    && let Some(idx) = self.tree.find_folder_index(&group_name)
-                {
-                    let new_mode = if self.tree.nodes[idx].sort_mode == SortMode::ByName {
-                        SortMode::None
-                    } else {
-                        SortMode::ByName
-                    };
-                    self.tree.nodes[idx].sort_mode = new_mode;
-                    let key = self.selection_key(state);
-                    self.tree.rebuild_from_proxies(&self.proxies);
-                    self.restore_selection(key, state);
-                }
-            }
-            super::Sort::ByDelay => {
-                if let Some(node_idx) = self.selected_node_index(state)
-                    && let Some(group_name) = self.resolve_group_for_sort(node_idx)
-                    && let Some(idx) = self.tree.find_folder_index(&group_name)
-                {
-                    let new_mode = if self.tree.nodes[idx].sort_mode == SortMode::ByDelay {
-                        SortMode::None
-                    } else {
-                        SortMode::ByDelay
-                    };
-                    self.tree.nodes[idx].sort_mode = new_mode;
-                    let key = self.selection_key(state);
-                    self.tree.rebuild_from_proxies(&self.proxies);
-                    self.restore_selection(key, state);
-                }
-            }
-            super::Sort::Reset => {
-                if let Some(node_idx) = self.selected_node_index(state)
-                    && let Some(group_name) = self.resolve_group_for_sort(node_idx)
-                    && let Some(idx) = self.tree.find_folder_index(&group_name)
-                {
-                    self.tree.nodes[idx].sort_mode = SortMode::None;
-                    let key = self.selection_key(state);
-                    self.tree.rebuild_from_proxies(&self.proxies);
-                    self.restore_selection(key, state);
-                }
-            }
-            super::Sort::GlobalByName => {
-                let all_by_name = self
+    fn set_group_sort(&mut self, state: &mut ListState, toggle_to: Option<SortMode>) {
+        let Some(idx) = self
+            .selected_node_index(state)
+            .and_then(|node_idx| self.resolve_group_for_sort(node_idx))
+            .and_then(|group_name| self.tree.find_folder_index(&group_name))
+        else {
+            return;
+        };
+        self.tree.nodes[idx].sort_mode = match toggle_to {
+            Some(target) if self.tree.nodes[idx].sort_mode != target => target,
+            _ => SortMode::None,
+        };
+        let key = self.selection_key(state);
+        self.tree.rebuild_from_proxies(&self.proxies);
+        self.restore_selection(key, state);
+    }
+
+    fn set_global_sort(&mut self, state: &mut ListState, toggle_to: Option<SortMode>) {
+        let new_mode = match toggle_to {
+            Some(target)
+                if !self
                     .tree
                     .nodes
                     .iter()
                     .filter(|n| n.node_type == NodeType::Folder)
-                    .all(|n| n.sort_mode == SortMode::ByName);
-                let new_mode = if all_by_name {
-                    SortMode::None
-                } else {
-                    SortMode::ByName
-                };
-                for node in &mut self.tree.nodes {
-                    if node.node_type == NodeType::Folder {
-                        node.sort_mode = new_mode;
-                    }
-                }
-                let key = self.selection_key(state);
-                self.tree.rebuild_from_proxies(&self.proxies);
-                self.restore_selection(key, state);
+                    .all(|n| n.sort_mode == target) =>
+            {
+                target
             }
-            super::Sort::GlobalByDelay => {
-                let all_by_delay = self
-                    .tree
-                    .nodes
-                    .iter()
-                    .filter(|n| n.node_type == NodeType::Folder)
-                    .all(|n| n.sort_mode == SortMode::ByDelay);
-                let new_mode = if all_by_delay {
-                    SortMode::None
-                } else {
-                    SortMode::ByDelay
-                };
-                for node in &mut self.tree.nodes {
-                    if node.node_type == NodeType::Folder {
-                        node.sort_mode = new_mode;
-                    }
-                }
-                let key = self.selection_key(state);
-                self.tree.rebuild_from_proxies(&self.proxies);
-                self.restore_selection(key, state);
-            }
-            super::Sort::GlobalReset => {
-                for node in &mut self.tree.nodes {
-                    if node.node_type == NodeType::Folder {
-                        node.sort_mode = SortMode::None;
-                    }
-                }
-                let key = self.selection_key(state);
-                self.tree.rebuild_from_proxies(&self.proxies);
-                self.restore_selection(key, state);
+            _ => SortMode::None,
+        };
+        for node in &mut self.tree.nodes {
+            if node.node_type == NodeType::Folder {
+                node.sort_mode = new_mode;
             }
         }
+        let key = self.selection_key(state);
+        self.tree.rebuild_from_proxies(&self.proxies);
+        self.restore_selection(key, state);
     }
 }
 
 impl Page for Proxies {
-    type Action = super::Action;
+    type Action = Action;
     type State = ListState;
     const TITLE: &str = "Proxies";
     const TICK: Option<Duration> = Some(Duration::from_secs(5));
@@ -231,43 +168,33 @@ impl Page for Proxies {
     }
 
     fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {
-        match event {
+        if matches!(
+            event,
             Event::Shown
-            | Event::Tick
-            | Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
-                self.reload(cx)
-            }
-            _ => {}
+                | Event::Tick
+                | Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged)
+        ) {
+            self.reload(cx);
         }
     }
 
-    fn on_action(
-        &mut self,
-        action: super::Action,
-        cx: &mut ActionCx<'_, Self>,
-        state: &mut Self::State,
-    ) {
+    fn on_action(&mut self, action: Action, cx: &mut ActionCx<'_, Self>, state: &mut Self::State) {
         match action {
-            super::Action::MoveUp => {
-                let len = self.visible_indices().len();
-                filter::move_list_cursor(state, len, CursorMove::Up);
+            Action::MoveUp => {
+                filter::move_list_cursor(state, self.visible_indices().len(), CursorMove::Up)
             }
-            super::Action::MoveDown => {
-                let len = self.visible_indices().len();
-                filter::move_list_cursor(state, len, CursorMove::Down);
+            Action::MoveDown => {
+                filter::move_list_cursor(state, self.visible_indices().len(), CursorMove::Down)
             }
-            super::Action::GoTop => {
-                let len = self.visible_indices().len();
-                filter::move_list_cursor(state, len, CursorMove::First);
+            Action::GoTop => {
+                filter::move_list_cursor(state, self.visible_indices().len(), CursorMove::First)
             }
-            super::Action::GoBottom => {
-                let len = self.visible_indices().len();
-                filter::move_list_cursor(state, len, CursorMove::Last);
+            Action::GoBottom => {
+                filter::move_list_cursor(state, self.visible_indices().len(), CursorMove::Last)
             }
-            super::Action::Parent => {
+            Action::Parent => {
                 let visible = self.visible_indices();
-                let current = filter::selected_visible_index(state.selected(), &visible);
-                let parent = current
+                let parent = filter::selected_visible_index(state.selected(), &visible)
                     .and_then(|idx| self.tree.node_at(idx))
                     .and_then(|n| n.parent.clone());
                 if let Some(parent) = parent
@@ -277,10 +204,9 @@ impl Page for Proxies {
                     state.select(Some(vis_idx));
                 }
             }
-            super::Action::Expand => {
+            Action::Expand => {
                 let visible = self.visible_indices();
-                let current = filter::selected_visible_index(state.selected(), &visible);
-                let info = current
+                let info = filter::selected_visible_index(state.selected(), &visible)
                     .and_then(|idx| self.tree.node_at(idx))
                     .map(|n| (n.name.clone(), n.node_type.clone()));
                 if let Some((name, ntype)) = info {
@@ -301,9 +227,9 @@ impl Page for Proxies {
                     }
                 }
             }
-            super::Action::Select => {
-                let current = self.selected_node_index(state);
-                let info = current
+            Action::Select => {
+                let info = self
+                    .selected_node_index(state)
                     .and_then(|idx| self.tree.node_at(idx))
                     .map(|n| (n.name.clone(), n.node_type.clone(), n.parent.clone()));
                 if let Some((name, ntype, parent)) = info {
@@ -321,19 +247,24 @@ impl Page for Proxies {
                     }
                 }
             }
-            super::Action::CollapseAll => {
+            Action::CollapseAll => {
                 let key = self.selection_key(state);
                 self.tree.collapse_all(&self.proxies);
                 self.restore_selection(key, state);
             }
-            super::Action::ExpandAll => {
+            Action::ExpandAll => {
                 let key = self.selection_key(state);
                 self.tree.expand_all(&self.proxies);
                 self.restore_selection(key, state);
             }
-            super::Action::Refresh => self.reload(&mut cx.as_event()),
-            super::Action::Sort(sort_mode) => self.handle_sort(sort_mode, state),
-            super::Action::TestDelay => {
+            Action::Refresh => self.reload(cx),
+            Action::SortByName => self.set_group_sort(state, Some(SortMode::ByName)),
+            Action::SortByDelay => self.set_group_sort(state, Some(SortMode::ByDelay)),
+            Action::ResetSort => self.set_group_sort(state, None),
+            Action::GlobalSortByName => self.set_global_sort(state, Some(SortMode::ByName)),
+            Action::GlobalSortByDelay => self.set_global_sort(state, Some(SortMode::ByDelay)),
+            Action::GlobalResetSort => self.set_global_sort(state, None),
+            Action::TestDelay => {
                 let info = self
                     .selected_node_index(state)
                     .and_then(|idx| self.tree.node_at(idx))
@@ -342,31 +273,21 @@ impl Page for Proxies {
                     self.test_delay(name, ntype, cx);
                 }
             }
-            super::Action::TestAllDelay => self.test_all_delay(cx),
-            super::Action::Search => {
-                let ui = cx.ui().clone();
-                async move {
-                    let filter = tri!(Input::prompt_filter(&ui).await, or_cancel);
-                    wrapper(move |content: &mut Self| {
-                        content.filter = filter;
-                    })
-                }
-                .spawn_at(cx);
+            Action::TestAllDelay => self.test_all_delay(cx),
+            Action::Search => FilteredList::prompt_search(cx, |p| &mut p.list),
+            Action::FzfFind => {
+                let candidates = self.finder_candidates(None);
+                FilteredList::prompt_fzf(cx, "Find Proxy", candidates, |p| &mut p.list);
             }
-            super::Action::FzfFind => {
-                let items = self.finder_items(None);
-                self.fzf_find(items, cx);
-            }
-            super::Action::GroupSelect => {
+            Action::GroupSelect => {
                 let parent = self
                     .selected_node_index(state)
                     .and_then(|idx| self.tree.node_at(idx))
                     .and_then(|n| n.parent.clone());
-                let group_name = parent.as_deref().unwrap_or("top");
-                let prompt = format!("Select in {group_name}");
-                let items = self.finder_items(Some(&parent));
-                if !items.is_empty() {
-                    self.fzf_find_with_prompt(items, prompt, cx);
+                let prompt = format!("Select in {}", parent.as_deref().unwrap_or("top"));
+                let candidates = self.finder_candidates(Some(&parent));
+                if !candidates.is_empty() {
+                    FilteredList::prompt_fzf(cx, prompt, candidates, |p| &mut p.list);
                 }
             }
         }
@@ -388,15 +309,11 @@ impl Page for Proxies {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::functions::restful::proxies::ProxyCatalog;
+    use crate::api::proxies::ProxyCatalog;
     use ratatui::widgets::ListState;
 
     fn load_fixture() -> (Proxies, ListState) {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/apidata/mihomo/proxies.json"
-        );
-        let data = std::fs::read_to_string(path).unwrap();
+        let data = crate::test_support::read_fixture("tests/apidata/mihomo/proxies.json");
         let response: ProxyCatalog = serde_json::from_str(&data).unwrap();
         let content = Proxies {
             tree: ProxyTree::build(response.clone()),
@@ -435,7 +352,7 @@ mod tests {
     #[test]
     fn filtered_navigation_and_render_keep_visible_indices_consistent() {
         let (mut content, mut state) = load_fixture();
-        content.filter.set("sl-hajimi");
+        content.list.filter.set("sl-hajimi");
         let visible = content.visible_indices();
         assert!(!visible.is_empty());
         let target_raw = visible[0];
@@ -452,7 +369,6 @@ mod tests {
         terminal
             .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
-        // Visible cursor stays at 0 across renders and resolves to the filtered node, not raw[0].
         assert_eq!(state.selected(), Some(0));
         assert_eq!(content.selected_node_index(&state), Some(target_raw));
         assert_eq!(
@@ -460,7 +376,6 @@ mod tests {
             Some("Sl-hajimi".to_owned())
         );
 
-        // Rendering a second time must not drift or overwrite state with raw indices.
         terminal
             .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
@@ -481,13 +396,13 @@ mod tests {
         state.select(Some(0));
         let target = content.selection_key(&state);
 
-        content.jump_target = target.clone();
+        content.list.jump_target = target.clone();
         content.tree.nodes.swap(0, 2);
         content.apply_finder_target(&mut state);
         assert_eq!(state.selected(), Some(2));
 
         state.select(Some(1));
-        content.jump_target = target;
+        content.list.jump_target = target;
         content.tree.nodes.pop();
         let monitor = MonitorView::default();
         let cx = RenderCx {
@@ -582,7 +497,7 @@ mod tests {
     fn filtered_finder_and_group_select_scope_candidates_and_preserve_filter() {
         let (mut content, mut state) = load_fixture();
         content.tree.expand_all(&content.proxies);
-        content.filter = Filter::new("hajimi");
+        content.list.filter = Filter::new("hajimi");
 
         let expected = content.visible_indices();
         assert!(
@@ -590,20 +505,23 @@ mod tests {
             "expected multiple matches: {expected:?}"
         );
 
-        let finder = content.finder_items(None);
-        let finder_indices: Vec<usize> = finder.iter().map(|(_, i)| *i).collect();
-        assert_eq!(finder_indices, expected);
+        let finder = content.finder_candidates(None);
+        let expected_keys: Vec<_> = expected
+            .iter()
+            .filter_map(|&i| content.selection_key_at(i))
+            .collect();
+        let finder_keys: Vec<_> = finder.iter().map(|(_, k)| k.clone()).collect();
+        assert_eq!(finder_keys, expected_keys);
 
         let entry_parent = Some("Entry".to_owned());
-        let group_finder = content.finder_items(Some(&entry_parent));
+        let group_finder = content.finder_candidates(Some(&entry_parent));
         assert!(!group_finder.is_empty());
-        assert!(group_finder.iter().all(|(_, i)| {
-            let node = &content.tree.nodes[*i];
-            node.parent == entry_parent && content.filter.matches(&node.name)
+        assert!(group_finder.iter().all(|(_, (name, parent, _))| {
+            parent == &entry_parent && content.list.filter.matches(name)
         }));
 
         let second_raw = expected[1];
-        content.jump_target = content.selection_key_at(second_raw);
+        content.list.jump_target = content.selection_key_at(second_raw);
         let monitor = MonitorView::default();
         let cx = RenderCx {
             monitor: &monitor,
@@ -614,7 +532,7 @@ mod tests {
         terminal
             .draw(|frame| content.render(frame, frame.area(), &mut state, true, &cx))
             .unwrap();
-        assert_eq!(content.filter.raw(), "hajimi");
+        assert_eq!(content.list.filter.raw(), "hajimi");
         assert_eq!(state.selected(), Some(1));
         assert_eq!(content.selected_node_index(&state), Some(second_raw));
     }

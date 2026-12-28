@@ -1,5 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsStr,
+    fs::{File, OpenOptions},
+    path::{Path, PathBuf},
+};
 
 pub mod defs {
     pub const CONFIG_FILE: &str = "config.yaml";
@@ -12,6 +16,26 @@ pub mod defs {
     pub const TEMPLATE_DIR: &str = "templates";
     pub const KEYMAP_FILE: &str = "keymap.yaml";
     pub const PROXY_PROVIDERS_DIR: &str = "proxy-providers";
+}
+
+/// Create a new uniquely-named temporary file inside `dir` using `create_new(true)`.
+pub fn create_unique_temp_file(dir: &Path, prefix: &str, suffix: &str) -> Result<(PathBuf, File)> {
+    for _ in 0..8 {
+        let candidate = dir.join(format!("{prefix}{}{suffix}", fastrand::u64(..)));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Failed to create {}", candidate.display()));
+            }
+        }
+    }
+    bail!("Failed to allocate temporary file in {}", dir.display())
 }
 
 /// Atomically replace `path` with `content`, resolving symlinks and preserving existing permissions.
@@ -37,28 +61,9 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("clashtui");
-    let mut created = None;
-    for _ in 0..8 {
-        let candidate = target.with_file_name(format!(".{file_name}.{}.tmp", fastrand::u64(..)));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                created = Some((candidate, file));
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Failed to create {}", candidate.display()));
-            }
-        }
-    }
-    let (temp, mut file) = created.ok_or_else(|| {
-        anyhow::anyhow!("Failed to allocate temporary file for {}", target.display())
-    })?;
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let (temp, mut file) = create_unique_temp_file(parent, &format!(".{file_name}."), ".tmp")
+        .with_context(|| format!("Failed to allocate temporary file for {}", target.display()))?;
     let result = (|| -> Result<()> {
         if let Ok(metadata) = std::fs::metadata(target) {
             file.set_permissions(metadata.permissions())?;
@@ -76,8 +81,7 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
 }
 
 pub(super) fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
-    let fp =
-        std::fs::File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
+    let fp = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
     serde_yml::from_reader(fp).with_context(|| format!("Failed to parse {}", path.display()))
 }
 
@@ -121,35 +125,44 @@ pub(super) fn normalize_dir(path: &Path) -> Result<PathBuf> {
 }
 
 /// Resolve a config path relative to `root` instead of the process working directory.
-pub(super) fn resolve_relative_to(root: &Path, raw: &str) -> Result<String> {
-    if raw.is_empty() {
-        return Ok(String::new());
+pub(super) fn resolve_relative_to(root: &Path, raw: &Path) -> Result<PathBuf> {
+    if raw.as_os_str().is_empty() {
+        return Ok(PathBuf::new());
     }
-    let path = Path::new(raw);
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
     } else {
-        root.join(path)
+        root.join(raw)
     };
     let abs = std::path::absolute(&joined)
         .with_context(|| format!("Failed to resolve path {}", joined.display()))?;
     #[cfg(windows)]
     let abs = PathBuf::from(strip_windows_verbatim_prefix(&abs.to_string_lossy()));
-    Ok(abs.display().to_string())
+    Ok(abs)
 }
 
 /// Resolve a binary path relative to `root` when it contains a path separator; bare command
 /// names such as `"mihomo"` remain unchanged for `PATH` lookup.
-pub(super) fn resolve_bin_relative_to(root: &Path, raw: &str) -> Result<String> {
-    if raw.is_empty() {
-        return Ok(String::new());
+pub(super) fn resolve_bin_relative_to(root: &Path, raw: &Path) -> Result<PathBuf> {
+    if raw.as_os_str().is_empty() {
+        return Ok(PathBuf::new());
     }
-    let has_sep = raw.contains('/') || (cfg!(windows) && (raw.contains('\\') || raw.contains(':')));
+    let s = raw.to_string_lossy();
+    let has_sep = s.contains('/') || (cfg!(windows) && (s.contains('\\') || s.contains(':')));
     if has_sep {
         resolve_relative_to(root, raw)
     } else {
-        Ok(raw.to_owned())
+        Ok(raw.to_path_buf())
     }
+}
+
+fn resolve_unix_config_home(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    xdg.filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })
 }
 
 pub(super) fn load_home_dir() -> Result<PathBuf> {
@@ -163,14 +176,13 @@ pub(super) fn load_home_dir() -> Result<PathBuf> {
         // portable mode
         Ok(data_dir)
     } else {
-        if cfg!(target_os = "linux") {
-            env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or(env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            resolve_unix_config_home(
+                env::var_os("XDG_CONFIG_HOME").as_deref(),
+                env::var_os("HOME").as_deref(),
+            )
         } else if cfg!(target_os = "windows") {
             env::var_os("APPDATA").map(PathBuf::from)
-        } else if cfg!(target_os = "macos") {
-            env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))
         } else {
             bail!("Not supported platform")
         }
@@ -201,35 +213,37 @@ mod tests {
 
     #[test]
     fn relative_paths_resolve_against_config_root_not_cwd() {
-        let root = std::env::temp_dir().join("clashtui-resolve-root");
-        let resolved = resolve_relative_to(&root, "mihomo/config.yaml").unwrap();
-        assert_eq!(PathBuf::from(resolved), root.join("mihomo/config.yaml"));
+        let root = crate::test_support::TempDir::new("clashtui-resolve-root");
+        let resolved = resolve_relative_to(&root, Path::new("mihomo/config.yaml")).unwrap();
+        assert_eq!(resolved, root.join("mihomo/config.yaml"));
 
-        let bin_rel = resolve_bin_relative_to(&root, "./bin/mihomo").unwrap();
-        assert_eq!(PathBuf::from(bin_rel), root.join("bin/mihomo"));
+        let bin_rel = resolve_bin_relative_to(&root, Path::new("./bin/mihomo")).unwrap();
+        assert_eq!(bin_rel, root.join("bin/mihomo"));
 
-        assert_eq!(resolve_bin_relative_to(&root, "mihomo").unwrap(), "mihomo");
-        assert_eq!(resolve_bin_relative_to(&root, "").unwrap(), "");
+        assert_eq!(
+            resolve_bin_relative_to(&root, Path::new("mihomo")).unwrap(),
+            PathBuf::from("mihomo")
+        );
+        assert_eq!(
+            resolve_bin_relative_to(&root, Path::new("")).unwrap(),
+            PathBuf::new()
+        );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn load_home_dir_macos_uses_home_dot_config() {
-        // When not in portable mode, macOS uses $HOME/.config/clashtui
-        let exe_dir = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        let portable_data = exe_dir.join("data");
-        if portable_data.exists() && portable_data.is_dir() {
-            eprintln!("skipping: portable data dir exists at {:?}", portable_data);
-            return;
-        }
-        let result = super::load_home_dir().unwrap();
-        assert!(
-            result.ends_with(".config/clashtui"),
-            "expected path ending with .config/clashtui, got: {result:?}"
+    fn unix_config_home_prefers_xdg_config_home_and_falls_back_to_home_dot_config() {
+        assert_eq!(
+            resolve_unix_config_home(Some(OsStr::new("/custom/xdg")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/custom/xdg"))
         );
+        assert_eq!(
+            resolve_unix_config_home(Some(OsStr::new("")), Some(OsStr::new("/Users/u"))),
+            Some(PathBuf::from("/Users/u/.config"))
+        );
+        assert_eq!(
+            resolve_unix_config_home(None, Some(OsStr::new("/Users/u"))),
+            Some(PathBuf::from("/Users/u/.config"))
+        );
+        assert_eq!(resolve_unix_config_home(None, None), None);
     }
 }

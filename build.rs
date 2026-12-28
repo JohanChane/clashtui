@@ -10,27 +10,30 @@ fn get_version() -> String {
         .args(["rev-parse", "--short", "HEAD"])
         .output()
     {
-        Ok(v) => String::from_utf8(v.stdout)
-            .expect("failed to read stdout")
-            .trim_end()
-            .to_string(),
+        Ok(v) if v.status.success() => {
+            let s = String::from_utf8_lossy(&v.stdout).trim().to_string();
+            if s.is_empty() {
+                "unknown".to_string()
+            } else {
+                s
+            }
+        }
+        Ok(v) => {
+            eprintln!("`git rev-parse` failed with status: {}", v.status);
+            "unknown".to_string()
+        }
         Err(err) => {
-            eprintln!("`git rev-parse` err: {}", err);
+            eprintln!("`git rev-parse` err: {err}");
             "unknown".to_string()
         }
     };
 
     let dirty = match Command::new("git").args(["status", "--short"]).output() {
-        Ok(v) => {
-            if v.stdout.is_empty() {
-                String::new()
-            } else {
-                "-dirty".to_string()
-            }
-        }
+        Ok(v) if v.status.success() && !v.stdout.is_empty() => "-dirty",
+        Ok(_) => "",
         Err(e) => {
             eprintln!("`git status --short` err: {e}");
-            String::new()
+            ""
         }
     };
 

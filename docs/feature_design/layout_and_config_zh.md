@@ -17,7 +17,7 @@ ClashTui 配置目录（如 `~/.config/clashtui`）：
 ├── config.yaml                     # ClashTui 主配置
 ├── keymap.yaml                     # 可选：自定义快捷键配置
 ├── theme.yaml                      # 可选：自定义主题配色
-├── scripts.json                    # 外部脚本动作配置（见 script_zh.md）
+├── scripts.json                    # 必需：外部脚本动作配置（见 script_zh.md）
 ├── scripts                         # 平台服务、剪贴板与文件打开脚本目录
 │   ├── lib/clashtui.sh             # Unix 公共 POSIX Shell 库
 │   ├── coresrvctrl/                # 平台服务控制脚本（systemd / openrc / launchd / windows）
@@ -36,22 +36,20 @@ ClashTui 配置目录（如 `~/.config/clashtui`）：
     └── templates
 ```
 
-外部脚本机制详见 [script_zh.md](script_zh.md)。Core 安装目录（如 `/opt/clashtui`）：
+外部脚本机制详见 [script_zh.md](script_zh.md)。Core 安装目录（如 `/opt/clashtui`，可选创建软链接 `/usr/local/bin/clashtui -> /opt/clashtui/bin/clashtui`；systemd unit 独立存放于 `/usr/lib/systemd/system/` 或 `~/.config/systemd/user/`）：
 
 ```
 .
 ├── bin
-│   └── clashtui -> /home/johan/.local/bin/clashtui
+│   └── clashtui
 ├── mihomo
-│   ├── clashtui_mihomo.service       # Mihomo systemd unit
 │   ├── config                        # Core Config Dir
 │   │   └── config.yaml               # Core Config Path
-│   └── mihomo -> /usr/bin/mihomo
+│   └── mihomo
 └── sing-box
-    ├── clashtui_singbox.service
     ├── config                        # Core Config Dir
     │   └── config.json               # Core Config Path
-    └── sing-box -> /usr/bin/sing-box
+    └── sing-box
 ```
 
 ## `clashtui.db` 与 `config.yaml` 双内核隔离
@@ -65,7 +63,7 @@ core_type: mihomo
 mihomo:
   cur_profile:
   profiles:
-singbox:
+sing-box:
   cur_profile:
   profiles:
 ```
@@ -80,7 +78,7 @@ mihomo:
     config_path: /opt/clashtui/mihomo/config/config.yaml
   core_service:
     service_name: clashtui_mihomo
-singbox:
+sing-box:
   core:
     bin_path: /opt/clashtui/sing-box/sing-box
     config_dir: /opt/clashtui/sing-box/config

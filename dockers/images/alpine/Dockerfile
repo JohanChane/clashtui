@@ -5,16 +5,18 @@ RUN apk add --no-cache \
     sudo \
     bash \
     curl \
-    ca-certificates \
-    gcompat
+    ca-certificates
 
 RUN echo "root ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/root
 
-# Create user johan with passwordless sudo
+# Create user johan with passwordless sudo and XDG_RUNTIME_DIR support
 RUN adduser -D -s /bin/bash johan \
     && echo "johan:123" | chpasswd \
     && addgroup johan wheel \
-    && echo "johan ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/johan
+    && echo "johan ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/johan \
+    && mkdir -p /run/user \
+    && printf '\nexport XDG_RUNTIME_DIR="/run/user/$(id -u)"\n' >> /home/johan/.bashrc \
+    && chown johan:johan /home/johan/.bashrc
 
 COPY images/alpine/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

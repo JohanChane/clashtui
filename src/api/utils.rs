@@ -56,6 +56,6 @@ pub fn request_to(
         .with_timeout(timeout_secs)
         .send()
         .with_context(|| format!("{verb} {endpoint} failed"))?;
-    crate::functions::http::ensure_http_success(&resp, &format!("{verb} {endpoint}"))?;
+    crate::http::ensure_http_success(&resp, &format!("{verb} {endpoint}"))?;
     Ok(resp)
 }

@@ -16,12 +16,12 @@ Migrate an existing ClashTui setup across versions without losing user profiles,
 1. **Locate `CONFIG_ROOT` and inspect existing files** before editing anything:
    - Explicit `--config-dir <path>` or `CLASHTUI_CONFIG_DIR` environment variable
    - Portable `<exe_dir>/data/` directory if present next to the `clashtui` binary
-   - Default path: `$XDG_CONFIG_HOME/clashtui` or `~/.config/clashtui` (Linux), `~/.config/clashtui` (macOS), `%APPDATA%\clashtui` (Windows)
+   - Default path: `$XDG_CONFIG_HOME/clashtui` (when non-empty) or `~/.config/clashtui` on Linux and macOS (`v0.3.1` on macOS ignored `$XDG_CONFIG_HOME` and always used `~/.config/clashtui`), `%APPDATA%\clashtui` on Windows
 2. **Identify the source config version and target binary version**:
    - Check `clashtui --version` for the installed target version (ask the user if multiple binaries exist or the target version is not installed yet).
    - ClashTui config files have no `version` field. If the user is unsure of their source version, match `CONFIG_ROOT` against the **Version Fingerprints & Migration Routes** table below.
 3. **Check whether an installer upgrade already ran**:
-   - Running `install --upgrade` or `install.ps1 -Upgrade` backs up modified files to `<file>.bak.1` (`.bak.2`, ...) and overwrites `config.yaml`, `scripts.json`, `scripts/*`, `core_override_config.*`, `default_keymap.yaml`, `default_theme.yaml`, and Unix service units — **without** migrating `clashtui.db`, `keymap.yaml`, or `theme.yaml`.
+   - Running `install --upgrade` or `install.ps1 -Upgrade` backs up modified files to `<file>.bak.1` (`.bak.2`, ...) and overwrites `config.yaml`, `scripts.json`, `scripts/*`, `core_override_config.*`, and Unix service units — **without** migrating `clashtui.db`, `keymap.yaml`, or `theme.yaml` (`default_keymap.yaml` and `default_theme.yaml` are no longer copied into `CONFIG_ROOT`).
    - Always check for `.bak.*` files in `CONFIG_ROOT` and port user customizations (editor/dir commands, `timeout`, custom paths, core overrides) into the new files rather than discarding them.
 4. **Back up before modifying**:
    - Copy every file you are about to edit to `<file>.<source-version>.bak` (e.g. `keymap.yaml.v0.3.1.bak`).
@@ -31,9 +31,9 @@ Migrate an existing ClashTui setup across versions without losing user profiles,
 6. **Run Mandatory Verification** after completing all hops.
 
 > [!IMPORTANT]
-> Core identifier spelling differs by file — never mix them up:
-> - **No hyphen (`singbox`)**: `config.yaml`, `clashtui.db` (`core_type` and section key), `scripts.json` (`cores: ["singbox"]`), default service name (`clashtui_singbox`).
-> - **With hyphen (`sing-box`)**: subdirectory `CONFIG_ROOT/sing-box/`, core install directory `sing-box/`, and core-specific override sections in `keymap.yaml` and `theme.yaml`.
+> Core identifier spelling:
+> - **With hyphen (`sing-box`)**: `config.yaml` (`sing-box:`), `clashtui.db` (`core_type: sing-box` and section key `sing-box:`), `scripts.json` (`cores: ["sing-box"]`), CLI `--core sing-box`, subdirectory `CONFIG_ROOT/sing-box/`, core install directory `sing-box/`, and core-specific override sections in `keymap.yaml` and `theme.yaml`.
+> - **No hyphen (`singbox`)**: ONLY the default OS service name (`clashtui_singbox`) and the macOS TUN DNS wrapper subcommand (`singbox-darwin-run`).
 
 ## Version Fingerprints & Migration Routes
 
@@ -41,7 +41,7 @@ Read the matching reference guide(s) in chronological order:
 
 | Migration Hop | Reference Guide | Source Config Fingerprints (any match indicates `<=` source version) |
 |---|---|---|
-| `v0.3.1` → `v0.3.2` | [v0.3.1-to-v0.3.2.md](./references/v0.3.1-to-v0.3.2.md) | • `CONFIG_ROOT/scripts.json` is missing (and no `config.yaml.bak.*` from installer)<br>• `config.yaml` (or `.bak.*`) has `core_service.is_user` or top-level `extra:`<br>• `clashtui.db` contains `dtype: Singbox`, bare scalar profile values, `!Generated`, or `proxy_provider_groups`<br>• `keymap.yaml` uses map-based sections, nested `action: { Action: ... }`, or removed/renamed actions (`SortReset`, `Add`, `ImportFile`, `GoEnd`, `CopyUrl`, `TrafficNext`/`TrafficPrev`, `Test`, `ToggleSilent`, `Esc`, `file.template` `Select`) |
+| `v0.3.1` → `v0.3.2` | [v0.3.1-to-v0.3.2.md](./references/v0.3.1-to-v0.3.2.md) | • `CONFIG_ROOT/scripts.json` is missing (and no `config.yaml.bak.*` from installer)<br>• `config.yaml` (or `.bak.*`) has `singbox:`, `core_service.is_user`, or top-level `extra:`<br>• `clashtui.db` contains `core_type: singbox`, section `singbox:`, field `dtype:`, `Singbox` profile variant, bare scalar profile values, `!Generated`, or `proxy_provider_groups`<br>• `keymap.yaml` uses map-based sections, nested `action: { Action: ... }`, `singbox:`, or removed/renamed actions (`SortReset`, `Add`, `ImportFile`, `GoEnd`, `CopyUrl`, `TrafficNext`/`TrafficPrev`, `Test`, `ToggleSilent`, `Esc`, `file.template` `Select`)<br>• `theme.yaml` contains `title` (e.g. `default.title`), `singbox:`, or pre-`v0.3.0` keys (`tab`, `bars`, `connection_tab`, `profile_tab`, `browser`) |
 
 **If the user's `sing-box` core binary was also upgraded across minor versions**, invoke the `migrating-sing-box-configs` skill for `sing-box/profiles/*`, `sing-box/templates/*`, and `sing-box/core_override_config.json`.
 

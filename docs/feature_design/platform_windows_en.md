@@ -19,7 +19,7 @@ Core directory layout (default install path `%LOCALAPPDATA%\ClashTui`):
 ```
 
 - **Config directory**: Same layout as Linux/macOS under `%APPDATA%\clashtui` (e.g. `C:\Users\<User>\AppData\Roaming\clashtui`).
-- **Install location and permissions**: Avoid installing Core files under `C:/Program Files` or `C:/Program Files (x86)` to prevent write-permission issues. `-InstallDir` in `installs/install.ps1` must not contain spaces, and the installer does not register services directly (handled on demand from CoreSrvCtl). Symlinks (`mklink` / `mklink /D`) require Administrator privileges; otherwise place `.exe` binaries directly. Windows uses NTFS ACLs, so Unix group permission checks are no-ops.
+- **Install location and permissions**: Avoid installing Core files under `C:/Program Files` or `C:/Program Files (x86)` unless running elevated, so the current user can write core config files without UAC. `-InstallDir` in `installs/install.ps1` supports paths with spaces (properly quoted in `config.yaml` and `nssm` service parameters), and the installer does not register services directly (handled on demand from CoreSrvCtl). Symlinks (`mklink` / `mklink /D`) require Administrator privileges; otherwise place `.exe` binaries directly. Windows uses NTFS ACLs, so Unix group permission checks are no-ops.
 - **Forward-slash convention**: Config file paths consistently use forward slashes (`D:/Foo/Bar`) for readability and to avoid backslash escaping.
 
 ## Service Wrapper (`nssm`) and System Proxy Scripts
@@ -50,4 +50,4 @@ Updates `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` (read
 3. **Opening Files and Directories**: Spawning `explorer "path"` from a child process returns exit code `1`. Open paths through `ShellExecute` semantics instead (`Invoke-Item -LiteralPath` in `open.ps1`, or `cmd /c start "" "path"`).
 4. **UTF-8 BOM Handling**:
    - Windows PowerShell 5.1 requires a UTF-8 BOM on `.ps1` files containing non-ASCII characters, but scripts emitting protocol output on stdout (such as `status_core`) must force BOM-free UTF-8 (`New-Object System.Text.UTF8Encoding($false)`) so leading `\u{feff}` bytes do not break Rust status parsing.
-   - `serde_yaml` rejects BOM-prefixed YAML files, so generated configs must omit BOM (or strip it when loading).
+   - `serde_yml` rejects BOM-prefixed YAML files, so generated configs omit BOM (`UTF8Encoding($false)`).

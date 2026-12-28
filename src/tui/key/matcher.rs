@@ -1,8 +1,8 @@
 use super::runtime::DispatchEntry;
-use super::{Action, ChordView, Key, KeyCode, KeyModifiers, KeySequence, Keymaps, Scope};
+use super::{ChordView, Key, KeyCode, KeyModifiers, KeySequence, Keymaps, Scope};
 
 #[derive(Clone, Copy)]
-pub(super) enum InputPolicy {
+pub(in crate::tui) enum InputPolicy {
     Exact,
     WindowsNative,
 }
@@ -28,9 +28,9 @@ impl InputPolicy {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Match {
+pub(in crate::tui) enum Match<A> {
     Pending,
-    Execute(Action),
+    Execute(A),
     Cancelled,
     Unmatched,
 }
@@ -44,14 +44,14 @@ struct Pending {
 }
 
 /// One input state owned by App; maps and their presentation data stay immutable.
-pub struct Matcher<'a> {
-    keymaps: &'a Keymaps,
+pub(in crate::tui) struct Matcher<'a, A> {
+    keymaps: &'a Keymaps<A>,
     pending: Option<Pending>,
     policy: InputPolicy,
 }
 
-impl<'a> Matcher<'a> {
-    pub fn new(keymaps: &'a Keymaps) -> Self {
+impl<'a, A: Copy> Matcher<'a, A> {
+    pub fn new(keymaps: &'a Keymaps<A>) -> Self {
         // The current Windows backend uses crossterm's native console reader.
         // Revisit this policy if that backend switches to VT/Kitty input.
         let policy = if cfg!(windows) {
@@ -62,7 +62,7 @@ impl<'a> Matcher<'a> {
         Self::with_policy(keymaps, policy)
     }
 
-    pub(super) fn with_policy(keymaps: &'a Keymaps, policy: InputPolicy) -> Self {
+    pub fn with_policy(keymaps: &'a Keymaps<A>, policy: InputPolicy) -> Self {
         Self {
             keymaps,
             pending: None,
@@ -87,7 +87,7 @@ impl<'a> Matcher<'a> {
         matches!(self.first(scope, *key), Some((_, DispatchEntry::Chord(_))))
     }
 
-    pub fn feed(&mut self, key: &Key, input_scope: Scope, map_scope: Scope) -> Match {
+    pub fn feed(&mut self, key: &Key, input_scope: Scope, map_scope: Scope) -> Match<A> {
         if let Some(pending) = self.pending.take()
             && pending.input_scope == input_scope
         {
@@ -127,7 +127,7 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    pub fn hints(&self, input_scope: Scope) -> Option<ChordView<'a>> {
+    pub fn hints(&self, input_scope: Scope) -> Option<ChordView<'a, A>> {
         self.pending
             .as_ref()
             .filter(|pending| pending.input_scope == input_scope)

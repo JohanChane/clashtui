@@ -2,8 +2,8 @@
   "log": { "level": "info", "timestamp": true },
   "dns": {
     "servers": [
-      { "tag": "dns-remote", "address": "tls://1.1.1.1", "detour": "Entry" },
-      { "tag": "dns-local", "address": "223.5.5.5", "detour": "direct" }
+      { "type": "tls", "tag": "dns-remote", "server": "1.1.1.1", "detour": "Entry" },
+      { "type": "udp", "tag": "dns-local", "server": "223.5.5.5" }
     ],
     "rules": [
       { "rule_set": ["geosite-cn"], "server": "dns-local" },
@@ -34,12 +34,11 @@
       "expand_group_with": ["${PPG.pvd}"],
       "default": "${PPG.pvd.hajimi}"
     },
-    { "type": "direct", "tag": "direct" },
-    { "type": "block", "tag": "block" },
-    { "type": "dns", "tag": "dns-out" }
+    { "type": "direct", "tag": "direct" }
   ],
   "route": {
     "auto_detect_interface": true,
+    "default_domain_resolver": "dns-local",
     "rules": [
       { "action": "sniff" },
       { "protocol": "dns", "action": "hijack-dns" },

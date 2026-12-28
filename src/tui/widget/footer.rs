@@ -19,7 +19,7 @@ use crate::tui::theme::Theme;
 /// - Bottom-right carries plain/semantic-colored metadata plus inverted `" / {raw} "` filter and
 ///   `" PAUSED "` badges, with a 1-cell space margin on both ends.
 #[derive(Default)]
-pub struct Footer<'a> {
+pub(in crate::tui) struct Footer<'a> {
     left: Option<Line<'a>>,
     right_groups: Vec<Vec<Span<'a>>>,
 }
@@ -92,7 +92,7 @@ impl<'a> Footer<'a> {
 /// Locally erase and draw a bottom-left transient notice `" {message} "` starting at `area.x + 1`
 /// on `area`'s bottom border row, preserving corner borders (`└`/`┘`), split borders (`┘└`), and
 /// bottom-right badges.
-pub fn render_notice(f: &mut Frame, area: Rect, message: &str) {
+pub(in crate::tui) fn render_notice(f: &mut Frame, area: Rect, message: &str) {
     let message = message.trim();
     if area.height == 0 || area.width < 4 || message.is_empty() {
         return;
@@ -246,7 +246,7 @@ mod tests {
             })
             .unwrap();
 
-        let bottom = crate::test_support::buffer_row(&terminal, 4);
+        let bottom = crate::tui::buffer_row(&terminal, 4);
         assert!(bottom.starts_with("└ Copied ─"));
         assert!(bottom.ends_with("─  / hk   PAUSED  3/10 conns ┘"));
         assert!(!bottom.contains("Testing all"));

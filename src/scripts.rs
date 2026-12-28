@@ -2,6 +2,8 @@
 
 mod action;
 pub mod config;
+#[cfg(all(test, unix))]
+mod shell_tests;
 pub(crate) mod variables;
 
 /// Built-in protocol action IDs referenced by clashtui.
@@ -31,6 +33,7 @@ pub mod id {
 
 pub use action::{
     ActionRequest, ActionResult, ExecPhase, ServiceState, StatusReport, check_process_output,
+    forward_completed_output,
 };
 pub use config::{ActionDefinition, OutputMode, ScriptConfig};
 pub use variables::ScriptEnv;

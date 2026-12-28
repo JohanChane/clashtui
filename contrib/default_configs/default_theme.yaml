@@ -1,5 +1,6 @@
 # Clashtui default theme
 # Copy this file to ~/.config/clashtui/theme.yaml to customize colors.
+# Unlisted sections and fields automatically inherit built-in defaults.
 # Core-specific sections (mihomo / sing-box) allow different palettes per core.
 
 # ---- Tabbar (top tab bar) ----
@@ -23,23 +24,30 @@ finder:
 # ---- Default palette (fallback for all sections) ----
 default:
   border: { fg: "#00cc99" }
-  highlight: { fg: "#ffffff", bg: "#404040", bold: true }
+  highlight: { bg: "#404040", bold: true }
   text: {}
   muted: { fg: "#808080" }
-  title: { fg: "#00cc99", bold: true }
-  # Extra named styles (used by Proxies tab)
+  # Proxies node styles
   node_link: { fg: "#64b496" }
   node_file: { fg: "#dcdcdc" }
-  node_tcp: { fg: "#00ffff" }
-  node_udp: { fg: "#ffff00" }
+  node_tcp: { fg: "cyan" }
+  node_udp: { fg: "yellow" }
 
 # ---- Per-section overrides (all optional - inherit from default) ----
-# The "file" section is NOT configurable — it always inherits from default.
+
+# status:
+#   border: { fg: "#cccccc" }
+
+# file:
+#   border: { fg: "#00cc99" }
+
+# proxies:
+#   border: { fg: "#ff6600" }
 
 # connections:
 #   border: { fg: "#ff6600" }
 
-# proxies:
+# logs:
 #   border: { fg: "#ff6600" }
 
 # settings:
@@ -48,15 +56,9 @@ default:
 # srvctl:
 #   border: { fg: "#aa00ff" }
 
-# logs:
-#   border: { fg: "#ff6600" }
-
-# status:
-#   border: { fg: "#cccccc" }
-
 # ---- Core-specific overrides (optional) ----
-# When core_type is Mihomo, values under "mihomo" are merged in and "sing-box" is discarded.
-# When core_type is Singbox, the reverse happens.
+# When core_type is mihomo, values under "mihomo" are merged in and "sing-box" is discarded.
+# When core_type is sing-box, the reverse happens.
 
 # mihomo:
 #   default:

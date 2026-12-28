@@ -223,7 +223,6 @@ function Resolve-LocalContribDir([string]$ExplicitDir, [bool]$ExplicitBound, [st
 
 function Test-ValidContrib([string]$Directory, [string]$CoreType, [string]$InstallTemplates) {
     $required = @(
-        "default_configs/default_keymap.yaml", "default_configs/default_theme.yaml",
         "default_configs/template_proxy_providers.yaml", "scripts/coresrvctrl/windows/service.ps1",
         "scripts/coresrvctrl/windows/sysproxy.ps1", "scripts/windows.json",
         "scripts/clipboard/copy.ps1", "scripts/files/open.ps1"
@@ -441,10 +440,10 @@ function Render-ConfigYaml([string]$InstallDir) {
         "    config_path: $(Format-YamlSingleQuoted (Join-Path $mihomoCfg 'config.yaml'))"
         "  core_service:"
         "    service_name: clashtui_mihomo"
-        "singbox:"
+        "sing-box:"
         "  core:"
-        "    bin_path: $(Format-YamlSingleQuoted (Join-Path $singboxDir 'sing-box.exe'))"
         "    config_dir: $(Format-YamlSingleQuoted $singboxCfg)"
+        "    bin_path: $(Format-YamlSingleQuoted (Join-Path $singboxDir 'sing-box.exe'))"
         "    config_path: $(Format-YamlSingleQuoted (Join-Path $singboxCfg 'config.json'))"
         "  core_service:"
         "    service_name: clashtui_singbox"
@@ -493,7 +492,10 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
         }
         if ($Opts.Templates -eq "yes") {
             foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $contribDir "templates/$core") -File)) {
-                Publish-File -Source $file.FullName -Destination (Join-Path $userCoreDir "templates\$($file.Name)") -Backup
+                $tplDest = Join-Path $userCoreDir "templates\$($file.Name)"
+                if (-not (Test-Path -LiteralPath $tplDest -PathType Leaf)) {
+                    Publish-File -Source $file.FullName -Destination $tplDest
+                }
             }
         }
         if ($core -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
@@ -506,8 +508,6 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
     else { Publish-File -Source $binaries["clashtui"] -Destination $clashtuiDest }
 
     $userResources = @(
-        @("default_configs/default_keymap.yaml", "default_keymap.yaml"),
-        @("default_configs/default_theme.yaml", "default_theme.yaml"),
         @("scripts/coresrvctrl/windows/service.ps1", "scripts/coresrvctrl/windows/service.ps1"),
         @("scripts/coresrvctrl/windows/sysproxy.ps1", "scripts/coresrvctrl/windows/sysproxy.ps1"),
         @("scripts/clipboard/copy.ps1", "scripts/clipboard/copy.ps1"),
