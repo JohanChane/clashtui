@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: service.sh OP system|user SERVICE
+# Usage: service.sh --operation OP --scope system|user --service-name SERVICE
 set -eu
 
 . "${CLASHTUI_SCRIPT_DIR:-$(dirname "$0")/../..}/lib/clashtui.sh"

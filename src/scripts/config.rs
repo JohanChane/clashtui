@@ -391,17 +391,21 @@ mod tests {
         let win_raw =
             std::fs::read_to_string(manifest_dir.join("contrib/scripts/windows.json")).unwrap();
 
-        let mut candidates = vec![("windows.json".to_owned(), win_raw)];
+        let mut candidates = vec![("windows.json".to_owned(), None, win_raw)];
         for backend in ["systemd", "openrc", "launchd"] {
             for scope in ["system", "user"] {
                 let rendered = unix_raw
                     .replace("${backend}", backend)
                     .replace("\"${scope}\"", &format!("\"{scope}\""));
-                candidates.push((format!("unix.json ({backend}/{scope})"), rendered));
+                candidates.push((
+                    format!("unix.json ({backend}/{scope})"),
+                    Some((backend, scope)),
+                    rendered,
+                ));
             }
         }
 
-        for (label, text) in candidates {
+        for (label, unix_target, text) in candidates {
             let config = parse(&std::env::temp_dir(), &text)
                 .unwrap_or_else(|e| panic!("{label} failed to parse: {e:#}"));
             let reload = config
@@ -434,10 +438,71 @@ mod tests {
                 assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
             }
 
-            if label == "windows.json" {
+            if let Some((backend, scope)) = unix_target {
+                for (id, op, expected_mode) in [
+                    ("start_core", "start", ExecMode::Auto),
+                    ("stop_core", "stop", ExecMode::Auto),
+                    ("restart_core", "restart", ExecMode::Auto),
+                    ("reload_core", "reload", ExecMode::Auto),
+                    ("status_core", "status", ExecMode::Background),
+                    ("enable_autostart_core", "enable-autostart", ExecMode::Auto),
+                    (
+                        "disable_autostart_core",
+                        "disable-autostart",
+                        ExecMode::Auto,
+                    ),
+                ] {
+                    let action = config
+                        .actions
+                        .iter()
+                        .find(|action| action.id == id)
+                        .unwrap_or_else(|| panic!("{label} missing {id}"));
+                    assert_eq!(action.cmd.mode, expected_mode, "{label} {id}");
+                    assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
+                    assert_eq!(
+                        action.cmd.args,
+                        [
+                            format!("${{root}}/coresrvctrl/{backend}/service.sh"),
+                            "--operation".to_owned(),
+                            op.to_owned(),
+                            "--scope".to_owned(),
+                            scope.to_owned(),
+                            "--service-name".to_owned(),
+                            "${service_name}".to_owned(),
+                        ],
+                        "{label} {id} args"
+                    );
+                }
+                assert_eq!(
+                    copy.cmd.args,
+                    ["${root}/clipboard/copy.sh", "--backend", "auto"],
+                    "{label} copy args"
+                );
+                for id in ["edit_file", "open_dir"] {
+                    let action = config
+                        .actions
+                        .iter()
+                        .find(|action| action.id == id)
+                        .unwrap_or_else(|| panic!("{label} missing {id}"));
+                    assert_eq!(
+                        action.cmd.args,
+                        ["${root}/files/open.sh", "--path", "${path}"],
+                        "{label} {id} args"
+                    );
+                }
+            } else {
                 assert!(
                     !copy.cmd.keep_children_on_success,
                     "windows copy should not keep children"
+                );
+                assert!(
+                    copy.cmd.args.ends_with(&[
+                        "${root}/clipboard/copy.ps1".to_owned(),
+                        "-Backend".to_owned(),
+                        "auto".to_owned(),
+                    ]),
+                    "{label} copy should pass -Backend auto, got {:?}",
+                    copy.cmd.args
                 );
                 for id in [
                     "start_core",
@@ -463,23 +528,6 @@ mod tests {
                         action.cmd.args.iter().any(|arg| arg == "-NonInteractive"),
                         "{label} {id} should pass -NonInteractive"
                     );
-                }
-            } else {
-                for id in [
-                    "start_core",
-                    "stop_core",
-                    "restart_core",
-                    "reload_core",
-                    "enable_autostart_core",
-                    "disable_autostart_core",
-                ] {
-                    let action = config
-                        .actions
-                        .iter()
-                        .find(|action| action.id == id)
-                        .unwrap_or_else(|| panic!("{label} missing {id}"));
-                    assert_eq!(action.cmd.mode, ExecMode::Auto, "{label} {id}");
-                    assert_eq!(action.cmd.output, OutputMode::ErrorOnly, "{label} {id}");
                 }
             }
         }

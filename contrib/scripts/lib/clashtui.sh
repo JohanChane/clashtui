@@ -8,11 +8,63 @@ fail() {
     exit 1
 }
 
+# Validate that an option token ($1) is followed by a non-empty value argument.
+# Usage: require_opt_value "$1" "$#" "${2-}"
+require_opt_value() {
+    [ "$2" -ge 2 ] && [ -n "$3" ] || fail "Missing value for $1"
+}
+
+# Validate that an --option=value token ($1) extracted a non-empty value ($2).
+# Usage: val=${1#*=}; require_opt_eq_value "$1" "$val"
+require_opt_eq_value() {
+    [ -n "$2" ] || fail "Missing value for ${1%%=*}"
+}
+
 parse_service_args() {
-    [ "$#" -eq 3 ] || fail 'Expected OP SCOPE SERVICE'
-    operation=$1
-    scope=$2
-    service=$3
+    operation=
+    scope=
+    service=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --operation)
+                require_opt_value "$1" "$#" "${2-}"
+                operation=$2
+                shift 2
+                ;;
+            --operation=*)
+                operation=${1#*=}
+                require_opt_eq_value "$1" "$operation"
+                shift
+                ;;
+            --scope)
+                require_opt_value "$1" "$#" "${2-}"
+                scope=$2
+                shift 2
+                ;;
+            --scope=*)
+                scope=${1#*=}
+                require_opt_eq_value "$1" "$scope"
+                shift
+                ;;
+            --service-name)
+                require_opt_value "$1" "$#" "${2-}"
+                service=$2
+                shift 2
+                ;;
+            --service-name=*)
+                service=${1#*=}
+                require_opt_eq_value "$1" "$service"
+                shift
+                ;;
+            *)
+                fail "Unknown argument: $1"
+                ;;
+        esac
+    done
+
+    [ -n "$operation" ] || fail 'Missing required option: --operation'
+    [ -n "$scope" ] || fail 'Missing required option: --scope'
+    [ -n "$service" ] || fail 'Missing required option: --service-name'
 
     case "$operation" in
         start|stop|restart|reload|status|enable-autostart|disable-autostart) ;;
@@ -24,6 +76,59 @@ parse_service_args() {
     esac
     case "$service" in
         ''|-*|*[!a-zA-Z0-9_.@:-]*) fail 'Invalid service name' ;;
+    esac
+}
+
+parse_open_args() {
+    target_path=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --path)
+                require_opt_value "$1" "$#" "${2-}"
+                target_path=$2
+                shift 2
+                ;;
+            --path=*)
+                target_path=${1#*=}
+                require_opt_eq_value "$1" "$target_path"
+                shift
+                ;;
+            *)
+                fail "Unknown argument: $1"
+                ;;
+        esac
+    done
+
+    [ -n "$target_path" ] || fail 'Missing required option: --path'
+    case "$target_path" in
+        /*) ;;
+        *) fail 'open.sh: --path must be absolute' ;;
+    esac
+}
+
+parse_copy_args() {
+    backend=auto
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --backend)
+                require_opt_value "$1" "$#" "${2-}"
+                backend=$2
+                shift 2
+                ;;
+            --backend=*)
+                backend=${1#*=}
+                require_opt_eq_value "$1" "$backend"
+                shift
+                ;;
+            *)
+                fail "Unknown argument: $1"
+                ;;
+        esac
+    done
+
+    case "$backend" in
+        auto|osc52|pbcopy|wl-copy|xclip|xsel) ;;
+        *) fail "Unknown clipboard backend: $backend" ;;
     esac
 }
 

@@ -88,7 +88,7 @@
     "id": "edit_file",
     "cmd": {
       "program": "/bin/sh",
-      "args": ["${root}/files/open.sh", "${path}"],
+      "args": ["${root}/files/open.sh", "--path", "${path}"],
       "keep_children_on_success": true
     }
   }
@@ -132,7 +132,7 @@ file:
 
 ### 本地与 SSH 远程怎么选剪贴板工具
 
-安装器默认自带了 `copy` 动作和脚本（Unix 为 `scripts/clipboard/copy.sh`，Windows 为 `scripts/clipboard/copy.ps1`），默认参数是 `"auto"`（省略不传也等同 `"auto"`）：
+安装器默认自带了 `copy` 动作和脚本（Unix 为 `scripts/clipboard/copy.sh`，默认传 `"--backend", "auto"`；Windows 为 `scripts/clipboard/copy.ps1`，默认传 `"-Backend", "auto"`；省略该选项时也等同于 `auto`）：
 
 1. **检测到 SSH 远程登录**（环境变量 `SSH_TTY`、`SSH_CONNECTION` 或 `SSH_CLIENT` 非空）：自动使用 `osc52` 模式，把复制内容穿过 SSH 发送回你本地电脑的剪贴板。
 2. **本地直接运行**：
@@ -140,9 +140,9 @@ file:
    - **Windows**：调用系统剪贴板（`Set-Clipboard`）
    - **Linux**：有对应桌面会话且安装了工具时，优先选 Wayland 的 `wl-copy`，其次选 X11 的 `xclip` 或 `xsel`；都没有时改用 `osc52`
 
-如果你想跳过自动判断、固定使用某一种剪贴板方式，把 `scripts.json` 里 `copy` 参数中的 `"auto"` 改成指定名字即可（指定后一旦失败会直接报错，不会再尝试其他工具）：
-- `copy.sh` 可选参数：`auto`、`osc52`、`pbcopy`、`wl-copy`、`xclip`、`xsel`
-- `copy.ps1` 可选参数：`auto`、`native`、`osc52`
+如果你想跳过自动判断、固定使用某一种剪贴板方式，把 `scripts.json` 里 `copy` 的 `--backend`（Unix）或 `-Backend`（Windows）取值从 `"auto"` 改成指定名字即可（指定后一旦失败会直接报错，不会再尝试其他工具）：
+- `copy.sh` 的 `--backend` 可选值（也支持 `--backend=<值>`，省略该选项时默认 `auto`）：`auto`、`osc52`、`pbcopy`、`wl-copy`、`xclip`、`xsel`
+- `copy.ps1` 的 `-Backend` 可选值（省略该选项时默认 `auto`）：`auto`、`native`、`osc52`
 
 ### SSH（`osc52`）复制没生效怎么排查
 
@@ -161,7 +161,7 @@ file:
   "id": "copy",
   "cmd": {
     "program": "/bin/sh",
-    "args": ["${root}/clipboard/copy.sh", "auto"],
+    "args": ["${root}/clipboard/copy.sh", "--backend", "auto"],
     "output": "raw_stdout",
     "keep_children_on_success": true,
     "timeout_secs": 5
@@ -175,7 +175,7 @@ file:
   "id": "copy",
   "cmd": {
     "program": "powershell.exe",
-    "args": ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", "${root}/clipboard/copy.ps1", "auto"],
+    "args": ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", "${root}/clipboard/copy.ps1", "-Backend", "auto"],
     "output": "raw_stdout",
     "timeout_secs": 5
   }
