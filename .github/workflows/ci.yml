@@ -10,6 +10,7 @@ on:
       - "installs/**"
       - "dockers/**"
       - "tools/**"
+      - ".githooks/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "build.rs"
@@ -57,12 +58,17 @@ jobs:
       - name: Check shell scripts syntax
         run: |
           bash -n installs/install
-          sh -n .githooks/pre-commit .githooks/pre-push tools/githook \
+          for script in \
+            .githooks/pre-commit \
+            .githooks/pre-push \
+            tools/githook \
             contrib/scripts/lib/clashtui.sh \
             contrib/scripts/coresrvctrl/*/service.sh \
             contrib/scripts/files/open.sh \
             contrib/scripts/clipboard/copy.sh \
-            dockers/images/*/entrypoint.sh
+            dockers/images/*/entrypoint.sh; do
+            sh -n "$script"
+          done
 
   clippy:
     name: cargo clippy (${{ matrix.os }})
