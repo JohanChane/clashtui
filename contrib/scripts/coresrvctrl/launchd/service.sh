@@ -70,6 +70,12 @@ query_status() {
 unload_service() {
     run_launchctl bootout "$target" || fail "Could not bootout $target"
     query_status
+    attempts=0
+    while [ "$loaded" = true ] && [ "$attempts" -lt 5 ]; do
+        sleep 1
+        attempts=$((attempts + 1))
+        query_status
+    done
     [ "$loaded" = false ] || fail 'launchctl bootout left the service loaded'
 }
 

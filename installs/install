@@ -693,33 +693,64 @@ render_service() {
   esac
 }
 
-resolve_service_script() {
-  local backend="$1" contrib_override="${2:-}" candidate local_dir
+resolve_scripts_root() {
+  local backend="$1" contrib_override="${2:-}" scripts_root local_dir
   if [ -n "$contrib_override" ]; then
-    candidate="$contrib_override/scripts/coresrvctrl/$backend/service.sh"
-    [ -s "$candidate" ] || die "Missing contrib service script: $candidate"
-    printf '%s' "$candidate"
-    return
+    scripts_root="$contrib_override/scripts"
+    if [ ! -s "$scripts_root/coresrvctrl/$backend/service.sh" ] || [ ! -s "$scripts_root/lib/clashtui.sh" ]; then
+      die "Missing contrib service script or lib/clashtui.sh under: $scripts_root"
+    fi
+    printf '%s' "$scripts_root"
+    return 0
   fi
   local_dir=$(local_contrib_dir)
-  if [ -n "$local_dir" ] && [ -s "$local_dir/scripts/coresrvctrl/$backend/service.sh" ]; then
-    printf '%s' "$local_dir/scripts/coresrvctrl/$backend/service.sh"
-    return
+  if [ -n "$local_dir" ] &&
+     [ -s "$local_dir/scripts/coresrvctrl/$backend/service.sh" ] &&
+     [ -s "$local_dir/scripts/lib/clashtui.sh" ]; then
+    printf '%s' "$local_dir/scripts"
+    return 0
   fi
-  candidate="$(user_config_dir)/scripts/coresrvctrl/$backend/service.sh"
-  [ -s "$candidate" ] || die "Missing service script: $candidate (pass --contrib-dir PATH)"
-  printf '%s' "$candidate"
+  scripts_root="$(user_config_dir)/scripts"
+  if [ -s "$scripts_root/coresrvctrl/$backend/service.sh" ] &&
+     [ -s "$scripts_root/lib/clashtui.sh" ]; then
+    printf '%s' "$scripts_root"
+    return 0
+  fi
+}
+
+manual_service_cleanup_hint() {
+  local backend="$1" scope="$2" name="$3" unit_path="$4"
+  case "$backend:$scope" in
+    systemd:system) printf 'sudo systemctl disable --now %s && sudo rm -f %s /etc/systemd/system/%s.service && sudo systemctl daemon-reload' "$name" "$unit_path" "$name" ;;
+    systemd:user) printf 'systemctl --user disable --now %s && rm -f %s && systemctl --user daemon-reload' "$name" "$unit_path" ;;
+    openrc:system) printf 'sudo rc-service %s stop; sudo rc-update del %s default; sudo rm -f %s' "$name" "$name" "$unit_path" ;;
+    openrc:user) printf 'rc-service --user %s stop; rc-update --user del %s default; rm -f %s' "$name" "$name" "$unit_path" ;;
+    launchd:system) printf 'sudo launchctl bootout system/%s; sudo rm -f %s' "$name" "$unit_path" ;;
+    launchd:user) printf 'launchctl bootout "gui/$(id -u)/%s"; rm -f %s' "$name" "$unit_path" ;;
+  esac
 }
 
 remove_service() {
   local backend="$1" core="$2" scope="$3" unit_dir="$4" contrib_override="${5:-}"
-  local name file script
+  local name file unit_path scripts_root
   name=$(service_name "$core") || die "Unsupported core: $core"
   file=$(service_filename "$backend" "$core") || die "Unsupported service controller: $backend"
   case "$scope" in user|system) ;; *) die "Unsupported service scope: $scope" ;; esac
-  script=$(resolve_service_script "$backend" "$contrib_override")
-  as_scope "$scope" sh "$script" --operation uninstall --scope "$scope" --service-name "$name"
-  as_scope "$scope" rm -f -- "$unit_dir/$file"
+  unit_path="$unit_dir/$file"
+  scripts_root=$(resolve_scripts_root "$backend" "$contrib_override")
+  if [ -z "$scripts_root" ]; then
+    if [ ! -e "$unit_path" ] && [ ! -L "$unit_path" ] &&
+       { [ "$backend:$scope" != "systemd:system" ] || { [ ! -e "/etc/systemd/system/$file" ] && [ ! -L "/etc/systemd/system/$file" ]; }; }; then
+      return 0
+    fi
+    log_warn "Service script not found for $name (re-run with --contrib-dir PATH or clean up manually):"
+    log_warn "  $(manual_service_cleanup_hint "$backend" "$scope" "$name" "$unit_path")"
+    return 0
+  fi
+  as_scope "$scope" env "CLASHTUI_SCRIPT_DIR=$scripts_root" \
+    sh "$scripts_root/coresrvctrl/$backend/service.sh" \
+    --operation uninstall --scope "$scope" --service-name "$name"
+  as_scope "$scope" rm -f -- "$unit_path"
 }
 
 create_service() {

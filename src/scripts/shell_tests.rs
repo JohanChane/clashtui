@@ -122,6 +122,11 @@ if [ "${1:-}" = print ]; then
     case "${2:-}" in
         */*/*|system/*)
             if [ -n "${MOCK_BOOTOUT_MARKER:-}" ] && [ -f "$MOCK_BOOTOUT_MARKER" ]; then
+                if [ "${MOCK_BOOTOUT_ASYNC_ONCE:-0}" = "1" ] && [ ! -f "${MOCK_BOOTOUT_MARKER}.polled" ]; then
+                    : > "${MOCK_BOOTOUT_MARKER}.polled"
+                    printf 'state = terminating\n'
+                    exit 0
+                fi
                 printf 'Could not find service\n' >&2
                 exit 113
             fi
@@ -132,6 +137,10 @@ if [ "${1:-}" = print ]; then
 fi
 exit 0
 "#,
+        );
+        write_exec(
+            "sleep",
+            "#!/bin/sh\n[ -z \"${MOCK_LOG:-}\" ] || printf 'sleep %s\\n' \"$*\" >> \"$MOCK_LOG\"\nexit 0\n",
         );
         write_exec(
             "uname",
@@ -749,6 +758,37 @@ fn unix_shell_named_args_and_script_entry_contracts() {
                 String::from_utf8_lossy(&uninst.captured.stderr)
             );
             assert!(!unit_file.exists(), "{rel_script} did not remove unit file");
+
+            if rel_script.contains("launchd") {
+                // Verify launchd unload_service polls until asynchronous bootout finishes.
+                std::fs::write(&unit_file, "unit").unwrap();
+                let async_marker = h.dir.join("async.bootout");
+                let _ = std::fs::remove_file(&async_marker);
+                let _ = std::fs::remove_file(h.dir.join("async.bootout.polled"));
+                let async_uninst = h.run_script(
+                    rel_script,
+                    &[
+                        "--operation=uninstall",
+                        "--scope=user",
+                        "--service-name=clashtui_mihomo",
+                    ],
+                    inject_dir,
+                    &[
+                        ("HOME", home.to_str().unwrap()),
+                        ("MOCK_BOOTOUT_MARKER", async_marker.to_str().unwrap()),
+                        ("MOCK_BOOTOUT_ASYNC_ONCE", "1"),
+                    ],
+                    Input::Closed,
+                );
+                assert_eq!(
+                    async_uninst.status.code(),
+                    Some(0),
+                    "launchd async bootout uninstall stderr={:?}",
+                    String::from_utf8_lossy(&async_uninst.captured.stderr)
+                );
+                assert!(h.dir.join("async.bootout.polled").exists());
+                assert!(!unit_file.exists());
+            }
 
             let legacy = h.run_script(
                 rel_script,
