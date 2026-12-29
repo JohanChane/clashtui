@@ -52,20 +52,22 @@ Without options, ask for choices using the defaults below.
 
 Examples:
   # First-time install
-  bash installs/install -y                                  # Default system install
-  bash installs/install                                     # Interactive install
-  bash installs/install --is-user -y                        # User install (~/.local/clashtui, no TUN)
-  bash installs/install --core sing-box -y                  # Install single core only
+  bash installs/install -y                                    # Default system install
+  bash installs/install                                       # Interactive install
+  bash installs/install --is-user -y                          # User install (~/.local/clashtui, no TUN)
+  bash installs/install --core sing-box -y                    # Install single core only
+  bash installs/install --contrib-dir ./contrib -y            # Install with local contrib resources
+  bash installs/install --service-controller openrc -y        # Install with OpenRC service controller
 
   # Daily upgrade (auto-detects system/user mode & installed cores, keeps configs)
-  bash installs/install --upgrade -y                        # Upgrade ClashTui and installed cores
-  bash installs/install --upgrade --no-core-upgrade -y      # Upgrade ClashTui only
-  bash installs/install --upgrade --prerelease -y           # Upgrade to latest pre-release
+  bash installs/install --upgrade -y                          # Upgrade ClashTui and installed cores
+  bash installs/install --upgrade --no-core-upgrade -y        # Upgrade ClashTui only
+  bash installs/install --upgrade --prerelease -y             # Upgrade to latest pre-release
+  bash installs/install --upgrade --contrib-dir ./contrib -y  # Upgrade with local contrib resources
 
   # Maintenance
-  bash installs/install --reset-config -y                   # Reset configs to defaults (.bak.N)
-  bash installs/install -u -y                               # Uninstall services and binaries
-  bash installs/install --contrib-dir ./contrib --service-controller openrc
+  bash installs/install --reset-config -y                     # Reset configs to defaults (.bak.N)
+  bash installs/install -u -y                                 # Uninstall services and binaries
 EOF
 }
 

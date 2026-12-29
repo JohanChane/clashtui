@@ -69,12 +69,14 @@ Examples:
   .\installs\install.ps1                                                 # Interactive install
   .\installs\install.ps1 -InstallDir "D:\Tools\ClashTui" -y              # Custom install directory
   .\installs\install.ps1 -Core sing-box -y                               # Install single core only
+  .\installs\install.ps1 -ContribDir .\contrib -y                        # Install with local contrib resources
 
   # Daily upgrade (auto-detects installed cores, keeps configs)
   .\installs\install.ps1 -Upgrade -y                                     # Upgrade ClashTui and installed cores
   .\installs\install.ps1 -Upgrade -InstallDir "D:\Tools\ClashTui" -y     # Upgrade custom install directory
   .\installs\install.ps1 -Upgrade -NoCoreUpgrade -y                      # Upgrade ClashTui only
   .\installs\install.ps1 -Upgrade -Prerelease -y                         # Upgrade to latest pre-release
+  .\installs\install.ps1 -Upgrade -ContribDir .\contrib -y               # Upgrade with local contrib resources
 
   # Maintenance
   .\installs\install.ps1 -ResetConfig -y                                 # Reset configs to defaults (.bak.N)
