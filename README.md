@@ -33,7 +33,7 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 
 ## Installation
 
-The installer downloads the latest `clashtui` release, `contrib.tar.gz` (scripts, default configs, and templates), `mihomo`, `sing-box`, and Mihomo GeoIP/GeoSite data from GitHub Releases. Any binary already present in the install directory or `PATH` is reused automatically. If GitHub downloads fail, enable a proxy in your terminal first.
+The installer downloads the latest `clashtui` release, `contrib.tar.gz` (scripts, default configs, and templates), `mihomo`, `sing-box`, and Mihomo GeoIP/GeoSite data from GitHub Releases. If GitHub downloads fail, enable a proxy in your terminal first.
 
 ### Prerequisites
 
@@ -41,6 +41,15 @@ The installer downloads the latest `clashtui` release, `contrib.tar.gz` (scripts
 - **Windows**: PowerShell 5.1+ (Windows 10 1803+ built-in `tar.exe`) and [`nssm`](https://nssm.cc/) (used by `CoreSrvCtl` to register the Windows core service, e.g. `scoop install nssm`).
 
 ### Linux & macOS
+
+1. **\[Optional\] Pre-install binaries via package manager** — On first install, binaries already found in `PATH` are copied directly instead of being downloaded from GitHub, speeding up installation:
+
+```sh
+sudo pacman -S mihomo sing-box clashtui   # Arch Linux
+brew install mihomo sing-box              # macOS (Homebrew)
+```
+
+2. **Run the install script**:
 
 ```sh
 # Interactive install
@@ -58,6 +67,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 - **Common options**: `--core mihomo|sing-box|all` (default: `all`), `--prerelease` (latest release including pre-releases), `--version <tag>`, `--templates no`, `--rules-dat no`.
 
 ### Windows (PowerShell)
+
+1. **\[Optional\] Pre-install binaries via Scoop** — On first install, binaries already found in `PATH` are copied directly instead of being downloaded from GitHub, speeding up installation:
+
+```powershell
+scoop install mihomo sing-box clashtui
+```
+
+2. **Run the install script**:
 
 ```powershell
 # Interactive install

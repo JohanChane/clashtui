@@ -33,7 +33,7 @@ ClashTui 是一个终端用户界面（TUI）代理管理工具，支持 **Mihom
 
 ## 安装
 
-安装脚本直接从 GitHub Releases 下载最新版的 `clashtui`、`contrib.tar.gz`（内置脚本、默认配置与模板）、`mihomo`、`sing-box` 及 Mihomo GeoIP/GeoSite 规则数据；安装目录或 `PATH` 中已有的程序会自动复用。若 GitHub 下载失败，可先在当前终端开启代理再执行。
+安装脚本直接从 GitHub Releases 下载最新版的 `clashtui`、`contrib.tar.gz`（内置脚本、默认配置与模板）、`mihomo`、`sing-box` 及 Mihomo GeoIP/GeoSite 规则数据。若 GitHub 下载失败，可先在当前终端开启代理再执行。
 
 ### 前置依赖
 
@@ -41,6 +41,15 @@ ClashTui 是一个终端用户界面（TUI）代理管理工具，支持 **Mihom
 - **Windows**：PowerShell 5.1+（需 Windows 10 1803+ 内置 `tar.exe`）与 [`nssm`](https://nssm.cc/)（供 `CoreSrvCtl` 注册 Windows 核心服务，如 `scoop install nssm`）。
 
 ### Linux 与 macOS
+
+1. **\[可选\] 先用包管理器安装二进制** — 首次安装时，若 `PATH` 中已有这些程序，脚本会直接拷贝复用、跳过从 GitHub 下载对应二进制，加快安装速度：
+
+```sh
+sudo pacman -S mihomo sing-box clashtui   # Arch Linux
+brew install mihomo sing-box              # macOS (Homebrew)
+```
+
+2. **运行安装脚本**：
 
 ```sh
 # 交互式安装
@@ -58,6 +67,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/hea
 - **常用参数**：`--core mihomo|sing-box|all`（默认 `all`）、`--prerelease`（含预发布版在内的最新 release）、`--version <tag>`、`--templates no`、`--rules-dat no`。
 
 ### Windows（PowerShell）
+
+1. **\[可选\] 先用 Scoop 安装二进制** — 首次安装时，若 `PATH` 中已有这些程序，脚本会直接拷贝复用、跳过从 GitHub 下载对应二进制，加快安装速度：
+
+```powershell
+scoop install mihomo sing-box clashtui
+```
+
+2. **运行安装脚本**：
 
 ```powershell
 # 交互式安装
