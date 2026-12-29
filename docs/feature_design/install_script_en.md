@@ -27,10 +27,10 @@ The config directory (`$CLASHTUI_CONFIG_DIR`, defaulting to `${XDG_CONFIG_HOME:-
 
 - **Normal install (`install`)**:
   - Interactive runs prompt with defaults for install location, cores (`all` / `mihomo` / `sing-box`), templates, and `rules-dat`; `--no-prompt` / `-NoPrompt` applies defaults directly (`system` mode on Unix, `%LOCALAPPDATA%\ClashTui` or an explicit `-InstallDir` on Windows).
-- **Upgrade (`--upgrade` / `-Upgrade`) and config reset (`--reset-config` / `-ResetConfig`)**:
+- **Upgrade (`--upgrade` / `-Upgrade`), config reset (`--reset-config` / `-ResetConfig`), and uninstall (`--uninstall` / `-Uninstall`)**:
   - **Unix scope detection**: When `--is-user` is omitted, the script probes both the system directory and `~/.local/clashtui`. If only one contains an installed binary (`bin/clashtui`, `mihomo/mihomo`, or `sing-box/sing-box`), that scope is selected automatically. If both exist, interactive mode prompts for `system/user`, while `--no-prompt` defaults to `system` with a warning noting `--is-user`.
-  - **Windows directory resolution**: When `-InstallDir` is omitted, the script checks the default `%LOCALAPPDATA%\ClashTui` directory and reuses it without prompting if an installation exists there. Users who installed to a custom directory pass `-InstallDir <PATH>` in `-NoPrompt` mode, or enter the directory when prompted in interactive mode.
-  - **Installed core narrowing (both platforms)**: When `--core` / `-Core` is omitted, the script checks `<install_dir>` for existing `mihomo` and `sing-box` binaries. If only a single core is installed, operations automatically narrow to that core; if both or neither exist, `all` is used.
+  - **Windows directory resolution**: When `-InstallDir` is omitted, the script checks the default `%LOCALAPPDATA%\ClashTui` directory and reuses it without prompting if an installation exists there without conflicting with `config.yaml`. If `$CLASHTUI_CONFIG_DIR\config.yaml` already exists and points to another directory, preflight aborts immediately and asks the user to pass `-InstallDir <PATH>` (or enter that directory when prompted in interactive mode).
+  - **Installed core narrowing (both platforms)**: When `--core` / `-Core` is omitted, the script checks `<install_dir>` for existing `mihomo` and `sing-box` binaries. If only a single core is installed, operations automatically narrow to that core; if both exist, upgrade and config reset proceed with `all` without prompting (interactive uninstall still prompts for `all/mihomo/sing-box` so a single core can be removed); if neither exists, `all` is used.
 
 ## Binary and `contrib` Acquisition Rules
 

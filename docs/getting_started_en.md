@@ -10,8 +10,8 @@ Install ClashTui, proxy cores, bundled scripts, and templates with the release i
 clashtui
 ```
 
-1. Press `7` (`CoreSrvCtl`) to start a core service (on Windows, install the service via `nssm` first; use `Switch Core` to change between `mihomo` and `sing-box`, then restart `clashtui`).
-2. Press `2` (`Files`), press `i` to import a profile, and press `Enter` to activate it.
+1. Press `2` (`Files`), press `i` to import a profile, and press `Enter` to activate it (defaults to `mihomo`; to use `sing-box` instead, open `7` `CoreSrvCtl` → `Switch Core` and restart `clashtui` first).
+2. Press `7` (`CoreSrvCtl`) to start a core service (on Windows, install the service via `nssm` first) and optionally enable autostart for **one** core.
 3. Press `3` (`Proxies`) to test latency and select nodes.
 
 ### Config Directory and Requirements
@@ -141,7 +141,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
-- **Auto-detection**: When `--is-user` or `--core` / `-Core` is omitted, the installer reuses an unambiguous Unix system/user installation (pass `--is-user` if both exist) or the default Windows `%LOCALAPPDATA%\ClashTui` directory (pass `-InstallDir` for custom directories), and upgrades only the cores already installed there.
+- **Auto-detection**: When `--is-user` or `--core` / `-Core` is omitted, the installer reuses an unambiguous Unix system/user installation (pass `--is-user` if both exist) or the default Windows `%LOCALAPPDATA%\ClashTui` directory (pass `-InstallDir` for custom directories; preflight aborts if `config.yaml` points elsewhere), and upgrades only the cores already installed there.
 - **Release versions**: `clashtui` and `contrib.tar.gz` always use the same release tag (`--version <tag>` / `-Version <tag>` pins a tag and cannot be combined with `--prerelease` / `-Prerelease`). Upgraded cores always fetch their latest stable upstream releases.
 - **Running services**: On Linux and macOS, run `clashtui service restart` after upgrading cores to load the new binary. On Windows, running `.exe` files are locked—run `clashtui service stop` and exit `clashtui` before upgrading, then run `clashtui service start`.
 
@@ -152,10 +152,12 @@ Reinstalling or upgrading updates bundled `scripts/*` (and Unix service units) w
 Pass `--reset-config` (`-ResetConfig` on Windows) to reset `config.yaml`, `scripts.json`, active core configs, and `core_override_config.*` to installer defaults:
 
 ```sh
+# Linux / macOS (omit `sudo -v` for user installs)
 sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --reset-config -y
 ```
 
 ```powershell
+# Windows (add -InstallDir 'D:\Tools\ClashTui' for custom directories)
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -ResetConfig -y"
 ```
 
@@ -166,7 +168,7 @@ Modified bundled scripts and reset configs are backed up as `<filename>.bak.N` w
 Stops and removes selected core services and binaries while preserving configs, backups, logs, and Unix system accounts:
 
 ```sh
-# Linux / macOS (pass --is-user if both system and user installs exist)
+# Linux / macOS (omit `sudo -v` for user installs; pass --is-user if both system and user installs exist)
 sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -u -y
 ```
 

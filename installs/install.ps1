@@ -136,10 +136,83 @@ function Get-ServiceName([string]$CoreName) {
 }
 function Format-YamlSingleQuoted([string]$Value) { "'" + ($Value -replace "'", "''") + "'" }
 
+function ConvertFrom-YamlScalar([string]$RawValue) {
+    $val = $RawValue.Trim()
+    if ($val -match "^'((?:''|[^'])*)'(?:\s+#.*)?$") {
+        return ($Matches[1] -replace "''", "'")
+    }
+    if ($val -match '^"((?:\\.|[^"\\])*)"(?:\s+#.*)?$') {
+        return [regex]::Replace(
+            $Matches[1],
+            '\\(.)',
+            [System.Text.RegularExpressions.MatchEvaluator]{
+                param($m)
+                switch ($m.Groups[1].Value) {
+                    '\' { '\' }
+                    '"' { '"' }
+                    '/' { '/' }
+                    't' { "`t" }
+                    'n' { "`n" }
+                    'r' { "`r" }
+                    default { $m.Value }
+                }
+            }
+        )
+    }
+    return ($val -replace '\s+#.*$', '').Trim()
+}
+
 function Resolve-NormalizedPath([string]$Path) {
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
     if ($resolved) { return $resolved.ProviderPath }
     try { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) } catch { return $Path }
+}
+
+function Test-ConfigYamlInstallDir([string]$ConfigDir, [string]$InstallDir) {
+    $configYamlPath = Join-Path $ConfigDir "config.yaml"
+    if (-not (Test-Path -LiteralPath $configYamlPath -PathType Leaf)) {
+        return [pscustomobject]@{ Exists = $false; Matches = $true; ConflictPath = $null }
+    }
+    $target = ((Resolve-NormalizedPath $InstallDir) -replace '/', '\').TrimEnd('\')
+    $rawCfg = [System.IO.File]::ReadAllText($configYamlPath)
+    $configuredPaths = @()
+    $hasMatch = $false
+    foreach ($line in ($rawCfg -split "`r?`n")) {
+        if ($line -match '^\s*(?:#|$)') { continue }
+        if ($line -notmatch '^\s*(config_dir|bin_path|config_path)\s*:\s*(.+?)\s*$') { continue }
+        $key = $Matches[1]
+        $pathStr = ConvertFrom-YamlScalar $Matches[2]
+        if ([string]::IsNullOrWhiteSpace($pathStr) -or $pathStr -in @('~', 'null', 'Null', 'NULL')) { continue }
+        try {
+            $isRooted = [IO.Path]::IsPathRooted($pathStr)
+            if ($key -eq 'bin_path' -and -not $isRooted -and $pathStr -notmatch '[\\/]') { continue }
+            $full = if ($isRooted) { $pathStr } else { Join-Path $ConfigDir $pathStr }
+            $norm = ((Resolve-NormalizedPath $full) -replace '/', '\').TrimEnd('\')
+        } catch {
+            $norm = ($pathStr -replace '/', '\').TrimEnd('\')
+        }
+        $configuredPaths += $norm
+        if ($norm.Equals($target, [StringComparison]::OrdinalIgnoreCase) -or
+            $norm.StartsWith("$target\", [StringComparison]::OrdinalIgnoreCase)) {
+            $hasMatch = $true
+        }
+    }
+    if ($configuredPaths.Count -eq 0) {
+        $defaultTarget = ((Resolve-NormalizedPath (Get-DefaultInstallDir)) -replace '/', '\').TrimEnd('\')
+        $matchesDefault = $target.Equals($defaultTarget, [StringComparison]::OrdinalIgnoreCase)
+        $conflict = if ($matchesDefault) { $null } else { $defaultTarget }
+        return [pscustomobject]@{ Exists = $true; Matches = $matchesDefault; ConflictPath = $conflict }
+    }
+    if ($hasMatch) {
+        return [pscustomobject]@{ Exists = $true; Matches = $true; ConflictPath = $null }
+    }
+    $first = $configuredPaths[0]
+    $hint = if ($first -match '^(.*?)\\(?:mihomo|sing-box)(?:\\|$)' -and -not [string]::IsNullOrWhiteSpace($Matches[1])) {
+        $Matches[1]
+    } else {
+        $first
+    }
+    return [pscustomobject]@{ Exists = $true; Matches = $false; ConflictPath = $hint }
 }
 
 function Get-InstallDirError([string]$Path) {
@@ -217,7 +290,7 @@ function Read-InstallDir([string]$Default) {
 function Resolve-ExistingInstallDir([pscustomobject]$Opts, [hashtable]$BoundParams) {
     if ($BoundParams.ContainsKey('InstallDir')) { return }
     $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
-    if ($isMaintenance -and (Test-ExistingInstallAt $Opts.InstallDir)) {
+    if ($isMaintenance -and (Test-ExistingInstallAt $Opts.InstallDir) -and (Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir).Matches) {
         $BoundParams['InstallDir'] = $Opts.InstallDir
     }
 }
@@ -343,6 +416,14 @@ function Invoke-Preflight([pscustomobject]$Opts) {
     if ($arch -eq "unsupported") { throw "Unsupported Windows architecture (expected amd64 or arm64)." }
     $dirErr = Get-InstallDirError $Opts.InstallDir
     if ($dirErr) { throw $dirErr }
+    $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
+    if ($isMaintenance -and -not [bool]$Opts.InstallDirBound) {
+        $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
+        if ($cfgCheck.Exists -and -not $cfgCheck.Matches) {
+            $configYamlPath = Join-Path $Opts.ConfigDir "config.yaml"
+            throw "Existing config '$configYamlPath' points to '$($cfgCheck.ConflictPath)', not '$($Opts.InstallDir)'. Pass -InstallDir <PATH> explicitly."
+        }
+    }
     if ($Opts.Action -eq "uninstall") { return [pscustomobject]@{ Arch = $arch; LocalContrib = $null; Tar = $null } }
 
     try {
@@ -610,9 +691,8 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
     $configYamlDest = Join-Path $Opts.ConfigDir "config.yaml"
     Publish-ConfigFile -Source $stagedConfig -Destination $configYamlDest -ResetConfig ([bool]$Opts.ResetConfig)
     if (-not $Opts.ResetConfig -and (Test-Path -LiteralPath $configYamlDest -PathType Leaf)) {
-        $escapedInstallDir = $Opts.InstallDir -replace "'", "''"
-        $rawCfg = [System.IO.File]::ReadAllText($configYamlDest)
-        if ($rawCfg.IndexOf($escapedInstallDir, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
+        if (-not $cfgCheck.Matches) {
             Write-Warn "Kept existing $configYamlDest (pass -ResetConfig to rewrite paths for $($Opts.InstallDir))"
         }
     }
@@ -730,6 +810,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     Main ([pscustomobject]@{
         Action          = if ($Uninstall.IsPresent) { "uninstall" } else { "install" }
         InstallDir      = if ($PSBoundParameters.ContainsKey('InstallDir')) { $InstallDir } else { Get-DefaultInstallDir }
+        InstallDirBound = $PSBoundParameters.ContainsKey('InstallDir')
         ConfigDir       = Get-ConfigDir
         Core            = $Core.ToLowerInvariant()
         Templates       = $Templates.ToLowerInvariant()

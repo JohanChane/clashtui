@@ -10,8 +10,8 @@ ClashTui 是管理 **Mihomo**（Clash.Meta）与 **sing-box** 代理核心的终
 clashtui
 ```
 
-1. 按 `7` 进入 `CoreSrvCtl` 启动一个核心服务（Windows 需先在菜单中通过 `nssm` 安装服务；切换 `mihomo` / `sing-box` 用 `Switch Core`，退出后重新运行 `clashtui`）。
-2. 按 `2` 进入 `Files`，按 `i` 导入订阅，按 `Enter` 激活选中订阅。
+1. 按 `2` 进入 `Files`，按 `i` 导入订阅并按 `Enter` 激活（默认使用 `mihomo`；若需改用 `sing-box`，先按 `7` 进入 `CoreSrvCtl` 选择 `Switch Core`，退出后重新运行 `clashtui`）。
+2. 按 `7` 进入 `CoreSrvCtl` 启动核心服务（Windows 需先在菜单中通过 `nssm` 安装服务），按需将**其中一个**核心设为开机自启。
 3. 按 `3` 进入 `Proxies` 测速并切换节点。
 
 ### 配置目录与启动条件
@@ -141,7 +141,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
-- **自动识别**：未传 `--is-user` 或 `--core` / `-Core` 时，脚本自动沿用唯一的 Unix 系统/用户安装目录（两处同时存在时需传 `--is-user` 指定用户目录）或 Windows 默认的 `%LOCALAPPDATA%\ClashTui`（自定义目录需传 `-InstallDir`），并只升级其中已安装的核心。
+- **自动识别**：未传 `--is-user` 或 `--core` / `-Core` 时，脚本自动沿用唯一的 Unix 系统/用户安装目录（两处同时存在时需传 `--is-user` 指定用户目录）或 Windows 默认的 `%LOCALAPPDATA%\ClashTui`（自定义目录需传 `-InstallDir`，若 `config.yaml` 指向其他目录则预检直接报错退出），并只升级其中已安装的核心。
 - **版本对应**：`clashtui` 与 `contrib.tar.gz` 始终使用同一 release 标签（`--version <tag>` / `-Version <tag>` 可固定标签，与 `--prerelease` / `-Prerelease` 互斥）；升级的核心始终获取各自上游最新正式版。
 - **服务重启与文件锁**：Linux / macOS 升级核心后执行 `clashtui service restart` 加载新二进制。Windows 运行中的 `.exe` 会被锁定，升级前需先执行 `clashtui service stop` 并退出 `clashtui`，升级后再 `clashtui service start`。
 
@@ -152,10 +152,12 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 传入 `--reset-config`（Windows 为 `-ResetConfig`）可将 `config.yaml`、`scripts.json`、核心配置与 `core_override_config.*` 重置为安装默认值：
 
 ```sh
+# Linux / macOS（用户模式无需 sudo -v）
 sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --reset-config -y
 ```
 
 ```powershell
+# Windows（自定义目录加 -InstallDir 'D:\Tools\ClashTui'）
 iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -ResetConfig -y"
 ```
 
@@ -166,7 +168,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 卸载会停止并移除所选核心服务与二进制程序，同时保留配置、备份、日志及 Unix 系统账号：
 
 ```sh
-# Linux / macOS（系统与用户目录同时安装过时，加 --is-user 指定卸载用户目录）
+# Linux / macOS（用户模式无需 sudo -v；系统与用户目录同时安装过时，加 --is-user 指定卸载用户目录）
 sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -u -y
 ```
 
