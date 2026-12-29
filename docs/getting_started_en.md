@@ -1,134 +1,57 @@
-# Clashtui User Guide
+# ClashTui User Guide
 
-Clashtui is a terminal tool for managing Mihomo (Clash.Meta) and sing-box proxy cores. In a clean interface, you can switch nodes, update subscriptions, view connection status, and control service start/stop.
+ClashTui is a terminal UI and CLI for managing **Mihomo** (Clash.Meta) and **sing-box** proxy cores: switch nodes, update subscriptions, inspect connections and logs, and control core services.
 
-## Download & Install
+## Installation and First Run
 
-Download the appropriate platform binary (e.g. `clashtui-linux-amd64`) from [GitHub Releases](https://github.com/JohanChane/clashtui/releases), extract it, and place it in your `PATH`:
-
-```sh
-chmod +x clashtui
-sudo mv clashtui /usr/local/bin/
-```
-
-## Starting
+Install ClashTui, proxy cores, bundled scripts, and templates with the release installer in [README — Installation](../README.md#installation), or deploy components manually via [Manual Installation](install_manually_en.md).
 
 ```sh
 clashtui
 ```
 
-On first run, Clashtui initializes the config directory under `~/.config/clashtui` (`%APPDATA%\clashtui` on Windows). A valid `scripts.json` defining `status_core` for both `mihomo` and `sing-box` is required to start the TUI, run `clashtui service`, or apply an active profile via `clashtui profile select --name` / `clashtui profile update` (created automatically by `installs/install` and `installs/install.ps1`, or copied from `contrib/scripts/` for manual setups).
+1. Press `7` (`CoreSrvCtl`) to start a core service (on Windows, install the service via `nssm` first; use `Switch Core` to change between `mihomo` and `sing-box`, then restart `clashtui`).
+2. Press `2` (`Files`), press `i` to import a profile, and press `Enter` to activate it.
+3. Press `3` (`Proxies`) to test latency and select nodes.
 
-### Specifying a Config Directory
+### Config Directory and Requirements
 
-Use `--config-dir` (`--config-dir /my/config/path` or `--config-dir=/my/config/path`) or the `CLASHTUI_CONFIG_DIR` environment variable to specify a different directory:
-
-```sh
-clashtui --config-dir /my/config/path
-```
-
-If a `data/` subdirectory exists next to the executable, it will be used automatically (portable mode, suitable for USB drives).
+- **Default config directory (`CONFIG_ROOT`)**: `${XDG_CONFIG_HOME:-~/.config}/clashtui` on Linux/macOS; `%APPDATA%\clashtui` on Windows.
+- **Custom or portable config directory**: Pass `--config-dir <DIR>` (or `--config-dir=<DIR>`), set `CLASHTUI_CONFIG_DIR`, or create a `data/` directory beside the `clashtui` executable (portable mode).
+- **Mandatory `scripts.json`**: A valid `scripts.json` defining `status_core` for both `mihomo` and `sing-box` is required before entering the TUI, running `clashtui service`, or applying an active profile via `clashtui profile select --name` / `clashtui profile update` (generated automatically by the installer).
 
 ## TUI Interface
 
-After entering the TUI, a row of tabs appears at the top, with a hint bar at the bottom.
-
 ### Tabs
 
-| Key | Tab | Description |
-|-----|-----|-------------|
-| `1` | Status | View core status: up/down rate, memory, uptime |
-| `2` | Files | Manage subscriptions (Profiles) and templates |
-| `3` | Proxies | Switch proxy nodes, view latency, manage proxy groups |
-| `4` | Connections | View all current connections, close individual or all connections |
-| `5` | Logs | View core logs in real time |
-| `6` | Settings | Modify runtime settings of the currently running core |
-| `7` | CoreSrvCtl | Control core services: start, stop, restart, autostart settings |
+| Key | Tab | Purpose |
+|-----|-----|---------|
+| `1` | Status | Up/down traffic rates, memory usage, and uptime |
+| `2` | Files | Manage `Profile` subscriptions and `Template` files (`u` update selected, `U` update all, `y s` copy URL, `y p` copy path) |
+| `3` | Proxies | Switch proxy nodes, test latency, and sort/inspect groups |
+| `4` | Connections | Monitor active connections and close single or all connections |
+| `5` | Logs | Live core logs (`p` pause/resume; `c` clear buffer while keeping active filter; idle WebSocket closes automatically when paused or on other tabs without replaying missed logs) |
+| `6` | Settings | Toggle runtime core settings (mode, TUN, etc.) |
+| `7` | CoreSrvCtl | Start, stop, restart, toggle autostart, run custom actions, or `Switch Core` |
 
-### Shortcuts
+### Global Shortcuts
 
-**Global (works on all pages):**
+Press `?` in any tab to view all shortcuts for the current context.
 
 | Shortcut | Action |
 |----------|--------|
-| `1` ~ `7` | Jump to corresponding tab |
-| `Tab` / `Shift-Tab` | Next / previous tab |
+| `1` ~ `7` | Jump to tab (tab bar always displays fixed `1`~`7` indices regardless of rebinding) |
+| `Tab` / `Shift-Tab` | Next / previous tab (wraps around) |
 | `q` or `Ctrl-c` | Quit |
-| `?` | Show shortcut help |
-| `Ctrl-g` then `c` | Open ClashTui core directory (`~/.config/clashtui/{mihomo,sing-box}`) |
-| `Ctrl-g` then `m` | Open core config directory (`config_dir` from `config.yaml`) |
-| `Ctrl-g` then `f` | Start/restart core service |
-| `Ctrl-g` then `t` | Close all connections |
+| `?` | Open shortcut help |
+| `Ctrl-g` then `c` | Open ClashTui core directory (`CONFIG_ROOT/{mihomo,sing-box}`) |
+| `Ctrl-g` then `m` | Open active core `config_dir` (from `config.yaml`) |
+| `Ctrl-g` then `f` | Start or restart the active core service |
+| `Ctrl-g` then `t` | Close all active connections |
 
-> For page-specific shortcuts, press `?` in each tab.
+### Custom Key Bindings (`keymap.yaml`)
 
-In Logs, `p` pauses or resumes log capture. Idle WebSocket streams disconnect automatically while paused or when you switch to another tab, and missed messages are not replayed on resume. Pressing `c` clears the log buffer while keeping any active filter.
-
-### Custom Key Bindings
-
-Use the `on / action / desc` list format in `keymap.yaml` in your config directory. The default Linux path is `~/.config/clashtui/keymap.yaml`. Configure only the bindings you want to change; omitted pages and bindings keep their built-in defaults.
-
-```yaml
-logs:
-  - on: "x"
-    action: Clear
-    desc: Clear logs
-  - on: ["g", "e"]
-    action: GoBottom
-    desc: Go to the end
-  - on: "<C-j>"
-    action: MoveDown
-
-file:
-  profile:
-    - on: "e"
-      action: Edit
-      desc: Edit profile
-```
-
-- `on`: a single key string or a list of two keys. A modified key counts as one key, as in `["<C-g>", "c"]`. Write `gg` as `["g", "g"]`, not `"gg"`.
-- Key notation includes `"j"`, `"G"`, `"<Enter>"`, `"<Up>"`, and `"<F1>"`. Prefixes `C-`, `A-`, `S-`, and `D-` mean Ctrl, Alt, Shift, and Super. ASCII uppercase letters imply Shift; `"<S-g>"` and `"G"` are equivalent.
-- Write ordinary characters directly. Angle brackets are for named keys or modifier combinations: `<S>` is invalid; use `S` or `<S-s>` for uppercase S. Pressing Shift alone cannot be bound.
-- `action`: an action for that page. Use a plain name, such as `Edit` on a file page or `SortByDelay` on the proxies page; `action: null` unbinds a key. Optional `desc` appears in the `?` help panel; omit it to use the action's default description.
-- An identical complete key sequence replaces its default binding. Adding a new key for an action does not automatically remove the original key.
-
-Keyboard limitations:
-
-- Bindings match the character and modifiers reported by the terminal. Shift is preserved on digits, punctuation, spaces, and non-ASCII letters. `<S-1>`, `1`, and `!` are separate bindings and do not override each other; clashtui does not translate keyboard layouts.
-- Bind generated characters directly: Help uses `?`. With the native Windows input backend, a non-whitespace, non-control character reported with only Shift first matches its exact binding or chord prefix across the global and current page maps. Only if undefined does matching retry the same character without Shift. For example, `Char('?') + Shift` can match `?`; `Char('/') + Shift` can match `/`, never a guessed `?`. Explicit Shift bindings remain distinct and take priority. Ctrl/Alt/Super combinations, whitespace, and named keys do not use this fallback.
-- An explicit `action: null` also blocks fallback for that exact key or chord. A disabled chord with no active binding for its first key blocks fallback at that first key; it does not open a Which panel. Unbinding still lets you reuse the key for an active chord or in another scope, and active exact bindings take priority. Within a pending chord, only that branch is searched: the second key matches exactly before trying character fallback, and an unmatched second key cancels the chord.
-- macOS/Linux keep exact matching and request keyboard disambiguation from terminals supporting the Kitty protocol. `<S-Space>` and `<Space>` can be configured separately, but the terminal must report a distinction for them to trigger separately. Traditional terminals may also conflate Ctrl+i with Tab, Ctrl+m with Enter, and similar combinations.
-
-Use `action: null` to unbind a default sequence. For example, replace the default single key `j` with the chord `jj`:
-
-```yaml
-logs:
-  - on: "j"
-    action: null
-  - on: ["j", "j"]
-    action: MoveDown
-```
-
-Supported scopes are `app`, `connections`, `proxies`, `srvctl`, `settings`, `logs`, `file.profile`, and `file.template`. The two file scopes use the nested YAML structure shown above. The `app` scope configures global shortcuts, including the default number keys, Tab, `q`, `?`, and `<C-g>` chords. Conflicts are checked both within each scope and between each page and `app`. Separate pages can reuse the same keys.
-
-Duplicate sequences and single-key/chord prefix conflicts (such as `d` and `dd`) stop startup with an error. This also applies across global and page scopes: identical complete sequences, or a single key matching the other scope's chord prefix, are rejected. The error identifies both scopes, sequences, and actions. Rebind one sequence or remove it with `action: null`. Validation runs after defaults and user overrides are merged. Chords such as `gg` and `ge` can share a prefix. Restart after editing; keymaps are not reloaded live.
-
-After the first key of a chord, a **Which?** panel appears near the bottom with sorted remaining keys and their descriptions, including custom `desc` values. The file page uses the focused profile or template scope. A matching second key executes the action and closes the panel. Esc or an unmatched key cancels and consumes that input, so plain `<Esc>` cannot be configured as a chord's second key. While a chord is pending, keys such as `q`, `?`, and Tab belong to that chord; cancel first to use their standalone actions. Narrow terminals use one column, and limited height shows a count of hidden choices.
-
-The default global `<C-g>` shortcuts work on every page. Press Ctrl+g to show these second keys in the which panel:
-
-| Second key | Action |
-|---|---|
-| `c` | Open ClashTui core dir (`~/.config/clashtui/{mihomo,sing-box}`) |
-| `m` | Open core config dir (`config_dir` from `config.yaml`) |
-| `f` | Start/restart the active core service |
-| `t` | Close all connections on the active core |
-
-File editing and directory actions use `scripts.json` actions `edit_file` and `open_dir`, defaulting to the system associated application. See [Custom File Editor and Directory Opener (`scripts.json`)](#custom-file-editor-and-directory-opener-scriptsjson) for terminal tools like `nvim` and `yazi`, or [file actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录) for the full guide. Global and page chords can share a first key: for example, `gp` in `app` and `gg` on a page both remain available. The Which panel combines their candidates, and the second key selects the action. An effective binding map is compiled for each page and file pane. Dispatch, Which, and help all use that map. Tab labels always show their positions (1, 2, 3, ...), even when tab shortcuts are rebound or unbound. Conflicting configurations are rejected at startup instead of silently shadowing a binding. A pending second key cannot start another chord. Esc or an unmatched key cancels both scopes and consumes that input. Input and confirmation popups retain priority.
-
-Global chords also work from the help panel, using only global candidates in that context. When help exceeds the screen height, scroll with Up/Down or `j`/`k`, use PageUp/PageDown to move a page, or Home/End to reach the beginning or end. Esc or another non-scrolling key closes help. Narrow terminals use a single column.
-
-Customize global shortcuts under `app` using the same merge and unbinding rules as page scopes. For example, move restart from `<C-g> f` to `<C-g> r` and add F1 for help:
+Override only the keys you want to change in `CONFIG_ROOT/keymap.yaml` (missing, empty, or `{}` uses built-in defaults; see [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml) for the full action list). Restart `clashtui` after editing.
 
 ```yaml
 app:
@@ -139,299 +62,214 @@ app:
     action: null
   - on: "<F1>"
     action: Help
+
+logs:
+  - on: "j"
+    action: null
+  - on: ["j", "j"]
+    action: MoveDown
+  - on: "x"
+    action: Clear
+    desc: Clear logs
+
+file:
+  profile:
+    - on: "e"
+      action: Edit
 ```
 
-Available actions: `OpenClashtuiCoreDir`, `OpenCoreConfigDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Help`, `TabNext`, `TabPrev`, and `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, and `TabCoreSrvCtl`. Use plain names; shell commands and action parameters are not supported. Help and which panels show the configured bindings and descriptions.
-
-`TabNext` switches to the next page (default `<Tab>`); `TabPrev` switches to the previous page (default `<S-Tab>`). Both wrap around at the ends. You can rebind or unbind them in `app`.
-
-Place the same page sections under top-level `mihomo:` or `sing-box:` for core-specific configuration. An active core's page section replaces the corresponding common section before merging with built-in defaults.
-
-Only the list format above is supported. Legacy structured Key mappings, `common/submap`, top-level `files/profile` paths, and nested actions such as `action: { Action: Edit }` are no longer accepted. Use nested `file.profile` sections and plain action names such as `action: Edit`.
-
-See [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml) for a complete reference. Missing files, empty files, and `{}` use the defaults.
-
-In File → Profile, press `u` (`Update`) to update the selected Profile, `U` (`UpdateAll`) to update all Profiles, `y s` (`CopySubscription`) to copy the selected Profile's subscription URL, or `y p` (`CopyPath`) to copy the selected Profile/Template path. See [clipboard (中文)](script/files_clipboard_zh.md#复制到剪贴板) for details.
+- **Scopes**: `app` (global), `connections`, `proxies`, `srvctl`, `settings`, `logs`, and nested `file.profile` / `file.template`. You can also nest page sections under top-level `mihomo:` or `sing-box:` (the active core's section replaces the common section before merging with defaults). Only this list format is supported.
+- **Key syntax (`on`)**: A single key string (`"j"`, `"G"`, `"?"`, `"<Enter>"`, `"<Up>"`, `"<F1>"`) or a two-key chord list (`["g", "e"]`, `["<C-g>", "c"]` — never `"gg"`). Prefixes `C-`, `A-`, `S-`, `D-` denote Ctrl, Alt, Shift, and Super. Write ordinary characters bare; use `<...>` only for named keys or modifier combinations (`<S>` is invalid, standalone Shift cannot be bound, and `"G"` equals `"<S-g>"`).
+- **Actions (`action` & `desc`)**: Plain action names only (no shell commands or parameters). `action: null` unbinds a sequence; identical full sequences replace defaults, while adding a new key does not remove the original key. Optional `desc` overrides the label in `?` Help and **Which?**.
+- **Global (`app`) actions**: `OpenClashtuiCoreDir`, `OpenCoreConfigDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Help`, `TabNext`, `TabPrev`, `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, `TabCoreSrvCtl`.
+- **Chords, Which?, and Help**:
+  - Pressing a chord's first key opens the bottom **Which?** panel (combining `app` and page candidates when prefixes overlap, e.g. `gp` and `gg`). `Esc` or an unmatched key cancels and consumes that input (plain `<Esc>` cannot be a chord's second key; while pending, `q`, `?`, and `Tab` belong to the chord). Input and confirmation popups take priority.
+  - Global chords also work inside `?` Help (global candidates only). Scroll long Help with `↑`/`↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`; any other non-scrolling key or `Esc` closes it. Narrow or short terminals switch to one column and show hidden candidate counts.
+- **Conflicts and key matching**:
+  - Startup rejects duplicate sequences and single-key vs chord-prefix overlaps (such as `d` and `dd`) within a scope or between `app` and any page, naming both scopes, keys, and actions. Separate pages may reuse keys, and chords may share a prefix (`gg` and `ge`).
+  - Keys match the terminal's reported character and modifiers without layout translation (`<S-1>`, `1`, and `!` are distinct). Linux/macOS match exact events (requesting Kitty keyboard disambiguation when available; traditional terminals may conflate `Ctrl+i`/`Tab` or `Ctrl+m`/`Enter`). On Windows native input, a non-whitespace, non-control character reported with Shift alone checks exact bindings/prefixes first (`action: null` also blocks fallback, and a disabled chord with no active sibling blocks without opening Which), retrying without Shift only if undefined (so `Char('?') + Shift` matches `?`, and `Char('/') + Shift` matches `/`, never a guessed `?`). See [Keymap Design](feature_design/keymap_en.md) for details.
 
 ## CLI Mode
 
-You can operate without entering the TUI, suitable for scripting or automation.
-
-### Managing Subscriptions (Profiles)
+Run subcommands non-interactively for scripts or `cron` jobs (`clashtui --help` for all flags, including `--generate-shell-completion`):
 
 ```sh
-# View current profile
-clashtui profile select
+# Profiles
+clashtui profile select                              # Show active profile
+clashtui profile list [--name-only] [--type file|url|template]
+clashtui profile select --name "my-sub"              # Switch active profile
+clashtui profile update --name "my-sub"              # Update a specific profile
+clashtui profile update --all [--with-proxy] [--type url]
+clashtui profile update --all --without-proxyprovider # Inline proxy-providers (Mihomo only, without modifying DB)
 
-# List all profiles
-clashtui profile list
+# Proxy mode (Mihomo or custom sing-box clash_mode)
+clashtui mode                                        # Show current mode
+clashtui mode rule                                   # Set mode (e.g. rule / global / direct)
 
-# Show names only
-clashtui profile list --name-only
-
-# Filter by type: file / url / template
-clashtui profile list --type url
-
-# Switch to a specific profile
-clashtui profile select --name "my-subscription"
-
-# Update current profile
-clashtui profile update --name "my-subscription"
-
-# Update all profiles (including the current one)
-clashtui profile update --all
-
-# Update with proxy
-clashtui profile update --all --with-proxy
-```
-
-With the above commands, you can use [cron](https://wiki.archlinux.org/title/Cron) to schedule periodic profile updates.
-
-### Switching Mode
-
-```sh
-# View current mode
-clashtui mode
-
-# Set to Rule mode
-clashtui mode rule
-
-# Set to Global mode
-clashtui mode global
-
-# Set to Direct mode
-clashtui mode direct
-```
-
-### Controlling Services
-
-```sh
-# Start service
-clashtui service start
-
-# Stop service
-clashtui service stop
-
-# Hard restart (via restart_core in scripts.json)
-clashtui service restart
-
-# Soft restart (reload via API without restarting the process)
-clashtui service restart --soft
-
-# Reload running service configuration
-clashtui service reload
-
-# Check active core service status
+# Core service
 clashtui service status
+clashtui service start
+clashtui service stop
+clashtui service restart                             # Hard restart via scripts.json restart_core
+clashtui service restart --soft                      # Soft restart via Mihomo POST /restart API
+clashtui service reload                              # Reload active service config
 ```
 
-### Upgrading Binaries
+## Upgrade and Maintenance
 
-Use the installer upgrade flags to update ClashTui and proxy core binaries while preserving existing configs (pass `-InstallDir` for custom Windows install directories; add `--no-core-upgrade` / `-NoCoreUpgrade` to keep existing core binaries, or `--reset-config` / `-ResetConfig` to reset configs to defaults with `.bak.N` backups):
+### Upgrading
 
 ```sh
-# Linux / macOS
-bash installs/install --upgrade --yes
+# Linux / macOS: upgrade ClashTui and installed cores (omit `sudo -v` for user installs)
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade -y
+
+# Upgrade ClashTui only, keeping existing core binaries
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --no-core-upgrade -y
+
+# Upgrade to the latest release including pre-releases
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --prerelease -y
 ```
 
 ```powershell
-# Windows (PowerShell)
-.\installs\install.ps1 -Upgrade -NoPrompt
+# Windows: upgrade ClashTui and installed cores (add -InstallDir 'D:\Tools\ClashTui' for custom directories)
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -y"
+
+# Upgrade ClashTui only, keeping existing core binaries
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoCoreUpgrade -y"
+
+# Upgrade to the latest release including pre-releases
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
-## Profile (Subscription) Types
+- **Auto-detection**: When `--is-user` or `--core` / `-Core` is omitted, the installer reuses an unambiguous Unix system/user installation (pass `--is-user` if both exist) or the default Windows `%LOCALAPPDATA%\ClashTui` directory (pass `-InstallDir` for custom directories), and upgrades only the cores already installed there.
+- **Release versions**: `clashtui` and `contrib.tar.gz` always use the same release tag (`--version <tag>` / `-Version <tag>` pins a tag and cannot be combined with `--prerelease` / `-Prerelease`). Upgraded cores always fetch their latest stable upstream releases.
+- **Running services**: On Linux and macOS, run `clashtui service restart` after upgrading cores to load the new binary. On Windows, running `.exe` files are locked—run `clashtui service stop` and exit `clashtui` before upgrading, then run `clashtui service start`.
 
-Clashtui supports three subscription types:
+### Config Preservation and Reset
 
-### 1. File Profile
+Reinstalling or upgrading updates bundled `scripts/*` (and Unix service units) while preserving existing `config.yaml`, `scripts.json`, active core configs, `core_override_config.*`, `template_proxy_providers.yaml`, and `templates/*`.
 
-Directly select a local YAML (Mihomo) or JSON (sing-box) config file as a profile. The file is not modified; Clashtui only applies overrides on top of it.
+Pass `--reset-config` (`-ResetConfig` on Windows) to reset `config.yaml`, `scripts.json`, active core configs, and `core_override_config.*` to installer defaults:
 
-### 2. URL Profile
+```sh
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --reset-config -y
+```
 
-Enter a proxy subscription link. Clashtui will automatically download and track updates. When updating, proxy-provider resources are also downloaded.
+```powershell
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -ResetConfig -y"
+```
 
-### 3. Template Profile
+Modified bundled scripts and reset configs are backed up as `<filename>.bak.N` when their contents differ. `profiles/`, `templates/`, `template_proxy_providers.yaml`, `clashtui.db`, `keymap.yaml`, and `theme.yaml` are never overwritten.
 
-The most flexible approach. You write a template file defining the skeleton (DNS, route rules, inbounds, etc.), then manage proxy node groups via `template_proxy_providers.yaml`.
+### Uninstalling
 
-**How Templates Work:**
+Stops and removes selected core services and binaries while preserving configs, backups, logs, and Unix system accounts:
 
-- Templates are placed in `mihomo/templates/` (built-in: `generic_tpl.yaml`, `generic_tpl_with_filter.yaml`) or `sing-box/templates/` (built-in 1.14+: `tun_common_tpl.json`, `tun_bypass_tpl.json`)
-- Node groups are defined in `template_proxy_providers.yaml`
-- Templates use variables like `${PPG.group_name}` to reference nodes
-- Clashtui automatically expands variables into specific proxies, generating the final config file
+```sh
+# Linux / macOS (pass --is-user if both system and user installs exist)
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -u -y
+```
 
-A simple example: in the Files tab, create a Template-type Profile, select the corresponding template file and proxy-provider groups, and Clashtui will automatically synthesize a usable final configuration.
+```powershell
+# Windows (run PowerShell as Administrator if core services are registered; add -InstallDir for custom directories)
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -u -y"
+```
 
-## Config File Reference
+### Local Checkout and Advanced Options
 
-### config.yaml
+From a local checkout, run `bash installs/install [OPTIONS]` or `.\installs\install.ps1 [OPTIONS]` with the same flags (`--help` / `-Help` for full usage):
 
-Clashtui's main config, defining core paths and service names:
+- **`contrib` resolution order**: `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`; errors without fallback if missing or incomplete) → `./contrib` or `../contrib` beside the script (only for default `latest` without `--prerelease`) → the matching release's `contrib.tar.gz`.
+- **Service controller and repository**: `--service-controller auto-detect|systemd|openrc|launchd` on Unix (OpenRC user services write to `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without `sudo`); `--repo <owner/repo>` / `-Repo <owner/repo>` changes the ClashTui download repository.
+
+## Profile Types
+
+Raw profile files live under `CONFIG_ROOT/<core>/profiles/` and remain untouched by overrides; `core_override_config.*` is deep-merged only when activating/updating a profile and writing `<install_dir>/<core>/config/config.*`.
+
+1. **File**: Points to a local YAML (Mihomo) or JSON (sing-box) config file.
+2. **URL**: Tracks a remote subscription URL and downloads referenced `proxy-providers` resources on update.
+3. **Template**: Combines a skeleton template (`mihomo/templates/` built-ins: `generic_tpl.yaml`, `generic_tpl_with_filter.yaml`; `sing-box/templates/` 1.14+ built-ins: `tun_common_tpl.json`, `tun_bypass_tpl.json`) with subscription URLs defined in `template_proxy_providers.yaml`, expanding placeholders like `${PPG.group_name}` into concrete proxy groups and outbounds.
+
+## Configuration Reference
+
+### Directory Layout (`CONFIG_ROOT`)
+
+```text
+~/.config/clashtui/                 # %APPDATA%\clashtui on Windows
+├── clashtui.db                     # Active core, profile list, and current selection
+├── clashtui.log                    # Application log
+├── config.yaml                     # Core paths, service names, and HTTP timeout
+├── scripts.json                    # Required: service, clipboard, editor, and opener actions
+├── scripts/                        # Bundled helper scripts
+├── keymap.yaml                     # Optional key binding overrides
+├── theme.yaml                      # Optional theme overrides
+├── mihomo/
+│   ├── core_override_config.yaml
+│   ├── profiles/
+│   ├── templates/
+│   └── template_proxy_providers.yaml
+└── sing-box/
+    ├── core_override_config.json
+    ├── profiles/
+    ├── templates/
+    ├── proxy-providers/            # Cached subscription nodes for templates (created on demand)
+    └── template_proxy_providers.yaml
+```
+
+### `config.yaml`
 
 ```yaml
 mihomo:
   core:
-    config_dir: /opt/clashtui/mihomo/config     # Core config directory
-    bin_path: /opt/clashtui/mihomo/mihomo       # Core binary path
-    config_path: /opt/clashtui/mihomo/config/config.yaml  # Final config file path
+    config_dir: /opt/clashtui/mihomo/config
+    bin_path: /opt/clashtui/mihomo/mihomo
+    config_path: /opt/clashtui/mihomo/config/config.yaml
   core_service:
-    service_name: clashtui_mihomo                # systemd service name
+    service_name: clashtui_mihomo
 sing-box:
   core:
-    bin_path: /opt/clashtui/sing-box/sing-box
     config_dir: /opt/clashtui/sing-box/config
+    bin_path: /opt/clashtui/sing-box/sing-box
     config_path: /opt/clashtui/sing-box/config/config.json
   core_service:
     service_name: clashtui_singbox
 timeout: null
 ```
 
-### core_override_config.yaml
+### `core_override_config.yaml` & `core_override_config.json`
 
-When switching Mihomo profiles, this file is **recursively deep-merged** into the subscription config (mappings merged recursively, sequences replaced as a whole, scalars overridden directly).
+Both cores merge overrides recursively into the active profile: **mappings/objects** merge recursively (override keys win, profile-only keys stay), **sequences/arrays** are replaced as a whole, and **scalars** override directly.
 
-```yaml
-mixed-port: 7890
-allow-lan: false
-mode: Rule
-log-level: info
-```
+- **Mihomo (`mihomo/core_override_config.yaml`)**: e.g. `mixed-port: 7890`, `allow-lan: false`, `mode: Rule`, `log-level: info`.
+- **sing-box (`sing-box/core_override_config.json`)**: overrides `experimental.clash_api`, `inbounds`, `log`, etc. Because `sing-box` has no global `allow-lan` toggle (`Allow LAN` is hidden in `Settings`), expose LAN access by setting `"listen": "0.0.0.0"` (or `"::"`) on the inbound and pressing `Enter` on the active profile in `Files` (`2`).
 
-For example, no matter what port your subscription specifies, `mixed-port` will always be `7890`.
+### Terminal Editor and Directory Opener (`scripts.json`)
 
-> This is Mihomo-specific. For sing-box, edit `sing-box/core_override_config.json`.
-
-### core_override_config.json (sing-box)
-
-sing-box uses deep merge. You only need to write the parts you want to override; other fields retain the original subscription values.
-
-```json
-{
-  "experimental": {
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "secret": ""
-    }
-  },
-  "inbounds": [
-    {
-      "type": "mixed",
-      "tag": "mixed-in",
-      "listen": "127.0.0.1",
-      "listen_port": 7890
-    }
-  ],
-  "log": { "level": "info" }
-}
-```
-
-Override rules:
-- Objects: recursive merge (your fields override the subscription's; subscription-only fields are kept)
-- Arrays: full replacement (what you write is exactly what you get)
-- Numbers/Strings: direct override
-
-> `sing-box` has no global `allow-lan` toggle (so `Allow LAN` is omitted from the `Settings` tab). To accept LAN proxy connections, change the inbound's `"listen": "127.0.0.1"` to `"0.0.0.0"` (or `"::"`) and press `Enter` on the active profile in the `File` tab to re-apply it.
-
-### Custom File Editor and Directory Opener (`scripts.json`)
-
-File editing (`e` / `E` in Files) and global directory shortcuts (`<C-g> c` / `<C-g> m`) run the `edit_file` and `open_dir` actions in `CONFIG_ROOT/scripts.json` (default: `~/.config/clashtui/scripts.json` on Linux/macOS, `%APPDATA%\clashtui\scripts.json` on Windows). By default, they open the system's associated desktop application.
-
-To use terminal tools such as `nvim` and `yazi` instead (also works over SSH without a desktop session), replace the `edit_file` and `open_dir` entries inside `actions` while keeping `"root"` and the other actions unchanged:
+File editing (`e` / `E` in `Files`) and directory shortcuts (`<C-g> c` / `<C-g> m`) invoke `edit_file` and `open_dir` in `CONFIG_ROOT/scripts.json` (defaulting to the desktop opener). For headless SSH or terminal tools like `nvim` and `yazi` (must be in `PATH` or given as absolute paths), set `"mode": "interactive"` and restart `clashtui`:
 
 ```json
 {
   "id": "edit_file",
-  "cmd": {
-    "program": "nvim",
-    "args": [
-      "${path}"
-    ],
-    "mode": "interactive"
-  }
+  "cmd": { "program": "nvim", "args": ["${path}"], "mode": "interactive" }
 },
 {
   "id": "open_dir",
-  "cmd": {
-    "program": "yazi",
-    "args": [
-      "${path}"
-    ],
-    "mode": "interactive"
-  }
+  "cmd": { "program": "yazi", "args": ["${path}"], "mode": "interactive" }
 }
 ```
 
-- Set `"mode": "interactive"` so Clashtui hands over the current terminal and returns to the TUI after `nvim` or `yazi` exits.
-- Make sure `nvim` and `yazi` are in `PATH`, or specify absolute paths in `"program"`.
-- Restart Clashtui after editing `scripts.json` (it is loaded once at startup).
+See [File Actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录), [Service Scripts (中文)](script/service_zh.md), and [Script Reference (中文)](script/reference_zh.md) for full details.
 
-For GUI tools, path quoting, and full action options, see [file actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录) and [script reference (中文)](script/reference_zh.md).
+## Permissions and Logging
 
-### Config Directory Full Structure
-
-```
-~/.config/clashtui/
-├── clashtui.db                     # Database: saves profile list, current selection, etc.
-├── clashtui.log                    # Log file
-├── config.yaml                     # Main config
-├── scripts.json                    # Required: service, clipboard, editor, and directory commands
-├── scripts/                        # Bundled helper scripts
-├── keymap.yaml                     # Custom key bindings (optional)
-├── theme.yaml                      # Custom theme (optional)
-├── mihomo/
-│   ├── core_override_config.yaml   # Override config
-│   ├── profiles/                   # Downloaded or expanded profile files
-│   ├── templates/                  # Template files
-│   └── template_proxy_providers.yaml  # Template proxy node groups
-└── sing-box/
-    ├── core_override_config.json
-    ├── profiles/
-    ├── templates/
-    ├── proxy-providers/            # Cached subscription outbounds for templates (created on demand)
-    └── template_proxy_providers.yaml
-```
-
-## Core Management
-
-### Core service actions
-
-CoreSrvCtl (press `7`) lists actions for the configured core from `CONFIG_ROOT/scripts.json` (start, stop, restart, autostart, and custom actions), plus `Switch Core` to stop the current core and switch `core_type` in `clashtui.db`. See [service scripts (中文)](script/service_zh.md). After switching cores, restart Clashtui to use the new core.
-
-Clashtui automatically detects whether the currently running core type matches the configured one. If there's a mismatch, a popup will warn you and prevent displaying incorrect data.
-
-### File Permissions (Linux)
-
-Clashtui uses Linux group file permissions to manage access to core directories. On startup, it automatically checks file permissions under `config_dir` and will prompt you to confirm if repairs are needed.
-
-## Logging
-
-Logs are written to `<config_dir>/clashtui.log`. To increase log verbosity for troubleshooting:
-
-```sh
-clashtui -v     # More info
-clashtui -vv    # Debug info
-```
+- **Unix group permissions**: System installations on Linux/macOS manage core `config_dir` access via Unix group permissions; ClashTui checks permissions at startup and prompts to repair them if needed.
+- **Logging**: Written to `CONFIG_ROOT/clashtui.log`. Pass `-v` (info) or `-vv` (debug) to increase verbosity.
 
 ## FAQ
 
-**In non-is-user mode, the core can't download rule files after starting?**
-System installations enable TUN by default, which may prevent the core from downloading required startup files (like rule-set, geoip, etc.). A temporary workaround: switch mode to Direct (`clashtui mode direct`), wait for the core to download the needed files, then switch back to the original mode (`clashtui mode rule`).
-
-**No data displayed after startup?**
-Make sure the Mihomo or sing-box core has been started. Go to the CoreSrvCtl tab (press `7`) to start the service.
-
-**Seeing "core mismatch" warning?**
-This means the running core does not match the core Clashtui is configured to use. Open the CoreSrvCtl tab, switch to the core you want, and start Clashtui again after it exits.
-
-**How do I add a subscription?**
-Go to the Files tab (press `2`), press `?` to see shortcuts, and press `i` by default to import a new Profile by entering its name and subscription URL or local file path. Clashtui will automatically download and update.
-
-**How do I create a sing-box template subscription?**
-1. Place a JSON template file in `sing-box/templates/`
-2. Define your node groups and URLs in `template_proxy_providers.yaml`
-3. In the Files tab, create a Template type Profile and select the template you just wrote
-
-**What is the profiles directory in the config directory for?**
-It stores the raw content of your subscriptions. These files are not affected by override configs — overrides only take effect when switching subscriptions and writing to the core config directory.
+- **Core cannot download rule/GeoIP files after starting in system mode?**
+  System mode enables TUN by default, which can intercept initial rule downloads before routing is ready. Switch temporarily to Direct (`clashtui mode direct`), wait for downloads to finish, then switch back (`clashtui mode rule`).
+- **TUI shows no data after startup?**
+  Ensure the configured core service is running in `CoreSrvCtl` (`7`).
+- **"core mismatch" popup?**
+  The running core daemon differs from `core_type` in `clashtui.db`. Open `CoreSrvCtl` (`7`), choose `Switch Core` (which stops the current core and exits), and launch `clashtui` again.

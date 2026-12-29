@@ -33,157 +33,51 @@ ClashTui 是一个终端用户界面（TUI）代理管理工具，支持 **Mihom
 
 ## 安装
 
-### 依赖
+安装脚本直接从 GitHub Releases 下载最新版的 `clashtui`、`contrib.tar.gz`（内置脚本、默认配置与模板）、`mihomo`、`sing-box` 及 Mihomo GeoIP/GeoSite 规则数据；安装目录或 `PATH` 中已有的程序会自动复用。若 GitHub 下载失败，可先在当前终端开启代理再执行。
 
-Linux and macOS:
--   sudo
+### 前置依赖
 
-Windows:
--   nssm
+- **Linux / macOS**：`curl`、`tar`、`gzip`，以及 `sudo`（仅系统模式需要，`--is-user` 无需 root）。
+- **Windows**：PowerShell 5.1+（需 Windows 10 1803+ 内置 `tar.exe`）与 [`nssm`](https://nssm.cc/)（供 `CoreSrvCtl` 注册 Windows 核心服务，如 `scoop install nssm`）。
 
-### Shell 安装脚本（Linux/macOS）
-
-脚本默认开启询问。默认选择：系统安装、两个核心、对应模板和 mihomo 规则数据。服务管理器默认使用 `--service-controller auto-detect` 自动检测：Linux 使用 systemd 或 OpenRC，macOS 使用 launchd。`--no-prompt`（或 `-y` / `--yes`）跳过询问，使用相同默认值。
+### Linux 与 macOS
 
 ```sh
-# 在本地仓库中交互安装
-git clone https://github.com/JohanChane/clashtui.git
-cd clashtui
-bash installs/install
+# 交互式安装
+bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install)
 
-# 指定 contrib 目录
-bash installs/install --contrib-dir /path/to/contrib
+# 免询问默认系统安装（开启 TUN）
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -y
 
-# 免询问，安装到当前用户目录
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --is-user --no-prompt
+# 免询问用户安装（~/.local/clashtui，无需 root，不开启 TUN）
+bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --is-user -y
 ```
 
-用 `--core mihomo` 或 `--core sing-box` 选择单个核心。`--templates no` 跳过模板，`--rules-dat no` 跳过 mihomo 规则数据。用户安装使用 `~/.local/clashtui`（若 `~/.local/bin/clashtui` 不存在则自动创建软链接），不开启 TUN。完整参数见 `bash installs/install --help`。
+- **系统模式**（默认）：Linux 安装到 `/opt/clashtui`，macOS 安装到 `/usr/local/opt/clashtui`，按需创建 `/usr/local/bin/clashtui` 软链接，并生成 `systemd`、`openrc` 或 `launchd` 服务定义。Linux 安装后请重新登录（或运行 `su - "$USER"`）使核心组权限生效。
+- **用户模式**（`--is-user`）：安装到 `~/.local/clashtui`，按需创建 `~/.local/bin/clashtui` 软链接（若 `~/.local/bin` 不在 `PATH` 中，按提示自行添加），不开启 TUN。
+- **常用参数**：`--core mihomo|sing-box|all`（默认 `all`）、`--prerelease`（含预发布版在内的最新 release）、`--version <tag>`、`--templates no`、`--rules-dat no`。
 
-脚本资源、默认配置和模板按以下顺序选择：`--contrib-dir PATH`、安装脚本同级或上一级的 `contrib/`（仅默认 `latest` 且未指定 `--version <tag>` / `--prerelease` 时生效）、release 的 `contrib.tar.gz`。`PATH` 支持相对或绝对路径，目录内须包含 `scripts/`、`default_configs/` 和 `templates/`。显式指定的目录缺失或不完整时直接报错，不回退。此参数只选择资源目录，缺失的程序和已启用的规则数据仍可能需要下载。
-
-脚本优先复用安装目录中的程序，再查找 `PATH`，只下载缺失的程序；传入 `--upgrade`（Windows 为 `-Upgrade`）可覆盖升级已安装的 ClashTui 与核心二进制，配合 `--no-core-upgrade`（Windows 为 `-NoCoreUpgrade`）可保留现有核心二进制、仅升级 ClashTui。未显式传 `--is-user` 或 `--core` / `-Core` 时，`--upgrade`、`--reset-config` 与 `--uninstall` 会自动识别已有的唯一 Unix 系统/用户安装位置（Windows 默认识别 `%LOCALAPPDATA%\ClashTui`，自定义目录需传 `-InstallDir`）及已安装的核心。下载的 `clashtui` 与 `contrib.tar.gz` 使用同一 release：`--version <tag>`（`-Version <tag>`）固定指定版本，`--prerelease`（`-Prerelease`）自动安装含预发布版在内的最新 release（与 `--version <tag>` 互斥）；未显式传 `--contrib-dir`（`-ContribDir`）时两者均下载同版本 `contrib.tar.gz`。缺失的核心始终下载各自的最新正式版。用 `--repo <owner/repo>` 指定 ClashTui 下载仓库。
-
-重装或升级会同步更新自带脚本（及 Unix 服务定义），默认保留已有的 `config.yaml`、`scripts.json`、核心配置与 override、`template_proxy_providers.yaml` 及模板。传入 `--reset-config`（Windows 为 `-ResetConfig`）可将 `config.yaml`、`scripts.json`、核心配置与 override 重置为安装默认值；被覆盖的脚本或重置的配置会先保存为 `<文件名>.bak.N`（内容相同不重复备份）。安装后不会自动启动服务或开启自启动。
-
-免询问模式使用 `sudo -n`，权限不足会立即失败。系统安装前先运行 `sudo -v`，或以 root 身份运行。OpenRC 用户服务写入 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`，无需 sudo。
-
-免询问卸载：`bash installs/install --uninstall --no-prompt`（系统与用户目录同时安装过时需显式加 `--is-user`）；Windows 使用 `-Uninstall -NoPrompt`（已注册核心服务时需以管理员身份运行 PowerShell）。卸载会保留配置、备份、日志和系统账号。
-
-### 想开启 tun 并有 root 权限
-
-#### Linux
-
-1. \[可选\] 从仓库中安装 mihomo 和 clashtui:
-
-```sh
-sudo pacman -S mihomo sing-box clashtui  # ArchLinux
-```
-
-这一步的目的是保证当前环境中包含 mihomo, sing-box 和 clashtui，这样安装脚本会跳过安装它们的步骤。你也可以手动下载这两个工具，然后运行 which mihomo sing-box clashtui 来检查是否已正确配置。
-
-2. 运行安装脚本
-
-```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --core all
-```
-
-提示：由于安装脚本使用的资源是从 GitHub 上下载的，所以如果总是下载失败，可以先开启代理再运行脚本。
-
-3. \[可选\] 将 `clashtui_mihomo.service/clashtui_singbox.service` 设置为开机启动
-
-```sh
-sudo systemctl enable clashtui_mihomo.service
-# OR
-sudo systemctl enable clashtui_singbox.service
-```
-
-#### macOS
-
-1. \[可选\] 从仓库中安装 mihomo 和 clashtui:
-
-```sh
-brew install mihomo sing-box # 目前 clashtui 还没有上传, 请手动安装 clashtui
-```
-
-2. 运行安装脚本
-
-和 Linux 一样
-
-3. \[可选\] 将 `clashtui_mihomo` / `clashtui_singbox` 设置为开机启动
-
-```sh
-sudo launchctl enable system/clashtui_mihomo
-# 或
-sudo launchctl enable system/clashtui_singbox
-```
-
-#### Windows
-
-1. \[可选\] 从仓库中安装 mihomo 和 clashtui:
+### Windows（PowerShell）
 
 ```powershell
-scoop install mihomo sing-box clashtui
-# 验证
-Get-Command mihomo sing-box clashtui
-```
-
-2. 运行安装脚本
-
-```powershell
-# 默认安装到 %LOCALAPPDATA%\ClashTui
+# 交互式安装
 irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1 | iex
 
-# 升级已有二进制程序
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoPrompt"
+# 免询问默认安装（%LOCALAPPDATA%\ClashTui）
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -y"
 
-# 安装最新版本（含预发布版）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Prerelease -NoPrompt"
-
-# 安装到自定义目录
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core all -InstallDir 'D:\MyTools\ClashTui'"
-
-# 只安装 mihomo core
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core mihomo"
-
-# 卸载核心服务与二进制（保留配置、备份与日志）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Uninstall -Core all"
+# 安装到自定义目录（不能位于 Program Files 下，路径尽量不要有空格）
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
 ```
 
-3. 启动 clashtui 安装 clashtui_mihomo/clashtui_singbox 服务
+- **常用参数**：`-Core mihomo|sing-box|all`（默认 `all`）、`-Prerelease`、`-Version <tag>`、`-Templates no`、`-RulesDat no`。
+- 安装完成后，复制运行脚本末尾输出的 PowerShell 命令，将 `<InstallDir>\bin` 加入用户 `PATH`。
 
-安装脚本不注册 Windows Service。启动 clashtui 后，使用 CoreSrvCtl 安装并启动 core 服务。
-将其中一个服务设置为开机启动即可 (不要两个同时开机启动)
+### 首次启动
 
-### 没有 root 权限 (不开启 tun)
+安装脚本不会自动启动服务或开启自启。运行 `clashtui` 进入界面，在 `Files`（`2`）中导入并选中订阅，再到 `CoreSrvCtl`（`7`）启动一个核心服务（Windows 需先在菜单中通过 `nssm` 安装服务），按需将**其中一个**核心设为开机自启。
 
-#### Linux
-
-```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --core all --is-user
-```
-
-开机启动:
-
-```sh
-systemctl --user enable clashtui_mihomo.service
-# 或
-systemctl --user enable clashtui_singbox.service
-```
-
-#### macOS
-
-```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --core all --is-user
-```
-
-开机启动:
-
-```sh
-launchctl enable gui/$(id -u)/clashtui_mihomo
-# 或
-launchctl enable gui/$(id -u)/clashtui_singbox
-```
+升级、重置配置、卸载与本地资源安装等日常维护操作见[使用指南 — 升级与日常维护](docs/getting_started_zh.md#升级与日常维护)；不使用脚本的部署方式见[手动安装](docs/install_manually_zh.md)。
 
 ## FAQ
 

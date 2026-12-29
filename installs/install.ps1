@@ -52,7 +52,7 @@ Without options, ask for choices using the defaults below.
   -Version TAG               Release tag for downloads (default: latest)
 
   -InstallDir PATH           Install directory (default: %LOCALAPPDATA%\ClashTui) [interactive]
-                             Must not be under Program Files
+                             Must not be under Program Files (preferably avoid spaces)
   -Core TYPE                 mihomo, sing-box, all (default: all) [interactive]
   -Templates yes|no          Install templates for selected cores (default: yes) [interactive]
   -RulesDat yes|no           Download mihomo GeoIP/GeoSite data (default: yes) [interactive]
