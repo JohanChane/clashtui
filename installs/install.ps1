@@ -636,8 +636,13 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
         $binaries[$core] = Prepare-Binary $core (Join-Path $Opts.InstallDir "$core\${core}.exe") $Opts $Preflight.Arch $WorkDir $tagCache
     }
     if ($Opts.Core -ne "sing-box" -and $Opts.RulesDat -eq "yes") {
-        Invoke-Download "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" (Join-Path $WorkDir "geoip.metadb")
-        Invoke-Download "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat" (Join-Path $WorkDir "GeoSite.dat")
+        $mihomoCfgDir = Join-Path $Opts.InstallDir "mihomo\config"
+        foreach ($pair in @(@("geoip.metadb", "geoip.metadb"), @("geosite.dat", "GeoSite.dat"))) {
+            $existingRule = Join-Path $mihomoCfgDir $pair[1]
+            if ($Opts.Upgrade -or -not (Test-Path -LiteralPath $existingRule -PathType Leaf) -or (Get-Item -LiteralPath $existingRule).Length -le 0) {
+                Invoke-Download "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/$($pair[0])" (Join-Path $WorkDir $pair[1])
+            }
+        }
     }
     $stagedConfig = Join-Path $WorkDir "config.yaml"
     [System.IO.File]::WriteAllText($stagedConfig, (Render-ConfigYaml $Opts.InstallDir) + "`n", (New-Object System.Text.UTF8Encoding $false))
@@ -670,8 +675,15 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
             }
         }
         if ($core -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
-            Publish-File -Source (Join-Path $WorkDir "geoip.metadb") -Destination (Join-Path $coreCfgDir "geoip.metadb")
-            Publish-File -Source (Join-Path $WorkDir "GeoSite.dat") -Destination (Join-Path $coreCfgDir "GeoSite.dat")
+            foreach ($ruleFile in @("geoip.metadb", "GeoSite.dat")) {
+                $stagedRule = Join-Path $WorkDir $ruleFile
+                $destRule = Join-Path $coreCfgDir $ruleFile
+                if (Test-Path -LiteralPath $stagedRule -PathType Leaf) {
+                    Publish-File -Source $stagedRule -Destination $destRule
+                } else {
+                    Write-Info "Keep rules-dat: $destRule"
+                }
+            }
         }
     }
 

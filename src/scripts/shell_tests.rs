@@ -1288,4 +1288,122 @@ main "$@"
     assert!(config_yaml.is_file());
     assert!(cfg_dir.join("config.yaml.bak.1").is_file());
     assert!(runtime_json.is_file());
+
+    // 8. Non-root Debian-style PATH (without /usr/sbin or /sbin) still resolves shadow-utils and BusyBox tools
+    let isolated_bin = h.dir.join("isolated-bin");
+    let debian_sbin = h.dir.join("debian-sbin");
+    let alpine_sbin = h.dir.join("alpine-sbin");
+    let acct_log = h.dir.join("acct.log");
+    std::fs::create_dir_all(&isolated_bin).unwrap();
+    std::fs::create_dir_all(&debian_sbin).unwrap();
+    std::fs::create_dir_all(&alpine_sbin).unwrap();
+
+    std::os::unix::fs::symlink(h.dir.join("stubs/sudo"), isolated_bin.join("sudo")).unwrap();
+    let write_stub = |path: PathBuf, body: &str| {
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write_stub(
+        isolated_bin.join("id"),
+        r#"#!/bin/sh
+if [ "${1:-}" = -u ]; then
+    printf '1000\n'
+elif [ "${1:-}" = -un ]; then
+    printf 'johan\n'
+elif [ "${1:-}" = -Gn ]; then
+    printf '%s\n' "${MOCK_USER_GROUPS:-johan sudo}"
+elif [ "${MOCK_ACCOUNT_EXISTS:-0}" = 1 ]; then
+    exit 0
+else
+    exit 1
+fi
+"#,
+    );
+    write_stub(isolated_bin.join("getent"), "#!/bin/sh\nexit 1\n");
+    for tool in ["groupadd", "useradd", "usermod"] {
+        write_stub(
+            debian_sbin.join(tool),
+            &format!("#!/bin/sh\nprintf '{tool} %s\\n' \"$*\" >> \"$MOCK_ACCT_LOG\"\n"),
+        );
+    }
+    for tool in ["addgroup", "adduser"] {
+        write_stub(
+            alpine_sbin.join(tool),
+            &format!("#!/bin/sh\nprintf '{tool} %s\\n' \"$*\" >> \"$MOCK_ACCT_LOG\"\n"),
+        );
+    }
+
+    for (sbin_dir, acct_exists, groups, expected) in [
+        (
+            &debian_sbin,
+            "0",
+            "johan sudo",
+            Some(
+                "groupadd --system mihomo\nuseradd --system --no-create-home --gid mihomo --shell /bin/false mihomo\nusermod -a -G mihomo johan\n",
+            ),
+        ),
+        (
+            &alpine_sbin,
+            "0",
+            "johan wheel",
+            Some(
+                "addgroup -S mihomo\nadduser -S -H -D -G mihomo -s /sbin/nologin mihomo\naddgroup johan mihomo\n",
+            ),
+        ),
+        (&debian_sbin, "1", "johan sudo mihomo", None),
+    ] {
+        let _ = std::fs::remove_file(&acct_log);
+        let res = crate::command::run(
+            CommandSpec {
+                program: "bash".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "set -eEuo pipefail\nsource \"{}\"\nPATH=\"$MOCK_ISOLATED_BIN\"\ncreate_system_account mihomo\n",
+                        installer.display()
+                    )
+                    .into(),
+                ],
+                cwd: Some(h.dir.to_path_buf()),
+                envs: vec![
+                    ("PATH".into(), h.path_env.clone().into()),
+                    (
+                        "MOCK_ISOLATED_BIN".into(),
+                        isolated_bin.as_os_str().to_os_string(),
+                    ),
+                    (
+                        "CLASHTUI_SBIN_PATH".into(),
+                        sbin_dir.as_os_str().to_os_string(),
+                    ),
+                    ("MOCK_ACCOUNT_EXISTS".into(), acct_exists.into()),
+                    ("MOCK_USER_GROUPS".into(), groups.into()),
+                    ("USER".into(), "johan".into()),
+                    ("SUDO_USER".into(), "".into()),
+                    ("MOCK_SUDO_MODE".into(), "ok".into()),
+                    ("MOCK_ACCT_LOG".into(), acct_log.as_os_str().to_os_string()),
+                ],
+                stdin: Input::Closed,
+                output: capture_mode(),
+                timeout: Some(Duration::from_secs(5)),
+                keep_children_on_success: false,
+            },
+            &h.cancel,
+        )
+        .unwrap();
+        assert_eq!(
+            res.status.code(),
+            Some(0),
+            "sbin test stderr: {}",
+            String::from_utf8_lossy(&res.captured.stderr)
+        );
+        match expected {
+            Some(expected_log) => {
+                assert_eq!(std::fs::read_to_string(&acct_log).unwrap(), expected_log)
+            }
+            None => assert!(
+                !acct_log.exists(),
+                "should skip usermod/addgroup when user is already in group"
+            ),
+        }
+    }
 }

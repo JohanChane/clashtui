@@ -501,22 +501,63 @@ install_binary() {
   fi
 }
 
+sbin_cmd() {
+  PATH="${PATH:+$PATH:}${CLASHTUI_SBIN_PATH:-/usr/local/sbin:/usr/sbin:/sbin}" command -v "$1" 2>/dev/null || true
+}
+
+user_in_group() {
+  local user="${1-}" group="$2" groups
+  if [ -n "$user" ]; then
+    groups=$(id -Gn "$user" 2>/dev/null || true)
+  else
+    groups=$(id -Gn 2>/dev/null || true)
+  fi
+  case " $groups " in
+    *" $group "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 create_system_account() {
   local name="$1" login_user="${SUDO_USER:-${USER:-$(id -un)}}"
+  local useradd_cmd groupadd_cmd adduser_cmd addgroup_cmd usermod_cmd
   if ! id "$name" >/dev/null 2>&1; then
-    if command_exists useradd; then
-      getent group "$name" >/dev/null || as_scope system groupadd --system "$name"
-      as_scope system useradd --system --no-create-home --gid "$name" --shell /bin/false "$name"
+    useradd_cmd=$(sbin_cmd useradd)
+    groupadd_cmd=$(sbin_cmd groupadd)
+    if [ -n "$useradd_cmd" ] && [ -n "$groupadd_cmd" ]; then
+      getent group "$name" >/dev/null || as_scope system "$groupadd_cmd" --system "$name"
+      as_scope system "$useradd_cmd" --system --no-create-home --gid "$name" --shell /bin/false "$name"
     else
-      getent group "$name" >/dev/null || as_scope system addgroup -S "$name"
-      as_scope system adduser -S -H -D -G "$name" -s /sbin/nologin "$name"
+      adduser_cmd=$(sbin_cmd adduser)
+      addgroup_cmd=$(sbin_cmd addgroup)
+      [ -n "$adduser_cmd" ] && [ -n "$addgroup_cmd" ] ||
+        die 'Missing user management commands (need useradd/groupadd or adduser/addgroup)'
+      getent group "$name" >/dev/null || as_scope system "$addgroup_cmd" -S "$name"
+      as_scope system "$adduser_cmd" -S -H -D -G "$name" -s /sbin/nologin "$name"
     fi
   fi
-  if [ "$login_user" != root ]; then
-    if command_exists usermod; then as_scope system usermod -a -G "$name" "$login_user"
-    else as_scope system addgroup "$login_user" "$name"
+  if [ "$login_user" != root ] && ! user_in_group "$login_user" "$name"; then
+    usermod_cmd=$(sbin_cmd usermod)
+    if [ -n "$usermod_cmd" ]; then
+      as_scope system "$usermod_cmd" -a -G "$name" "$login_user"
+    else
+      addgroup_cmd=$(sbin_cmd addgroup)
+      [ -n "$addgroup_cmd" ] || die 'Missing command to add user to group (need usermod or addgroup)'
+      as_scope system "$addgroup_cmd" "$login_user" "$name"
     fi
   fi
+}
+
+need_group_relogin() {
+  local selection="$1" group_added="${2:-false}" login_user="${SUDO_USER:-${USER:-$(id -un)}}" core
+  [ "$login_user" != root ] || return 1
+  if [ "$(id -u)" -ne 0 ]; then
+    for core in $(selected_cores "$selection"); do
+      user_in_group "" "$core" || return 0
+    done
+    return 1
+  fi
+  [ "$group_added" = true ]
 }
 
 fix_config_permissions() {
@@ -897,7 +938,7 @@ ensure_cli_link() {
 install_project() {
   local selection="$1" scope="$2" backend="$3" repo="$4" version="$5" templates="$6" rules_dat="$7" work="$8"
   local contrib_path="$9" upgrade="${10:-false}" prerelease="${11:-false}" no_core_upgrade="${12:-false}" reset_config="${13:-false}"
-  local contrib directory core binary file upgrade_core=false
+  local contrib directory core binary file upgrade_core=false group_added=false login_user="${SUDO_USER:-${USER:-$(id -un)}}"
   if [ "$upgrade" = true ] && [ "$no_core_upgrade" != true ]; then upgrade_core=true; fi
   contrib=$(prepare_contrib "$repo" "$version" "$work" "$contrib_path" "$prerelease")
   validate_contrib "$contrib" "$selection" "$scope" "$backend" "$templates"
@@ -909,19 +950,30 @@ install_project() {
     prepare_binary "$core" "$directory/$core/$core" "$repo" "$version" "$work" "$upgrade_core" false > "$work/$core.source"
   done
   if [ "$selection" != sing-box ] && [ "$rules_dat" = yes ]; then
-    fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb' "$work/geoip.metadb"
-    fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat' "$work/GeoSite.dat"
+    if [ "$upgrade" = true ] || ! as_scope "$scope" test -s "$directory/mihomo/config/geoip.metadb"; then
+      fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb' "$work/geoip.metadb"
+    fi
+    if [ "$upgrade" = true ] || ! as_scope "$scope" test -s "$directory/mihomo/config/GeoSite.dat"; then
+      fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat' "$work/GeoSite.dat"
+    fi
   fi
 
   for core in $(selected_cores "$selection"); do
-    if [ "$scope" = system ] && [ "$backend" != launchd ]; then create_system_account "$core"; fi
+    if [ "$scope" = system ] && [ "$backend" != launchd ]; then
+      if [ "$login_user" != root ] && ! user_in_group "$login_user" "$core"; then group_added=true; fi
+      create_system_account "$core"
+    fi
     binary=$(cat "$work/$core.source")
     install_binary "$binary" "$directory/$core/$core" "$scope"
     install_core_config "$core" "$scope" "$backend" "$contrib" "$reset_config"
     if [ "$templates" = yes ]; then install_templates "$core" "$contrib"; fi
     if [ "$core" = mihomo ] && [ "$rules_dat" = yes ]; then
       for file in geoip.metadb GeoSite.dat; do
-        publish_file "$work/$file" "$directory/$core/config/$file" 664 "$scope"
+        if [ -f "$work/$file" ]; then
+          publish_file "$work/$file" "$directory/$core/config/$file" 664 "$scope"
+        else
+          log_info "Keep rules-dat: $directory/$core/config/$file"
+        fi
       done
     fi
     if [ "$scope" = system ]; then fix_config_permissions "$core" "$directory/$core/config" "$backend"; fi
@@ -941,7 +993,7 @@ install_project() {
     esac
   fi
   log_info 'Open CoreSrvCtl in ClashTui to start one core and enable autostart.'
-  if [ "$scope" = system ] && [ "$backend" != launchd ]; then
+  if [ "$scope" = system ] && [ "$backend" != launchd ] && need_group_relogin "$selection" "$group_added"; then
     log_warn 'Log out and back in to apply core group permissions (recommended).'
     log_warn 'Alternatively, run: su - "$(id -un)" (updates groups in the new shell only).'
   fi
@@ -982,6 +1034,14 @@ main() (
   # failure must also terminate the substitution, before its result is published.
   trap 'die "Installer failed at line $LINENO"' ERR
   export LC_ALL=C
+  local sbin_dir
+  for sbin_dir in /usr/local/sbin /usr/sbin /sbin; do
+    case ":${PATH:-}:" in
+      *":$sbin_dir:"*) ;;
+      *) [ -d "$sbin_dir" ] && PATH="${PATH:+$PATH:}$sbin_dir" ;;
+    esac
+  done
+  export PATH
   local action=install scope=system selection=all backend=auto-detect
   local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes
   local no_prompt=false upgrade=false no_core_upgrade=false reset_config=false prerelease=false

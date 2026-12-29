@@ -3,6 +3,15 @@
 
 CLASHTUI_AUTH_REQUIRED_EXIT_CODE=77
 
+for _ct_sbin in /usr/local/sbin /usr/sbin /sbin; do
+    case ":${PATH:-}:" in
+        *":$_ct_sbin:"*) ;;
+        *) [ -d "$_ct_sbin" ] && PATH="${PATH:+$PATH:}$_ct_sbin" ;;
+    esac
+done
+unset _ct_sbin
+export PATH
+
 fail() {
     printf '%s\n' "$*" >&2
     exit 1

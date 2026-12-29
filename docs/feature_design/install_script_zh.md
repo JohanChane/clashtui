@@ -73,7 +73,8 @@ Windows 由于运行中的 `.exe` 持有文件锁无法直接替换，在预检�
 |---|---|---|---|---|
 | `<install_dir>` 二进制 | 已有则保留（`clashtui` 指定版本/预发布版除外） | 强制覆盖更新（`--no-core-upgrade` 保留核心） | 随是否为升级模式决定 | 不备份 |
 | 内置脚本（`$CONFIG_DIR/scripts/*`） | 同步覆盖更新 | 同步覆盖更新 | 同步覆盖更新 | 内容变化时备份 |
-| Unix 服务单元 / Mihomo `rules-dat` | 同步覆盖更新（启用 `rules-dat` 时） | 同步覆盖更新（启用 `rules-dat` 时） | 同步覆盖更新 | 不备份 |
+| Unix 服务单元 | 同步覆盖更新 | 同步覆盖更新 | 同步覆盖更新 | 不备份 |
+| Mihomo `rules-dat`（启用时） | 已有则保留，缺失才下载 | 重新下载并覆盖更新 | 随是否为升级模式决定 | 不备份 |
 | `config.yaml`、`scripts.json`、`<install_dir>/<core>/config/config.*`、`$CONFIG_DIR/<core>/core_override_config.*` | 不存在时写入默认值；**已存在则保留** | **已存在则保留** | **覆盖重置为默认值** | 仅重置且内容变化时备份 |
 | `template_proxy_providers.yaml`、`templates/*` | 仅补齐缺失文件，已有文件保留 | 仅补齐缺失文件，已有文件保留 | 保留（不重置） | 不涉及覆盖 |
 | `profiles/*`、`clashtui.db`、`keymap.yaml`、`theme.yaml` | 保留 | 保留 | 保留（不重置） | 不涉及覆盖 |

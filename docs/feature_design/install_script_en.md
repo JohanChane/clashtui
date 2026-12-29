@@ -73,7 +73,8 @@ Reinstalls and upgrades **refresh binaries and bundled scripts while preserving 
 |---|---|---|---|---|
 | Binaries under `<install_dir>` | Kept if present (except `clashtui` with explicit `--version` / `--prerelease`) | Overwritten (`--no-core-upgrade` keeps cores) | Follows install vs upgrade mode | Never |
 | Bundled scripts (`$CONFIG_DIR/scripts/*`) | Updated in place | Updated in place | Updated in place | Backed up when content differs |
-| Unix service units / Mihomo `rules-dat` | Updated in place (when `rules-dat` enabled) | Updated in place (when `rules-dat` enabled) | Updated in place | Never |
+| Unix service units | Updated in place | Updated in place | Updated in place | Never |
+| Mihomo `rules-dat` (when enabled) | Kept if present; downloaded if missing | Re-downloaded and overwritten | Follows install vs upgrade mode | Never |
 | `config.yaml`, `scripts.json`, `<install_dir>/<core>/config/config.*`, `$CONFIG_DIR/<core>/core_override_config.*` | Written if missing; **kept if present** | **Kept if present** | **Reset to defaults** | Backed up on reset when content differs |
 | `template_proxy_providers.yaml`, `templates/*` | Only missing files added; existing kept | Only missing files added; existing kept | Kept (not reset) | N/A |
 | `profiles/*`, `clashtui.db`, `keymap.yaml`, `theme.yaml` | Kept | Kept | Kept (not reset) | N/A |
