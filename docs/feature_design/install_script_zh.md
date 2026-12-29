@@ -58,7 +58,9 @@
 
 脚本先在临时目录 `$work` 中完成全部外部依赖准备（解压并校验 `contrib`、下载二进制、按需下载 Mihomo `geoip.metadb` / `GeoSite.dat`、在内存中渲染 `config.yaml`），全部成功后才开始写入 `<install_dir>` 与配置目录，避免网络或校验失败留下半成品目录。
 
-Windows 由于运行中的 `.exe` 持有文件锁无法直接替换，在预检阶段（下载开始前）会检查本次即将覆盖的目标 `.exe`：若对应 Windows 服务（`clashtui_mihomo` / `clashtui_singbox`）未停止或文件被进程占用，立即报错提示先停止服务或退出 `clashtui.exe`。
+Windows 下运行中的 `.exe`（及核心内存映射的 `geoip.metadb` 等数据文件）持有文件锁无法原地覆盖，而下载阶段又往往依赖运行中的核心服务提供代理网络访问，因此 `install.ps1` 将锁检查与服务重启分阶段处理：
+- **预检阶段（Preflight）**：若本次需要覆盖 `clashtui.exe` 且文件被占用则立即报错提示先退出 `clashtui.exe`；对于核心二进制与 Mihomo `rules-dat`，仅在对应 Windows 服务（`clashtui_mihomo` / `clashtui_singbox`）未安装或已停止（`Stopped`）时检查文件锁以拦截外部手动启动的独立进程。运行中的核心服务在第一阶段下载期间保持运行（传入 `-NoPrompt` 时预检会校验当前用户是否具备该服务的启停权限，避免第二阶段弹出交互式 UAC）。
+- **落盘阶段（Phase 2）**：全部资源下载至本地临时目录后，仅当所选核心的二进制或 `rules-dat` 实际发生变更且对应服务正在运行时，脚本才自动停止该服务、等待文件锁释放并完成替换，随后在 `finally` 中自动重新启动该服务（原本未运行的服务保持停止状态）。
 
 ### 2. 同目录临时文件原子替换
 
@@ -80,4 +82,4 @@ Windows 由于运行中的 `.exe` 持有文件锁无法直接替换，在预检�
 | `profiles/*`、`clashtui.db`、`keymap.yaml`、`theme.yaml` | 保留 | 保留 | 保留（不重置） | 不涉及覆盖 |
 
 - **路径不一致提示**：未传 `--reset-config` 而保留已有 `config.yaml` 时，若检测到 `config.yaml` 中不包含当前 `<install_dir>` 路径（例如用户更换了安装目录），脚本会打印告警提示传入 `--reset-config` / `-ResetConfig` 重写路径。
-- **服务启停边界**：Unix 安装/升级仅写入服务单元（systemd 执行 `daemon-reload`）并配置系统账号与核心配置目录组权限（用户模式使用 `core_override_config_no_tun.*`），Windows 不在安装脚本中注册 `nssm` 服务；双端均不在安装或升级后自动启动核心服务或开启自启，统一交由用户在 `CoreSrvCtl` 中按需控制。
+- **服务启停边界**：Unix 安装/升级仅写入服务单元（systemd 执行 `daemon-reload`）并配置系统账号与核心配置目录组权限（用户模式使用 `core_override_config_no_tun.*`），Windows 不在安装脚本中注册 `nssm` 服务；双端均不会开启服务自启或自动启动原本未运行的服务（Windows 仅在替换运行中核心的二进制或 `rules-dat` 时自动重启该服务）。

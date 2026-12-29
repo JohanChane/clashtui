@@ -58,7 +58,9 @@ Bundled resources (`scripts/`, `default_configs/`, `templates/`) resolve in orde
 
 All external inputs (`contrib` archive extraction and validation, binary downloads, optional Mihomo `geoip.metadb` / `GeoSite.dat` downloads, and rendered `config.yaml`) are staged inside a temporary `$work` directory before mutating `<install_dir>` or `$CONFIG_DIR`, so network or validation failures leave existing installations intact.
 
-Because Windows locks running `.exe` files against replacement, `install.ps1` runs an up-front lock check during preflight (before downloading): if a target `.exe` slated for overwrite has a non-stopped Windows service (`clashtui_mihomo` / `clashtui_singbox`) or is held open by a running process, preflight aborts immediately and asks the user to stop the service or close `clashtui.exe`.
+Because Windows locks running `.exe` files (and memory-mapped core data files such as `geoip.metadb`) against replacement while the proxy core service itself is often needed to reach GitHub during downloads, `install.ps1` splits lock handling across the two phases:
+- **Preflight**: Checks immediately that `clashtui.exe` is not held open when slated for overwrite, and checks core binaries / Mihomo `rules-dat` files only when the corresponding Windows service (`clashtui_mihomo` / `clashtui_singbox`) is absent or `Stopped` (catching standalone unmanaged core processes early). Active core services stay running throughout Phase 1 downloads (under `-NoPrompt`, preflight also verifies the caller has `SERVICE_START | SERVICE_STOP` access so Phase 2 will not block on UAC).
+- **Publish (Phase 2)**: After all downloads complete locally, if a selected core has actual binary or `rules-dat` changes and its Windows service is running, `install.ps1` stops the service, waits for file locks to release, publishes the updated files, and restarts the service in a `finally` block (services that were not running remain stopped).
 
 ### 2. Sibling Temp-File Atomic Replacement
 
@@ -80,4 +82,4 @@ Reinstalls and upgrades **refresh binaries and bundled scripts while preserving 
 | `profiles/*`, `clashtui.db`, `keymap.yaml`, `theme.yaml` | Kept | Kept | Kept (not reset) | N/A |
 
 - **Path mismatch warning**: When an existing `config.yaml` is preserved without `--reset-config` and does not reference the target `<install_dir>` (for example, after switching install directories), the installer emits a warning advising `--reset-config` / `-ResetConfig` to rewrite paths.
-- **Service lifecycle boundary**: Unix installs/upgrades write unit files (`daemon-reload` on systemd), system accounts, and core config group permissions (using `core_override_config_no_tun.*` in user mode), while Windows leaves `nssm` service registration to `CoreSrvCtl`; neither platform auto-starts or enables services during install or upgrade.
+- **Service lifecycle boundary**: Unix installs/upgrades write unit files (`daemon-reload` on systemd), system accounts, and core config group permissions (using `core_override_config_no_tun.*` in user mode), while Windows leaves `nssm` service registration to `CoreSrvCtl`; neither platform enables autostart or starts stopped services during install or upgrade (Windows only restarts an already-running core service when replacing its binary or `rules-dat`).

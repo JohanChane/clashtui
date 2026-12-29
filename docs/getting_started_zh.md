@@ -143,7 +143,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 - **自动识别**：未传 `--is-user` 或 `--core` / `-Core` 时，脚本自动沿用唯一的 Unix 系统/用户安装目录（两处同时存在时需传 `--is-user` 指定用户目录）或 Windows 默认的 `%LOCALAPPDATA%\ClashTui`（自定义目录需传 `-InstallDir`，若 `config.yaml` 指向其他目录则预检直接报错退出），并只升级其中已安装的核心。
 - **版本对应**：`clashtui` 与 `contrib.tar.gz` 始终使用同一 release 标签（`--version <tag>` / `-Version <tag>` 可固定标签，与 `--prerelease` / `-Prerelease` 互斥）；升级的核心始终获取各自上游最新正式版。
-- **服务重启与文件锁**：Linux / macOS 升级核心后执行 `clashtui service restart` 加载新二进制。Windows 运行中的 `.exe` 会被锁定，升级前需先执行 `clashtui service stop` 并退出 `clashtui`，升级后再 `clashtui service start`。
+- **服务重启与文件锁**：Linux / macOS 升级核心后执行 `clashtui service restart` 加载新二进制。Windows 升级前请先退出 `clashtui` 界面；运行中的核心服务（`clashtui_mihomo` / `clashtui_singbox`）会在下载阶段保持运行，并在核心二进制或 `rules-dat` 更新落盘时自动重启。
 
 ### 配置保留与重置
 

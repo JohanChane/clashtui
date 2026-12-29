@@ -143,7 +143,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 - **Auto-detection**: When `--is-user` or `--core` / `-Core` is omitted, the installer reuses an unambiguous Unix system/user installation (pass `--is-user` if both exist) or the default Windows `%LOCALAPPDATA%\ClashTui` directory (pass `-InstallDir` for custom directories; preflight aborts if `config.yaml` points elsewhere), and upgrades only the cores already installed there.
 - **Release versions**: `clashtui` and `contrib.tar.gz` always use the same release tag (`--version <tag>` / `-Version <tag>` pins a tag and cannot be combined with `--prerelease` / `-Prerelease`). Upgraded cores always fetch their latest stable upstream releases.
-- **Running services**: On Linux and macOS, run `clashtui service restart` after upgrading cores to load the new binary. On Windows, running `.exe` files are locked—run `clashtui service stop` and exit `clashtui` before upgrading, then run `clashtui service start`.
+- **Running services**: On Linux and macOS, run `clashtui service restart` after upgrading cores to load the new binary. On Windows, exit `clashtui` before upgrading; active core services (`clashtui_mihomo` / `clashtui_singbox`) stay running during downloads and automatically restart when their core binary or `rules-dat` is updated.
 
 ### Config Preservation and Reset
 

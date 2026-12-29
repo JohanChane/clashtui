@@ -391,21 +391,149 @@ function Test-ValidContrib([string]$Directory, [string]$CoreType, [string]$Insta
     }
 }
 
-function Test-ExecutableWritable([string]$ExePath, [string]$ServiceName = "") {
-    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return }
-    if ($ServiceName) {
-        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-        if ($svc -and $svc.Status.ToString() -ne "Stopped") {
-            throw "Service $ServiceName is currently $($svc.Status); stop it before upgrading $ExePath."
+function Test-Win32Error($Exception, [int]$Code) {
+    $cause = $Exception
+    while ($null -ne $cause) {
+        if ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq $Code) { return $true }
+        $cause = $cause.InnerException
+    }
+    return $false
+}
+
+function Get-CoreServiceStatus([string]$ServiceName) {
+    Add-Type -AssemblyName System.ServiceProcess
+    $service = New-Object System.ServiceProcess.ServiceController($ServiceName)
+    try {
+        $service.Refresh()
+        return [string]$service.get_Status()
+    } catch {
+        if (Test-Win32Error $_.Exception 1060) { return "missing" }
+        throw
+    } finally { $service.Dispose() }
+}
+
+function Test-ServiceStartStopAccess([string]$ServiceName) {
+    if (Test-Administrator) { return $true }
+    if (-not ('ClashTuiScmAccess' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ClashTuiScmAccess {
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManagerW(string machine, string db, uint access);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenServiceW(IntPtr scm, string name, uint access);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseServiceHandle(IntPtr h);
+
+    public static int ProbeStartStop(string serviceName) {
+        IntPtr scm = OpenSCManagerW(null, null, 0x0001);
+        if (scm == IntPtr.Zero) return Marshal.GetLastWin32Error();
+        try {
+            IntPtr svc = OpenServiceW(scm, serviceName, 0x0030);
+            if (svc == IntPtr.Zero) return Marshal.GetLastWin32Error();
+            CloseServiceHandle(svc);
+            return 0;
+        } finally {
+            CloseServiceHandle(scm);
         }
     }
-    try {
-        $stream = [System.IO.File]::Open($ExePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-        $stream.Dispose()
-    } catch {
-        $hint = if ($ServiceName) { "stop service $ServiceName" } else { "close running clashtui.exe" }
-        throw "Target binary is in use: $ExePath ($hint and retry)."
+}
+'@
     }
+    return ([ClashTuiScmAccess]::ProbeStartStop($ServiceName) -eq 0)
+}
+
+function Wait-CoreServiceNativeStatus([string]$ServiceName, [string]$ExpectedStatus) {
+    for ($i = 0; $i -lt 100; $i++) {
+        if ((Get-CoreServiceStatus $ServiceName) -eq $ExpectedStatus) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Service $ServiceName did not reach $ExpectedStatus in time."
+}
+
+function Invoke-CoreServiceOperation(
+    [ValidateSet("start", "stop")][string]$Operation,
+    [string]$ServiceName,
+    [string]$ServiceScript = "",
+    [bool]$NoPrompt = $false
+) {
+    Add-Type -AssemblyName System.ServiceProcess
+    try {
+        $service = New-Object System.ServiceProcess.ServiceController($ServiceName)
+        try {
+            $service.Refresh()
+            $status = [string]$service.get_Status()
+            if ($Operation -eq "stop") {
+                if ($status -eq "StartPending") {
+                    Wait-CoreServiceNativeStatus $ServiceName "Running"
+                    $service.Refresh()
+                    $status = [string]$service.get_Status()
+                }
+                if ($status -notin @("Stopped", "StopPending")) {
+                    $service.Stop()
+                }
+            } else {
+                if ($status -eq "StopPending") {
+                    Wait-CoreServiceNativeStatus $ServiceName "Stopped"
+                    $service.Refresh()
+                    $status = [string]$service.get_Status()
+                }
+                if ($status -eq "Stopped") {
+                    $service.Start()
+                } elseif ($status -eq "Paused") {
+                    $service.Continue()
+                }
+            }
+        } finally {
+            $service.Dispose()
+        }
+        $expected = if ($Operation -eq "stop") { "Stopped" } else { "Running" }
+        Wait-CoreServiceNativeStatus $ServiceName $expected
+        return
+    } catch {
+        if (-not (Test-Administrator) -and (Test-Win32Error $_.Exception 5)) {
+            if ($NoPrompt) {
+                throw "Service $ServiceName requires Administrator privileges to $Operation; run PowerShell as Administrator to use -NoPrompt."
+            }
+            if ($ServiceScript -and (Test-Path -LiteralPath $ServiceScript -PathType Leaf)) {
+                $shell = Join-Path $PSHOME "powershell.exe"
+                if (-not (Test-Path -LiteralPath $shell)) { $shell = Join-Path $PSHOME "pwsh.exe" }
+                & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ServiceScript -Operation $Operation -ServiceName $ServiceName
+                if ($LASTEXITCODE -ne 0) { throw "Failed to $Operation service $ServiceName (exit code $LASTEXITCODE)." }
+                return
+            }
+        }
+        throw
+    }
+}
+
+function Test-FileLockFree([string]$FilePath) {
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $true }
+    try {
+        $stream = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $stream.Dispose()
+        return $true
+    } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Assert-FileWritable([string]$FilePath, [string]$ProcessName, [string]$Label = "Target binary") {
+    if (-not (Test-FileLockFree $FilePath)) {
+        throw "$Label is in use: $FilePath (close running $ProcessName and retry)."
+    }
+}
+
+function Wait-FileWritable([string]$FilePath, [string]$ServiceName) {
+    for ($i = 0; $i -lt 50; $i++) {
+        if (Test-FileLockFree $FilePath) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Target file is still in use after stopping service ${ServiceName}: $FilePath (close any standalone running process and retry)."
 }
 
 function Invoke-Preflight([pscustomobject]$Opts) {
@@ -445,11 +573,38 @@ function Invoke-Preflight([pscustomobject]$Opts) {
     }
 
     if ($Opts.Upgrade -or ($Opts.Version -ne "latest") -or $Opts.Prerelease) {
-        Test-ExecutableWritable (Join-Path $Opts.InstallDir "bin\clashtui.exe")
+        Assert-FileWritable (Join-Path $Opts.InstallDir "bin\clashtui.exe") "clashtui.exe"
     }
-    if ($Opts.Upgrade -and -not $Opts.NoCoreUpgrade) {
+    if ($Opts.Upgrade) {
         foreach ($core in @(Get-SelectedCores $Opts.Core)) {
-            Test-ExecutableWritable (Join-Path $Opts.InstallDir "$core\${core}.exe") (Get-ServiceName $core)
+            $targets = @()
+            if (-not $Opts.NoCoreUpgrade) {
+                $coreExe = Join-Path $Opts.InstallDir "$core\${core}.exe"
+                if (Test-Path -LiteralPath $coreExe -PathType Leaf) {
+                    $targets += [pscustomobject]@{ Path = $coreExe; Label = "Target binary" }
+                }
+            }
+            if ($core -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
+                foreach ($ruleName in @("geoip.metadb", "GeoSite.dat")) {
+                    $rulePath = Join-Path $Opts.InstallDir "mihomo\config\$ruleName"
+                    if (Test-Path -LiteralPath $rulePath -PathType Leaf) {
+                        $targets += [pscustomobject]@{ Path = $rulePath; Label = "Target file" }
+                    }
+                }
+            }
+            if ($targets.Count -eq 0) { continue }
+            $serviceName = Get-ServiceName $core
+            $svcStatus = Get-CoreServiceStatus $serviceName
+            if ($svcStatus -notin @("missing", "Stopped")) {
+                # Keep active core service running during Phase 1 downloads so proxy access works.
+                if ($Opts.NoPrompt -and -not (Test-ServiceStartStopAccess $serviceName)) {
+                    throw "Service $serviceName is currently $svcStatus and requires Administrator privileges to restart; run PowerShell as Administrator to use -NoPrompt."
+                }
+            } else {
+                foreach ($t in $targets) {
+                    Assert-FileWritable $t.Path "${core}.exe" $t.Label
+                }
+            }
         }
     }
     return [pscustomobject]@{ Arch = $arch; LocalContrib = $localContrib; Tar = $tar }
@@ -553,10 +708,29 @@ function Prepare-Binary([string]$Name, [string]$DestExe, [pscustomobject]$Opts, 
 }
 
 # --- File publishing ---
+function Get-Sha256Hex([string]$FilePath) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $stream = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        try {
+            return [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace("-", "")
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Test-FilesIdentical([string]$PathA, [string]$PathB) {
     if (-not (Test-Path -LiteralPath $PathA -PathType Leaf) -or -not (Test-Path -LiteralPath $PathB -PathType Leaf)) { return $false }
     if ((Get-Item -LiteralPath $PathA).Length -ne (Get-Item -LiteralPath $PathB).Length) { return $false }
-    return (Get-FileHash -LiteralPath $PathA -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $PathB -Algorithm SHA256).Hash
+    try {
+        return (Get-Sha256Hex $PathA) -eq (Get-Sha256Hex $PathB)
+    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+        return $false
+    }
 }
 
 function Publish-File {
@@ -575,7 +749,15 @@ function Publish-File {
     $tempPath = Join-Path $destDir (".{0}.tmp.{1}" -f $destName, [guid]::NewGuid().ToString("N"))
     try {
         Copy-Item -LiteralPath $srcPath -Destination $tempPath -Force
-        Move-Item -LiteralPath $tempPath -Destination $destPath -Force
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                Move-Item -LiteralPath $tempPath -Destination $destPath -Force -ErrorAction Stop
+                break
+            } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+                if ($attempt -ge 10) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
     } finally {
         if (Test-Path -LiteralPath $tempPath) { Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue }
     }
@@ -648,11 +830,25 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
     [System.IO.File]::WriteAllText($stagedConfig, (Render-ConfigYaml $Opts.InstallDir) + "`n", (New-Object System.Text.UTF8Encoding $false))
 
     # Phase 2: publish prepared files into $InstallDir and $ConfigDir.
+    if ([string]::Equals($binaries["clashtui"], $clashtuiDest, [StringComparison]::OrdinalIgnoreCase)) { Write-Info "Keep binary: $clashtuiDest" }
+    else { Publish-File -Source $binaries["clashtui"] -Destination $clashtuiDest }
+
+    $builtinScripts = @(
+        "scripts/coresrvctrl/windows/service.ps1",
+        "scripts/coresrvctrl/windows/sysproxy.ps1",
+        "scripts/clipboard/copy.ps1",
+        "scripts/files/open.ps1"
+    )
+    foreach ($rel in $builtinScripts) {
+        Publish-File -Source (Join-Path $contribDir $rel) -Destination (Join-Path $Opts.ConfigDir $rel) -Backup
+    }
+    Publish-ConfigFile -Source (Join-Path $contribDir "scripts/windows.json") -Destination (Join-Path $Opts.ConfigDir "scripts.json") -ResetConfig ([bool]$Opts.ResetConfig)
+    $configYamlDest = Join-Path $Opts.ConfigDir "config.yaml"
+    Publish-ConfigFile -Source $stagedConfig -Destination $configYamlDest -ResetConfig ([bool]$Opts.ResetConfig)
+
+    $serviceScriptSrc = Join-Path $contribDir "scripts\coresrvctrl\windows\service.ps1"
     foreach ($core in $cores) {
         $coreDest = Join-Path $Opts.InstallDir "$core\${core}.exe"
-        if ([string]::Equals($binaries[$core], $coreDest, [StringComparison]::OrdinalIgnoreCase)) { Write-Info "Keep binary: $coreDest" }
-        else { Publish-File -Source $binaries[$core] -Destination $coreDest; Write-Info "Installed: $coreDest" }
-
         $ext = Get-CoreExtension $core
         $overrideSrc = Join-Path $contribDir "default_configs/$core/core_override_config.$ext"
         $coreCfgDir = Join-Path $Opts.InstallDir "$core\config"
@@ -674,34 +870,82 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
                 }
             }
         }
+
+        $keepCoreBin = [string]::Equals($binaries[$core], $coreDest, [StringComparison]::OrdinalIgnoreCase)
+        $updateCoreBin = (-not $keepCoreBin) -and (-not (Test-FilesIdentical $binaries[$core] $coreDest))
+        $ruleWrites = @()
+        $keptRules = @()
         if ($core -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
             foreach ($ruleFile in @("geoip.metadb", "GeoSite.dat")) {
                 $stagedRule = Join-Path $WorkDir $ruleFile
                 $destRule = Join-Path $coreCfgDir $ruleFile
                 if (Test-Path -LiteralPath $stagedRule -PathType Leaf) {
-                    Publish-File -Source $stagedRule -Destination $destRule
+                    $ruleWrites += [pscustomobject]@{
+                        Staged  = $stagedRule
+                        Dest    = $destRule
+                        Changed = (-not (Test-FilesIdentical $stagedRule $destRule))
+                    }
                 } else {
-                    Write-Info "Keep rules-dat: $destRule"
+                    $keptRules += $destRule
                 }
             }
         }
-    }
 
-    if ([string]::Equals($binaries["clashtui"], $clashtuiDest, [StringComparison]::OrdinalIgnoreCase)) { Write-Info "Keep binary: $clashtuiDest" }
-    else { Publish-File -Source $binaries["clashtui"] -Destination $clashtuiDest }
+        $lockedTargets = @()
+        if ($updateCoreBin -and (Test-Path -LiteralPath $coreDest -PathType Leaf)) {
+            $lockedTargets += $coreDest
+        }
+        foreach ($rw in $ruleWrites) {
+            if ($rw.Changed -and (Test-Path -LiteralPath $rw.Dest -PathType Leaf)) {
+                $lockedTargets += $rw.Dest
+            }
+        }
 
-    $builtinScripts = @(
-        "scripts/coresrvctrl/windows/service.ps1",
-        "scripts/coresrvctrl/windows/sysproxy.ps1",
-        "scripts/clipboard/copy.ps1",
-        "scripts/files/open.ps1"
-    )
-    foreach ($rel in $builtinScripts) {
-        Publish-File -Source (Join-Path $contribDir $rel) -Destination (Join-Path $Opts.ConfigDir $rel) -Backup
+        $serviceName = Get-ServiceName $core
+        $svcStatus = if ($lockedTargets.Count -gt 0) { Get-CoreServiceStatus $serviceName } else { "missing" }
+        $shouldStop = $svcStatus -notin @("missing", "Stopped")
+        $shouldRestart = $svcStatus -notin @("missing", "Stopped", "StopPending")
+        $serviceStopped = $false
+        $publishErr = $null
+        try {
+            if ($shouldStop) {
+                Write-Info "Stopping service: $serviceName"
+                Invoke-CoreServiceOperation -Operation "stop" -ServiceName $serviceName -ServiceScript $serviceScriptSrc -NoPrompt ([bool]$Opts.NoPrompt)
+                $serviceStopped = $true
+                foreach ($lockedPath in $lockedTargets) {
+                    Wait-FileWritable $lockedPath $serviceName
+                }
+            }
+            if ($keepCoreBin) {
+                Write-Info "Keep binary: $coreDest"
+            } else {
+                Publish-File -Source $binaries[$core] -Destination $coreDest
+                Write-Info "Installed: $coreDest"
+            }
+            foreach ($rw in $ruleWrites) {
+                Publish-File -Source $rw.Staged -Destination $rw.Dest
+            }
+        } catch {
+            $publishErr = $_
+            throw
+        } finally {
+            if ($serviceStopped -and $shouldRestart) {
+                Write-Info "Starting service: $serviceName"
+                if ($null -ne $publishErr) {
+                    try {
+                        Invoke-CoreServiceOperation -Operation "start" -ServiceName $serviceName -ServiceScript $serviceScriptSrc -NoPrompt ([bool]$Opts.NoPrompt)
+                    } catch {
+                        Write-Warn "Failed to restart service $serviceName after error: $($_.Exception.Message)"
+                    }
+                } else {
+                    Invoke-CoreServiceOperation -Operation "start" -ServiceName $serviceName -ServiceScript $serviceScriptSrc -NoPrompt ([bool]$Opts.NoPrompt)
+                }
+            }
+        }
+        foreach ($keptRule in $keptRules) {
+            Write-Info "Keep rules-dat: $keptRule"
+        }
     }
-    Publish-ConfigFile -Source (Join-Path $contribDir "scripts/windows.json") -Destination (Join-Path $Opts.ConfigDir "scripts.json") -ResetConfig ([bool]$Opts.ResetConfig)
-    $configYamlDest = Join-Path $Opts.ConfigDir "config.yaml"
-    Publish-ConfigFile -Source $stagedConfig -Destination $configYamlDest -ResetConfig ([bool]$Opts.ResetConfig)
     if (-not $Opts.ResetConfig -and (Test-Path -LiteralPath $configYamlDest -PathType Leaf)) {
         $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
         if (-not $cfgCheck.Matches) {
@@ -716,12 +960,25 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
         Write-Info "Add '$binDir' to user PATH to run clashtui directly (run in PowerShell):"
         Write-Info "  `$b = '$escapedBin'; `$p = [Environment]::GetEnvironmentVariable('Path', 'User'); if ((`$p -split ';') -notcontains `$b) { [Environment]::SetEnvironmentVariable('Path', `"`$(if (`$p) { `"`$(`$p.TrimEnd(';'));`" })`$b`", 'User') }; `$env:Path += `";`$b`""
     }
-    Write-Info "Open CoreSrvCtl in ClashTui to install and start one core service (via nssm)."
+    $anyServiceInstalled = $false
+    $anyServiceRunning = $false
+    foreach ($c in @("mihomo", "sing-box")) {
+        try {
+            $st = Get-CoreServiceStatus (Get-ServiceName $c)
+            if ($st -ne "missing") { $anyServiceInstalled = $true }
+            if ($st -eq "Running") { $anyServiceRunning = $true }
+        } catch { }
+    }
+    if (-not $anyServiceInstalled) {
+        Write-Info "Open CoreSrvCtl in ClashTui to install and start one core service (via nssm)."
+    } elseif (-not $anyServiceRunning) {
+        Write-Info "Open CoreSrvCtl in ClashTui to start one core service."
+    }
 }
 
 function Remove-CoreService([string]$ServiceName, [pscustomobject]$Opts) {
-    $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-    if (-not $svc) { return }
+    $status = Get-CoreServiceStatus $ServiceName
+    if ($status -eq "missing") { return }
     $isAdmin = Test-Administrator
     if ($Opts.NoPrompt -and -not $isAdmin) {
         throw "Service $ServiceName is installed; run PowerShell as Administrator to use -Uninstall -NoPrompt"
@@ -738,15 +995,9 @@ function Remove-CoreService([string]$ServiceName, [pscustomobject]$Opts) {
     if (-not $isAdmin) {
         throw "Service $ServiceName is installed and $serviceScript was not found; run PowerShell as Administrator to remove it."
     }
-    if ($svc.Status.ToString() -ne "Stopped") {
+    if ($status -ne "Stopped") {
         Write-Info "Stopping service: $ServiceName"
-        Stop-Service -Name $ServiceName -Force -ErrorAction Stop
-        for ($i = 0; $i -lt 50; $i++) {
-            $svc.Refresh()
-            if ($svc.Status.ToString() -eq "Stopped") { break }
-            Start-Sleep -Milliseconds 100
-        }
-        if ($svc.Status.ToString() -ne "Stopped") { throw "Service $ServiceName did not stop in time" }
+        Invoke-CoreServiceOperation -Operation "stop" -ServiceName $ServiceName -NoPrompt ([bool]$Opts.NoPrompt)
     }
     $nssm = Get-Command nssm.exe -CommandType Application -ErrorAction SilentlyContinue
     if ($nssm) {
