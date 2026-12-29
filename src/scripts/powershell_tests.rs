@@ -249,8 +249,13 @@ try {
             installer.as_os_str().to_os_string(),
         ];
 
-        let mut envs: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let mut envs: Vec<(OsString, OsString)> = std::env::vars_os()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("PSModulePath"))
+            .collect();
         envs.extend([
+            // Strip PSModulePath so Windows PowerShell 5.1 never loads PowerShell 7 modules
+            // (as on GitHub Actions windows-latest) and install.ps1 stays module-independent.
+            ("PSModulePath".into(), "".into()),
             ("MOCK_FORWARD_ARGS".into(), args.join("\n").into()),
             (
                 "MOCK_DEFAULT_INSTALL_DIR".into(),

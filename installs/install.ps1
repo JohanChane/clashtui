@@ -669,6 +669,16 @@ function Prepare-Contrib([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
     return $contribDir
 }
 
+function Expand-ZipArchive([string]$ZipPath, [string]$DestinationDir) {
+    $src = Resolve-NormalizedPath $ZipPath
+    $dst = Resolve-NormalizedPath $DestinationDir
+    if (Test-Path -LiteralPath $dst) {
+        Remove-Item -LiteralPath $dst -Recurse -Force
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($src, $dst)
+}
+
 function Prepare-Binary([string]$Name, [string]$DestExe, [pscustomobject]$Opts, [string]$Arch, [string]$WorkDir, [hashtable]$TagCache) {
     $forceDownload = if ($Name -eq "clashtui") { $Opts.Upgrade -or ($Opts.Version -ne "latest") -or $Opts.Prerelease } else { $Opts.Upgrade -and -not $Opts.NoCoreUpgrade }
     if (-not $forceDownload) {
@@ -697,9 +707,9 @@ function Prepare-Binary([string]$Name, [string]$DestExe, [pscustomobject]$Opts, 
     $stageDir = Join-Path $WorkDir "stage_$Name"
     $zipPath = Join-Path $stageDir $asset
     $extractDir = Join-Path $stageDir "extract"
-    New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
     Invoke-Download "https://github.com/${upstream}/releases/download/${tag}/${asset}" $zipPath
-    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+    Expand-ZipArchive $zipPath $extractDir
     $exe = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter "${Name}*.exe" | Select-Object -First 1
     if (-not $exe -or $exe.Length -le 0) { throw "Could not find ${Name}.exe in $asset" }
     $staged = Join-Path $WorkDir "${Name}.exe"
