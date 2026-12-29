@@ -227,7 +227,7 @@ clashtui service status
 
 ### Upgrading Binaries
 
-Use the installer upgrade flags to update ClashTui and proxy core binaries while preserving existing configs (add `--no-core-upgrade` / `-NoCoreUpgrade` to keep existing core binaries, or `--reset-config` / `-ResetConfig` to reset configs to defaults with `.bak.N` backups):
+Use the installer upgrade flags to update ClashTui and proxy core binaries while preserving existing configs (pass `-InstallDir` for custom Windows install directories; add `--no-core-upgrade` / `-NoCoreUpgrade` to keep existing core binaries, or `--reset-config` / `-ResetConfig` to reset configs to defaults with `.bak.N` backups):
 
 ```sh
 # Linux / macOS

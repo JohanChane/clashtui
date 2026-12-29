@@ -64,16 +64,21 @@ Environment variables:
 [interactive]: Prompt when applicable unless supplied or -NoPrompt is used.
 
 Examples:
-  .\installs\install.ps1                                     # Interactive install
-  .\installs\install.ps1 -NoPrompt                           # Install with defaults
-  .\installs\install.ps1 -Upgrade -NoPrompt                  # Upgrade existing binaries
-  .\installs\install.ps1 -Upgrade -NoCoreUpgrade -NoPrompt   # Upgrade ClashTui only
-  .\installs\install.ps1 -ResetConfig -NoPrompt              # Reset configs to defaults (.bak.N)
-  .\installs\install.ps1 -Prerelease -NoPrompt               # Install latest (incl. pre-release)
-  .\installs\install.ps1 -Version v0.4.0 -NoPrompt           # Install specific release tag
-  .\installs\install.ps1 -InstallDir "C:\My Tools\ClashTui"  # Custom install directory
-  .\installs\install.ps1 -ContribDir .\contrib               # Use local contrib resources
-  .\installs\install.ps1 -Uninstall -Core all                # Uninstall services and binaries
+  # First-time install
+  .\installs\install.ps1 -y                                              # Default install (%LOCALAPPDATA%\ClashTui)
+  .\installs\install.ps1                                                 # Interactive install
+  .\installs\install.ps1 -InstallDir "D:\Tools\ClashTui" -y              # Custom install directory
+  .\installs\install.ps1 -Core sing-box -y                               # Install single core only
+
+  # Daily upgrade (auto-detects installed cores, keeps configs)
+  .\installs\install.ps1 -Upgrade -y                                     # Upgrade ClashTui and installed cores
+  .\installs\install.ps1 -Upgrade -InstallDir "D:\Tools\ClashTui" -y     # Upgrade custom install directory
+  .\installs\install.ps1 -Upgrade -NoCoreUpgrade -y                      # Upgrade ClashTui only
+  .\installs\install.ps1 -Upgrade -Prerelease -y                         # Upgrade to latest pre-release
+
+  # Maintenance
+  .\installs\install.ps1 -ResetConfig -y                                 # Reset configs to defaults (.bak.N)
+  .\installs\install.ps1 -u -y                                           # Uninstall services and binaries
 '@
 }
 
@@ -89,32 +94,17 @@ function Get-ConfigDir {
     Join-Path $base "clashtui"
 }
 
-function Get-InstallReceiptPath([string]$ConfigDir) {
-    Join-Path $ConfigDir ".install.json"
-}
-
-function Read-InstallReceiptDir([string]$ConfigDir) {
-    $receiptPath = Get-InstallReceiptPath $ConfigDir
-    if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { return $null }
-    try {
-        $data = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $dir = [string]$data.install_dir
-        if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Get-InstallDirError $dir)) {
-            return (Resolve-NormalizedPath $dir)
-        }
-    } catch {
-        Write-Warn "Ignoring unreadable install receipt: $receiptPath"
+function Test-DirInPath([string]$Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir) -or [string]::IsNullOrWhiteSpace($env:Path)) { return $false }
+    $target = (Resolve-NormalizedPath $Dir).TrimEnd('\', '/')
+    foreach ($raw in ($env:Path -split ';')) {
+        $trimmed = $raw.Trim().Trim('"')
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+        $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+        $candidate = (Resolve-NormalizedPath $expanded).TrimEnd('\', '/')
+        if ($candidate.Equals($target, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
-    return $null
-}
-
-function Save-InstallReceipt([string]$ConfigDir, [string]$InstallDir) {
-    if (-not (Test-Path -LiteralPath $ConfigDir)) {
-        New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
-    }
-    $receiptPath = Get-InstallReceiptPath $ConfigDir
-    $json = @{ install_dir = (Resolve-NormalizedPath $InstallDir) } | ConvertTo-Json -Compress
-    [System.IO.File]::WriteAllText($receiptPath, $json + "`n", (New-Object System.Text.UTF8Encoding $false))
+    return $false
 }
 
 function Test-ExistingInstallAt([string]$Dir) {
@@ -225,14 +215,7 @@ function Read-InstallDir([string]$Default) {
 function Resolve-ExistingInstallDir([pscustomobject]$Opts, [hashtable]$BoundParams) {
     if ($BoundParams.ContainsKey('InstallDir')) { return }
     $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
-    $receiptDir = Read-InstallReceiptDir $Opts.ConfigDir
-    if ($receiptDir) {
-        $Opts.InstallDir = $receiptDir
-        if ($isMaintenance -and ((Test-ExistingInstallAt $receiptDir) -or ($Opts.Action -eq "uninstall" -and (Test-Path -LiteralPath $receiptDir -PathType Container)))) {
-            $BoundParams['InstallDir'] = $receiptDir
-            Write-Info "Detected existing installation: $receiptDir"
-        }
-    } elseif ($isMaintenance -and (Test-ExistingInstallAt $Opts.InstallDir)) {
+    if ($isMaintenance -and (Test-ExistingInstallAt $Opts.InstallDir)) {
         $BoundParams['InstallDir'] = $Opts.InstallDir
     }
 }
@@ -631,10 +614,14 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
             Write-Warn "Kept existing $configYamlDest (pass -ResetConfig to rewrite paths for $($Opts.InstallDir))"
         }
     }
-    Save-InstallReceipt $Opts.ConfigDir $Opts.InstallDir
-
     Write-Info "Installed: $clashtuiDest"
     Write-Info "Config: $($Opts.ConfigDir)"
+    $binDir = Join-Path $Opts.InstallDir "bin"
+    if (-not (Test-DirInPath $binDir)) {
+        $escapedBin = $binDir -replace "'", "''"
+        Write-Info "Add '$binDir' to user PATH to run clashtui directly (run in PowerShell):"
+        Write-Info "  `$b = '$escapedBin'; `$p = [Environment]::GetEnvironmentVariable('Path', 'User'); if ((`$p -split ';') -notcontains `$b) { [Environment]::SetEnvironmentVariable('Path', `"`$(if (`$p) { `"`$(`$p.TrimEnd(';'));`" })`$b`", 'User') }; `$env:Path += `";`$b`""
+    }
     Write-Info "Open CoreSrvCtl in ClashTui to install and start one core service (via nssm)."
 }
 
@@ -694,10 +681,6 @@ function Uninstall-Project([pscustomobject]$Opts) {
         if (Test-Path -LiteralPath $clashtuiExe -PathType Leaf) {
             Remove-Item -LiteralPath $clashtuiExe -Force
             Write-Info "Removed: $clashtuiExe"
-        }
-        $receiptPath = Get-InstallReceiptPath $Opts.ConfigDir
-        if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
-            Remove-Item -LiteralPath $receiptPath -Force -ErrorAction SilentlyContinue
         }
     }
     Write-Info "Uninstalled $($Opts.Core) in $($Opts.InstallDir); configs, backups, and logs are preserved."

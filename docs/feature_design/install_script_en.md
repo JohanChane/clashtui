@@ -1,0 +1,82 @@
+# Install Script (Install & Upgrade) Design
+
+## Self-Contained Install Tree and Binary Isolation
+
+The installers (`installs/install` on Linux / macOS and `installs/install.ps1` on Windows) place `clashtui`, `mihomo`, and `sing-box` under fixed subpaths inside a dedicated `<install_dir>` rather than writing into package-manager directories:
+
+| Platform / Mode | `<install_dir>` | ClashTui Binary | Mihomo Core | sing-box Core | CLI Entry (Symlink / `PATH`) |
+|---|---|---|---|---|---|
+| Linux system mode (default) | `/opt/clashtui` | `<install_dir>/bin/clashtui` | `<install_dir>/mihomo/mihomo` | `<install_dir>/sing-box/sing-box` | Symlink `/usr/local/bin/clashtui` (created only if absent) |
+| macOS system mode (default) | `/usr/local/opt/clashtui` | `<install_dir>/bin/clashtui` | `<install_dir>/mihomo/mihomo` | `<install_dir>/sing-box/sing-box` | Symlink `/usr/local/bin/clashtui` (created only if absent) |
+| Linux / macOS user mode (`--is-user`) | `~/.local/clashtui` | `<install_dir>/bin/clashtui` | `<install_dir>/mihomo/mihomo` | `<install_dir>/sing-box/sing-box` | Symlink `~/.local/bin/clashtui` (created only if absent; prompts user to add `~/.local/bin` to `PATH`) |
+| Windows (default or `-InstallDir`) | `%LOCALAPPDATA%\ClashTui` (must not be under `Program Files` / `Program Files (x86)`) | `<install_dir>\bin\clashtui.exe` | `<install_dir>\mihomo\mihomo.exe` | `<install_dir>\sing-box\sing-box.exe` | No symlink; prompts user with a command to add `<install_dir>\bin` to `PATH` manually |
+
+**Design decision: binaries under `<install_dir>` are always independent regular files (copied, never symlinked)**
+
+- **Copy on `PATH` reuse**: Even when binaries already exist in `PATH` via `apt`, `pacman`, `brew`, or `scoop`, the installer dereferences and **copies** them into `<install_dir>` as regular executables (falling back to `clash-meta` when probing `mihomo` on Unix, and resolving the real `.exe` via `scoop which` on Windows rather than copying a Scoop shim).
+- **CLI entry symlinks and `PATH` hints (no shell rc or registry edits)**:
+  - **Unix**: System mode and user mode create `/usr/local/bin/clashtui` and `~/.local/bin/clashtui` pointing to `<install_dir>/bin/clashtui` only when the link path does not already exist (`! -e && ! -L`), leaving existing user binaries or Homebrew links untouched. User mode never edits `.bashrc` / `.zshrc`, instead prompting the user to add `~/.local/bin` to `PATH` themselves.
+  - **Windows**: Creates no symlinks (avoiding Administrator or Developer Mode requirements) and never modifies registry `PATH` automatically. Because `<install_dir>\bin` contains only `clashtui.exe`, the installer simply prints a hint with the command for the user to add `<install_dir>\bin` to `PATH` themselves.
+- **Decoupling from system package managers**:
+  1. **Clean upgrade boundary**: Upgrading only replaces fixed paths inside `<install_dir>`. It never inspects or modifies `/usr/bin`, `/opt/homebrew/bin`, or other package-manager paths, avoiding broken package checksums or silent rollbacks on system upgrades (conversely, upgrading packages externally via `pacman` or `brew` does not alter the copies inside `<install_dir>`).
+  2. **Deterministic core execution**: Unix service units (`systemd` / `openrc` / `launchd`) and `bin_path` in `config.yaml` bind to absolute paths under `<install_dir>`, so core execution and config validation are unaffected by `PATH` order. Only launching `clashtui` by bare name in a shell follows `PATH` precedence if an external directory precedes `/usr/local/bin` or `~/.local/bin` (or already occupies that link path).
+
+## Stateless Install Directory and Core Resolution
+
+The config directory (`$CLASHTUI_CONFIG_DIR`, defaulting to `${XDG_CONFIG_HOME:-$HOME/.config}/clashtui` on Unix and `%APPDATA%\clashtui` on Windows) **stores no `.install.json` or other install-location receipt**. Avoiding hidden installer state files that Clashtui itself never reads prevents state drift when users move directories or install manually.
+
+- **Normal install (`install`)**:
+  - Interactive runs prompt with defaults for install location, cores (`all` / `mihomo` / `sing-box`), templates, and `rules-dat`; `--no-prompt` / `-NoPrompt` applies defaults directly (`system` mode on Unix, `%LOCALAPPDATA%\ClashTui` or an explicit `-InstallDir` on Windows).
+- **Upgrade (`--upgrade` / `-Upgrade`) and config reset (`--reset-config` / `-ResetConfig`)**:
+  - **Unix scope detection**: When `--is-user` is omitted, the script probes both the system directory and `~/.local/clashtui`. If only one contains an installed binary (`bin/clashtui`, `mihomo/mihomo`, or `sing-box/sing-box`), that scope is selected automatically. If both exist, interactive mode prompts for `system/user`, while `--no-prompt` defaults to `system` with a warning noting `--is-user`.
+  - **Windows directory resolution**: When `-InstallDir` is omitted, the script checks the default `%LOCALAPPDATA%\ClashTui` directory and reuses it without prompting if an installation exists there. Users who installed to a custom directory pass `-InstallDir <PATH>` in `-NoPrompt` mode, or enter the directory when prompted in interactive mode.
+  - **Installed core narrowing (both platforms)**: When `--core` / `-Core` is omitted, the script checks `<install_dir>` for existing `mihomo` and `sing-box` binaries. If only a single core is installed, operations automatically narrow to that core; if both or neither exist, `all` is used.
+
+## Binary and `contrib` Acquisition Rules
+
+### 1. Binaries: Reuse on `install` vs Overwrite on `upgrade`
+
+- **Normal install (reuse first, download only if missing)**: Resolves each binary in three tiers:
+  1. Executable already present at the `<install_dir>` target path: keep as-is (`Keep binary`);
+  2. Executable found in `PATH`: copy into `<install_dir>`;
+  3. Download from GitHub Releases into the temp workspace and install: `clashtui` from `--repo` (default `JohanChane/clashtui`, `amd64` / `arm64`), and `mihomo` / `sing-box` from the latest stable releases (`latest`) of `MetaCubeX/mihomo` and `SagerNet/sing-box`.
+  - **Explicit version exception**: Passing a non-`latest` `--version <TAG>` (`-Version <TAG>`) or `--prerelease` (`-Prerelease`) during normal install skips local/`PATH` reuse for `clashtui` and downloads the requested release directly, while core binaries still follow three-tier reuse.
+- **Upgrade (`--upgrade` / `-Upgrade`)**:
+  - Skips `<install_dir>` and `PATH` reuse, downloading fresh binaries from GitHub Releases to overwrite `<install_dir>/bin/clashtui` and selected cores.
+  - Adding `--no-core-upgrade` / `-NoCoreUpgrade` (valid only with upgrade) force-upgrades `clashtui` alone while keeping existing core binaries (or falling back to normal install resolution if missing).
+
+### 2. `contrib` Resolution Order (Both Platforms)
+
+Bundled resources (`scripts/`, `default_configs/`, `templates/`) resolve in order:
+1. Explicit `--contrib-dir <PATH>` / `-ContribDir <PATH>`: validated and used directly; missing or incomplete directories abort immediately without remote fallback.
+2. Local `./contrib` or `../contrib` relative to the script: **used only when the target version is `latest` and `--prerelease` is not set** (supporting local git-clone installs while guaranteeing that explicit `--version` or `--prerelease` installs fetch matching `contrib.tar.gz` assets).
+3. `contrib.tar.gz` downloaded from the matching ClashTui GitHub release tag (on Windows, preferring `%SystemRoot%\System32\tar.exe` so Git/MSYS2 GNU `tar` does not misinterpret drive-letter colons as remote hosts).
+
+## Two-Phase Staging, Atomic Replacement, and Config Preservation
+
+### 1. Two-Phase Staging and File-Lock Preflight
+
+All external inputs (`contrib` archive extraction and validation, binary downloads, optional Mihomo `geoip.metadb` / `GeoSite.dat` downloads, and rendered `config.yaml`) are staged inside a temporary `$work` directory before mutating `<install_dir>` or `$CONFIG_DIR`, so network or validation failures leave existing installations intact.
+
+Because Windows locks running `.exe` files against replacement, `install.ps1` runs an up-front lock check during preflight (before downloading): if a target `.exe` slated for overwrite has a non-stopped Windows service (`clashtui_mihomo` / `clashtui_singbox`) or is held open by a running process, preflight aborts immediately and asks the user to stop the service or close `clashtui.exe`.
+
+### 2. Sibling Temp-File Atomic Replacement
+
+Every file write stages a sibling temporary file (`.tmp.*`) in the destination directory, applies permissions, and atomically renames it into place via `mv -f` / `Move-Item -Force` (skipping writes when contents are identical):
+- On Linux and macOS, overwriting an executing binary in place with `cp` fails with `Text file busy` (`ETXTBSY`). Atomic `mv -f` swaps the directory entry to a new inode so upgrades succeed even while `clashtui` or a core is running (running core services still require a restart afterward to pick up the new binary).
+
+### 3. File Overwrite vs Config Preservation Boundaries
+
+Reinstalls and upgrades **refresh binaries and bundled scripts while preserving existing user configs** by default; only `--reset-config` / `-ResetConfig` resets config files to installer defaults:
+
+| File Category | Normal Install / Reinstall (`install`) | Upgrade (`--upgrade` / `-Upgrade`) | With `--reset-config` / `-ResetConfig` | `.bak.N` Backup |
+|---|---|---|---|---|
+| Binaries under `<install_dir>` | Kept if present (except `clashtui` with explicit `--version` / `--prerelease`) | Overwritten (`--no-core-upgrade` keeps cores) | Follows install vs upgrade mode | Never |
+| Bundled scripts (`$CONFIG_DIR/scripts/*`) | Updated in place | Updated in place | Updated in place | Backed up when content differs |
+| Unix service units / Mihomo `rules-dat` | Updated in place (when `rules-dat` enabled) | Updated in place (when `rules-dat` enabled) | Updated in place | Never |
+| `config.yaml`, `scripts.json`, `<install_dir>/<core>/config/config.*`, `$CONFIG_DIR/<core>/core_override_config.*` | Written if missing; **kept if present** | **Kept if present** | **Reset to defaults** | Backed up on reset when content differs |
+| `template_proxy_providers.yaml`, `templates/*` | Only missing files added; existing kept | Only missing files added; existing kept | Kept (not reset) | N/A |
+| `profiles/*`, `clashtui.db`, `keymap.yaml`, `theme.yaml` | Kept | Kept | Kept (not reset) | N/A |
+
+- **Path mismatch warning**: When an existing `config.yaml` is preserved without `--reset-config` and does not reference the target `<install_dir>` (for example, after switching install directories), the installer emits a warning advising `--reset-config` / `-ResetConfig` to rewrite paths.
+- **Service lifecycle boundary**: Unix installs/upgrades write unit files (`daemon-reload` on systemd), system accounts, and core config group permissions (using `core_override_config_no_tun.*` in user mode), while Windows leaves `nssm` service registration to `CoreSrvCtl`; neither platform auto-starts or enables services during install or upgrade.

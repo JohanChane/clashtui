@@ -51,17 +51,20 @@ Without options, ask for choices using the defaults below.
 [interactive]: Prompt when applicable unless supplied or --no-prompt is used.
 
 Examples:
-  bash installs/install                              # Interactive install
-  bash installs/install --yes                        # Install with defaults
-  bash installs/install --upgrade --yes              # Upgrade existing binaries
-  bash installs/install --upgrade --no-core-upgrade  # Upgrade ClashTui only
-  bash installs/install --reset-config --yes         # Reset configs to defaults (.bak.N)
-  bash installs/install --prerelease --yes           # Install latest release (incl. pre-release)
-  bash installs/install --is-user --core sing-box     # User install, sing-box only
-  bash installs/install --version TAG                # Download from release TAG
-  bash installs/install --uninstall --core all        # Uninstall both cores and ClashTui
+  # First-time install
+  bash installs/install -y                                  # Default system install
+  bash installs/install                                     # Interactive install
+  bash installs/install --is-user -y                        # User install (~/.local/clashtui, no TUN)
+  bash installs/install --core sing-box -y                  # Install single core only
 
-  # Local resources with OpenRC
+  # Daily upgrade (auto-detects system/user mode & installed cores, keeps configs)
+  bash installs/install --upgrade -y                        # Upgrade ClashTui and installed cores
+  bash installs/install --upgrade --no-core-upgrade -y      # Upgrade ClashTui only
+  bash installs/install --upgrade --prerelease -y           # Upgrade to latest pre-release
+
+  # Maintenance
+  bash installs/install --reset-config -y                   # Reset configs to defaults (.bak.N)
+  bash installs/install -u -y                               # Uninstall services and binaries
   bash installs/install --contrib-dir ./contrib --service-controller openrc
 EOF
 }
@@ -871,6 +874,24 @@ reload_services() {
   fi
 }
 
+cli_link_path() {
+  case "$1" in
+    user) printf '%s/.local/bin/clashtui' "$HOME" ;;
+    system) printf /usr/local/bin/clashtui ;;
+  esac
+}
+
+ensure_cli_link() {
+  local scope="$1" target="$2" link link_dir
+  link=$(cli_link_path "$scope")
+  link_dir=$(dirname "$link")
+  if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+    as_scope "$scope" mkdir -p "$link_dir"
+    as_scope "$scope" ln -s "$target" "$link"
+    log_info "Symlink: $link -> $target"
+  fi
+}
+
 install_project() {
   local selection="$1" scope="$2" backend="$3" repo="$4" version="$5" templates="$6" rules_dat="$7" work="$8"
   local contrib_path="$9" upgrade="${10:-false}" prerelease="${11:-false}" no_core_upgrade="${12:-false}" reset_config="${13:-false}"
@@ -907,15 +928,16 @@ install_project() {
   binary=$(cat "$work/clashtui.source")
   install_binary "$binary" "$directory/bin/clashtui" "$scope"
   install_user_config "$contrib" "$scope" "$backend" "$work" "$reset_config"
-  if [ "$scope" = system ]; then
-    if [ ! -e /usr/local/bin/clashtui ] && [ ! -L /usr/local/bin/clashtui ]; then
-      as_scope system mkdir -p /usr/local/bin
-      as_scope system ln -s "$directory/bin/clashtui" /usr/local/bin/clashtui
-    fi
-  fi
+  ensure_cli_link "$scope" "$directory/bin/clashtui"
   reload_services "$scope" "$backend"
   log_info "Installed: $directory/bin/clashtui"
   log_info "Config: $(user_config_dir)"
+  if [ "$scope" = user ]; then
+    case ":${PATH:-}:" in
+      *":$HOME/.local/bin:"*|*":${HOME%/}/.local/bin/:"*) ;;
+      *) log_info 'Add ~/.local/bin to PATH to run clashtui directly: export PATH="$HOME/.local/bin:$PATH"' ;;
+    esac
+  fi
   log_info 'Open CoreSrvCtl in ClashTui to start one core and enable autostart.'
   if [ "$scope" = system ] && [ "$backend" != launchd ]; then
     log_warn 'Log out and back in to apply core group permissions (recommended).'
@@ -941,7 +963,7 @@ uninstall_project() {
     as_scope "$scope" rm -f "$directory/$core/$core"
   done
   if [ "$selection" = all ] || { [ ! -f "$directory/mihomo/mihomo" ] && [ ! -f "$directory/sing-box/sing-box" ]; }; then
-    if [ "$scope" = system ]; then remove_owned_link /usr/local/bin/clashtui "$directory/bin/clashtui" system; fi
+    remove_owned_link "$(cli_link_path "$scope")" "$directory/bin/clashtui" "$scope"
     as_scope "$scope" rm -f "$directory/bin/clashtui"
     as_scope "$scope" rmdir "$directory/bin" "$directory" 2>/dev/null || true
     reload_services "$scope" "$backend"

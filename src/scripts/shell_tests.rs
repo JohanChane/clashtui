@@ -1049,15 +1049,29 @@ main "$@"
         ],
         "v2",
     );
-    assert_eq!(
-        init.status.code(),
-        Some(0),
-        "init stderr: {}",
-        String::from_utf8_lossy(&init.captured.stderr)
-    );
+    let init_stderr = String::from_utf8_lossy(&init.captured.stderr);
+    assert_eq!(init.status.code(), Some(0), "init stderr: {init_stderr}");
     assert!(user_install.join("bin/clashtui").is_file());
+    assert!(
+        !std::fs::symlink_metadata(user_install.join("bin/clashtui"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert!(user_install.join("sing-box/sing-box").is_file());
+    assert!(
+        !std::fs::symlink_metadata(user_install.join("sing-box/sing-box"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert!(!user_install.join("mihomo/mihomo").exists());
+    let user_cli_link = home.join(".local/bin/clashtui");
+    assert_eq!(
+        std::fs::read_link(&user_cli_link).unwrap(),
+        user_install.join("bin/clashtui")
+    );
+    assert!(init_stderr.contains("export PATH=\"$HOME/.local/bin:$PATH\""));
 
     // 3. Customize user configs, built-in script, and service unit
     let config_yaml = cfg_dir.join("config.yaml");
@@ -1162,7 +1176,10 @@ main "$@"
             .exists()
     );
 
-    // 5. Upgrade with --no-core-upgrade keeps sing-box at v2 while updating clashtui to v3
+    // 5. Upgrade with --no-core-upgrade keeps sing-box at v2 while updating clashtui to v3,
+    //    and leaves a pre-existing non-managed ~/.local/bin/clashtui untouched.
+    std::fs::remove_file(&user_cli_link).unwrap();
+    std::fs::write(&user_cli_link, "foreign-clashtui").unwrap();
     let upg_nocore = run_installer(
         &[
             "--upgrade",
@@ -1191,8 +1208,14 @@ main "$@"
             .unwrap()
             .contains("sing-box-v2")
     );
+    assert_eq!(
+        std::fs::read_to_string(&user_cli_link).unwrap(),
+        "foreign-clashtui"
+    );
 
-    // 6. --reset-config backs up customized configs to .bak.1 and restores defaults without re-downloading binaries
+    // 6. --reset-config backs up customized configs to .bak.1, recreates missing ~/.local/bin/clashtui,
+    //    and restores defaults without re-downloading binaries.
+    std::fs::remove_file(&user_cli_link).unwrap();
     let _ = std::fs::remove_file(&curl_log);
     let reset = run_installer(
         &[
@@ -1237,8 +1260,12 @@ main "$@"
         std::fs::read_to_string(&scripts_json).unwrap(),
         custom_scripts
     );
+    assert_eq!(
+        std::fs::read_link(&user_cli_link).unwrap(),
+        user_install.join("bin/clashtui")
+    );
 
-    // 7. --uninstall without --is-user auto-detects user installation and preserves configs/backups
+    // 7. --uninstall without --is-user auto-detects user installation, removes owned link, and preserves configs/backups
     let uninst = run_installer(
         &[
             "--uninstall",
@@ -1255,6 +1282,7 @@ main "$@"
         String::from_utf8_lossy(&uninst.captured.stderr)
     );
     assert!(!user_install.join("bin/clashtui").exists());
+    assert!(std::fs::symlink_metadata(&user_cli_link).is_err());
     assert!(!user_install.join("sing-box/sing-box").exists());
     assert!(!unit_file.exists());
     assert!(config_yaml.is_file());
