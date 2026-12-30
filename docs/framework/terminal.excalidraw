@@ -7,8 +7,8 @@
       "id": "e1",
       "type": "text",
       "x": 40.0,
-      "y": -190.0,
-      "width": 397.8,
+      "y": -195.0,
+      "width": 593.64,
       "height": 42.5,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -29,8 +29,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "clashtui 命令与脚本框架",
-      "originalText": "clashtui 命令与脚本框架",
+      "text": "clashtui Terminal Handover Sequence",
+      "originalText": "clashtui Terminal Handover Sequence",
       "fontSize": 34,
       "fontFamily": 5,
       "textAlign": "left",
@@ -43,8 +43,8 @@
       "id": "e2",
       "type": "text",
       "x": 40.0,
-      "y": -137.0,
-      "width": 670.32,
+      "y": -142.0,
+      "width": 704.16,
       "height": 22.5,
       "angle": 0,
       "strokeColor": "#868e96",
@@ -65,8 +65,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "TUI 管单槽调度与终端租约，scripts 层管配置与协议，command 层纯做进程执行",
-      "originalText": "TUI 管单槽调度与终端租约，scripts 层管配置与协议，command 层纯做进程执行",
+      "text": "Top-to-bottom timeline; input pause handshake & lease grant exclusive TTY access",
+      "originalText": "Top-to-bottom timeline; input pause handshake & lease grant exclusive TTY access",
       "fontSize": 18,
       "fontFamily": 5,
       "textAlign": "left",
@@ -78,9 +78,9 @@
     {
       "id": "e3",
       "type": "rectangle",
-      "x": 1090.0,
-      "y": -195.0,
-      "width": 820.0,
+      "x": 960.0,
+      "y": -200.0,
+      "width": 860.0,
       "height": 104.0,
       "angle": 0,
       "strokeColor": "#ced4da",
@@ -109,9 +109,9 @@
     {
       "id": "e4",
       "type": "text",
-      "x": 1108.0,
-      "y": -185.0,
-      "width": 520.2,
+      "x": 978.0,
+      "y": -190.0,
+      "width": 661.65,
       "height": 18.75,
       "angle": 0,
       "strokeColor": "#495057",
@@ -134,8 +134,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "图例：背景色表示模块角色与封装层（非线程划分）；虚线大框表示封装边界",
-      "originalText": "图例：背景色表示模块角色与封装层（非线程划分）；虚线大框表示封装边界",
+      "text": "Legend: columns = thread/process lifelines (top → bottom); dashed rows = 4 handover phases",
+      "originalText": "Legend: columns = thread/process lifelines (top → bottom); dashed rows = 4 handover phases",
       "fontSize": 15,
       "fontFamily": 5,
       "textAlign": "left",
@@ -147,13 +147,13 @@
     {
       "id": "e5",
       "type": "rectangle",
-      "x": 1108.0,
-      "y": -153,
+      "x": 978.0,
+      "y": -158,
       "width": 24.0,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#6741d9",
-      "backgroundColor": "#e5dbff",
+      "strokeColor": "#1971c2",
+      "backgroundColor": "#d0ebff",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -178,9 +178,9 @@
     {
       "id": "e6",
       "type": "text",
-      "x": 1140.0,
-      "y": -153.0,
-      "width": 111.3,
+      "x": 1010.0,
+      "y": -158.0,
+      "width": 220.05,
       "height": 18.75,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -203,8 +203,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "入口 / 脚本配置",
-      "originalText": "入口 / 脚本配置",
+      "text": "UI Thread (App / Coordinator)",
+      "originalText": "UI Thread (App / Coordinator)",
       "fontSize": 15,
       "fontFamily": 5,
       "textAlign": "left",
@@ -216,13 +216,13 @@
     {
       "id": "e7",
       "type": "rectangle",
-      "x": 1369.33,
-      "y": -153,
+      "x": 1252.67,
+      "y": -158,
       "width": 24.0,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
-      "backgroundColor": "#d0ebff",
+      "strokeColor": "#e67700",
+      "backgroundColor": "#fff3bf",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -247,9 +247,9 @@
     {
       "id": "e8",
       "type": "text",
-      "x": 1401.33,
-      "y": -153.0,
-      "width": 108.0,
+      "x": 1284.67,
+      "y": -158.0,
+      "width": 189.3,
       "height": 18.75,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -272,8 +272,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "TUI 调度与交接",
-      "originalText": "TUI 调度与交接",
+      "text": "Key Reader (InputReader)",
+      "originalText": "Key Reader (InputReader)",
       "fontSize": 15,
       "fontFamily": 5,
       "textAlign": "left",
@@ -285,13 +285,13 @@
     {
       "id": "e9",
       "type": "rectangle",
-      "x": 1630.67,
-      "y": -153,
+      "x": 1527.33,
+      "y": -158,
       "width": 24.0,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#2b8a3e",
-      "backgroundColor": "#d3f9d8",
+      "strokeColor": "#6741d9",
+      "backgroundColor": "#e5dbff",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -316,9 +316,9 @@
     {
       "id": "e10",
       "type": "text",
-      "x": 1662.67,
-      "y": -153.0,
-      "width": 108.9,
+      "x": 1559.33,
+      "y": -158.0,
+      "width": 202.35,
       "height": 18.75,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -341,8 +341,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "scripts 协议层",
-      "originalText": "scripts 协议层",
+      "text": "Worker (Commands / Lease)",
+      "originalText": "Worker (Commands / Lease)",
       "fontSize": 15,
       "fontFamily": 5,
       "textAlign": "left",
@@ -354,13 +354,13 @@
     {
       "id": "e11",
       "type": "rectangle",
-      "x": 1108.0,
-      "y": -121,
+      "x": 978.0,
+      "y": -126,
       "width": 24.0,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#e67700",
-      "backgroundColor": "#fff3bf",
+      "strokeColor": "#e03131",
+      "backgroundColor": "#ffe3e3",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -385,9 +385,9 @@
     {
       "id": "e12",
       "type": "text",
-      "x": 1140.0,
-      "y": -121.0,
-      "width": 170.1,
+      "x": 1010.0,
+      "y": -126.0,
+      "width": 196.65,
       "height": 18.75,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -410,8 +410,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "CLI 命令行（不进 TUI）",
-      "originalText": "CLI 命令行（不进 TUI）",
+      "text": "Child (sudo / nvim / script)",
+      "originalText": "Child (sudo / nvim / script)",
       "fontSize": 15,
       "fontFamily": 5,
       "textAlign": "left",
@@ -423,13 +423,13 @@
     {
       "id": "e13",
       "type": "rectangle",
-      "x": 1369.33,
-      "y": -121,
+      "x": 1252.67,
+      "y": -126,
       "width": 24.0,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#868e96",
-      "backgroundColor": "#f1f3f5",
+      "strokeColor": "#2b8a3e",
+      "backgroundColor": "#d3f9d8",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -454,9 +454,9 @@
     {
       "id": "e14",
       "type": "text",
-      "x": 1401.33,
-      "y": -121.0,
-      "width": 153.0,
+      "x": 1284.67,
+      "y": -126.0,
+      "width": 214.5,
       "height": 18.75,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -479,8 +479,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "内部直调（绕过脚本）",
-      "originalText": "内部直调（绕过脚本）",
+      "text": "Save / Restore TerminalState",
+      "originalText": "Save / Restore TerminalState",
       "fontSize": 15,
       "fontFamily": 5,
       "textAlign": "left",
@@ -492,16 +492,16 @@
     {
       "id": "e15",
       "type": "rectangle",
-      "x": 1630.67,
-      "y": -121,
+      "x": 1527.33,
+      "y": -126,
       "width": 24.0,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#e03131",
-      "backgroundColor": "#ffe3e3",
+      "strokeColor": "#868e96",
+      "backgroundColor": "#f8f9fa",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [
@@ -523,9 +523,9 @@
     {
       "id": "e16",
       "type": "text",
-      "x": 1662.67,
-      "y": -121.0,
-      "width": 127.5,
+      "x": 1559.33,
+      "y": -126.0,
+      "width": 213.15,
       "height": 18.75,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -548,8 +548,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "command 进程引擎",
-      "originalText": "command 进程引擎",
+      "text": "Suspended (Yield TTY & stdin)",
+      "originalText": "Suspended (Yield TTY & stdin)",
       "fontSize": 15,
       "fontFamily": 5,
       "textAlign": "left",
@@ -562,12 +562,12 @@
       "id": "e17",
       "type": "rectangle",
       "x": 40.0,
-      "y": -45.0,
-      "width": 980.0,
-      "height": 395.0,
+      "y": 85.0,
+      "width": 1780.0,
+      "height": 165.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
-      "backgroundColor": "#f3f8ff",
+      "strokeColor": "#868e96",
+      "backgroundColor": "#f8f9fa",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "dashed",
@@ -591,11 +591,11 @@
       "id": "e18",
       "type": "text",
       "x": 60.0,
-      "y": -31.0,
-      "width": 210.24,
+      "y": 99.0,
+      "width": 206.64,
       "height": 22.5,
       "angle": 0,
-      "strokeColor": "#1971c2",
+      "strokeColor": "#495057",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -613,8 +613,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "TUI 调用层 (src/tui/*)",
-      "originalText": "TUI 调用层 (src/tui/*)",
+      "text": "Phase 1 · Request Lease",
+      "originalText": "Phase 1 · Request Lease",
       "fontSize": 18,
       "fontFamily": 5,
       "textAlign": "left",
@@ -626,16 +626,16 @@
     {
       "id": "e19",
       "type": "rectangle",
-      "x": 80.0,
-      "y": 20.0,
-      "width": 370.0,
-      "height": 88.0,
+      "x": 40.0,
+      "y": 270.0,
+      "width": 1780.0,
+      "height": 290.0,
       "angle": 0,
-      "strokeColor": "#6741d9",
-      "backgroundColor": "#e5dbff",
+      "strokeColor": "#1971c2",
+      "backgroundColor": "#f3f8ff",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -647,20 +647,7 @@
       "version": 1,
       "versionNonce": 1507238645,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e20"
-        },
-        {
-          "type": "arrow",
-          "id": "e49"
-        },
-        {
-          "type": "arrow",
-          "id": "e55"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
       "locked": false
@@ -668,12 +655,12 @@
     {
       "id": "e20",
       "type": "text",
-      "x": 125.35,
-      "y": 40.25,
-      "width": 279.3,
-      "height": 47.5,
+      "x": 60.0,
+      "y": 284.0,
+      "width": 300.24,
+      "height": 22.5,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#1971c2",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -691,29 +678,29 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "CoreSrvCtl · File · Global\n菜单 · 编辑复制 · 校验与应用",
-      "originalText": "CoreSrvCtl · File · Global\n菜单 · 编辑复制 · 校验与应用",
-      "fontSize": 19,
+      "text": "Phase 2 · Pause Input & Leave TUI",
+      "originalText": "Phase 2 · Pause Input & Leave TUI",
+      "fontSize": 18,
       "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e19",
+      "textAlign": "left",
+      "verticalAlign": "top",
+      "containerId": null,
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e21",
       "type": "rectangle",
-      "x": 610.0,
-      "y": 20.0,
-      "width": 370.0,
-      "height": 88.0,
+      "x": 40.0,
+      "y": 580.0,
+      "width": 1780.0,
+      "height": 330.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
-      "backgroundColor": "#d0ebff",
+      "strokeColor": "#e03131",
+      "backgroundColor": "#fff5f5",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -725,20 +712,7 @@
       "version": 1,
       "versionNonce": 1614510449,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e22"
-        },
-        {
-          "type": "arrow",
-          "id": "e51"
-        },
-        {
-          "type": "arrow",
-          "id": "e53"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
       "locked": false
@@ -746,12 +720,12 @@
     {
       "id": "e22",
       "type": "text",
-      "x": 633.69,
-      "y": 40.25,
-      "width": 322.62,
-      "height": 47.5,
+      "x": 60.0,
+      "y": 594.0,
+      "width": 302.04,
+      "height": 22.5,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#e03131",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -769,29 +743,29 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "App 主循环 (tui/app.rs)\nUiBus 接收 CommandDone · present · 按需探活",
-      "originalText": "App 主循环 (tui/app.rs)\nUiBus 接收 CommandDone · present · 按需探活",
-      "fontSize": 19,
+      "text": "Phase 3 · Exclusive Child Execution",
+      "originalText": "Phase 3 · Exclusive Child Execution",
+      "fontSize": 18,
       "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e21",
+      "textAlign": "left",
+      "verticalAlign": "top",
+      "containerId": null,
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e23",
       "type": "rectangle",
-      "x": 80.0,
-      "y": 225.0,
-      "width": 370.0,
-      "height": 88.0,
+      "x": 40.0,
+      "y": 930.0,
+      "width": 1780.0,
+      "height": 370.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
-      "backgroundColor": "#d0ebff",
+      "strokeColor": "#2b8a3e",
+      "backgroundColor": "#f2fbf4",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -803,24 +777,7 @@
       "version": 1,
       "versionNonce": 574438317,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e24"
-        },
-        {
-          "type": "arrow",
-          "id": "e49"
-        },
-        {
-          "type": "arrow",
-          "id": "e51"
-        },
-        {
-          "type": "arrow",
-          "id": "e59"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
       "locked": false
@@ -828,12 +785,12 @@
     {
       "id": "e24",
       "type": "text",
-      "x": 111.86,
-      "y": 245.25,
-      "width": 306.28,
-      "height": 47.5,
+      "x": 60.0,
+      "y": 944.0,
+      "width": 392.22,
+      "height": 22.5,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#2b8a3e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -851,71 +808,71 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "tui::commands::Commands\n单任务槽 · 抢占 · switch/apply",
-      "originalText": "tui::commands::Commands\n单任务槽 · 抢占 · switch/apply",
-      "fontSize": 19,
+      "text": "Phase 4 · Restore TUI (No Enter on Auto OK)",
+      "originalText": "Phase 4 · Restore TUI (No Enter on Auto OK)",
+      "fontSize": 18,
       "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e23",
+      "textAlign": "left",
+      "verticalAlign": "top",
+      "containerId": null,
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e25",
-      "type": "rectangle",
-      "x": 610.0,
-      "y": 225.0,
-      "width": 370.0,
-      "height": 88.0,
+      "type": "line",
+      "x": 430.0,
+      "y": 27.0,
+      "width": 0,
+      "height": 413,
       "angle": 0,
-      "strokeColor": "#1971c2",
-      "backgroundColor": "#d0ebff",
+      "strokeColor": "#adb5bd",
+      "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": {
-        "type": 3
-      },
+      "roundness": null,
       "seed": 2006672688,
       "version": 1,
       "versionNonce": 958326185,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e26"
-        },
-        {
-          "type": "arrow",
-          "id": "e53"
-        },
-        {
-          "type": "arrow",
-          "id": "e61"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
-      "locked": false
+      "locked": false,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          413
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e26",
-      "type": "text",
-      "x": 643.76,
-      "y": 245.25,
-      "width": 302.48,
-      "height": 47.5,
+      "type": "line",
+      "x": 430.0,
+      "y": 514.0,
+      "width": 0,
+      "height": 151,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#adb5bd",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -929,26 +886,32 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "term::Coordinator\n暂停读键 · 离备用屏 · Auto 成功免回车",
-      "originalText": "term::Coordinator\n暂停读键 · 离备用屏 · Auto 成功免回车",
-      "fontSize": 19,
-      "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e25",
-      "lineHeight": 1.25,
-      "autoResize": true
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          151
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e27",
-      "type": "rectangle",
-      "x": 1090.0,
-      "y": -45.0,
-      "width": 820.0,
-      "height": 395.0,
+      "type": "line",
+      "x": 430.0,
+      "y": 745.0,
+      "width": 0,
+      "height": 270,
       "angle": 0,
-      "strokeColor": "#868e96",
-      "backgroundColor": "#f8f9fa",
+      "strokeColor": "#adb5bd",
+      "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "dashed",
@@ -956,9 +919,7 @@
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": {
-        "type": 3
-      },
+      "roundness": null,
       "seed": 1577690204,
       "version": 1,
       "versionNonce": 1968649061,
@@ -966,21 +927,36 @@
       "boundElements": [],
       "updated": 1,
       "link": null,
-      "locked": false
+      "locked": false,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          270
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e28",
-      "type": "text",
-      "x": 1110.0,
-      "y": -31.0,
-      "width": 129.6,
-      "height": 22.5,
+      "type": "line",
+      "x": 430.0,
+      "y": 1089.0,
+      "width": 0,
+      "height": 106,
       "angle": 0,
-      "strokeColor": "#495057",
+      "strokeColor": "#adb5bd",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -994,67 +970,77 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "CLI 与旁路调用",
-      "originalText": "CLI 与旁路调用",
-      "fontSize": 18,
-      "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
-      "lineHeight": 1.25,
-      "autoResize": true
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          106
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e29",
-      "type": "rectangle",
-      "x": 1130.0,
-      "y": 20.0,
-      "width": 330.0,
-      "height": 88.0,
+      "type": "line",
+      "x": 830.0,
+      "y": 27.0,
+      "width": 0,
+      "height": 638,
       "angle": 0,
-      "strokeColor": "#e67700",
-      "backgroundColor": "#fff3bf",
+      "strokeColor": "#adb5bd",
+      "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": {
-        "type": 3
-      },
+      "roundness": null,
       "seed": 1069197896,
       "version": 1,
       "versionNonce": 2114756833,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e30"
-        },
-        {
-          "type": "arrow",
-          "id": "e63"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
-      "locked": false
+      "locked": false,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          638
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e30",
-      "type": "text",
-      "x": 1207.6,
-      "y": 40.25,
-      "width": 174.8,
-      "height": 47.5,
+      "type": "line",
+      "x": 830.0,
+      "y": 745.0,
+      "width": 0,
+      "height": 345,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#adb5bd",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -1068,71 +1054,77 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "CLI 子命令\nservice · profile",
-      "originalText": "CLI 子命令\nservice · profile",
-      "fontSize": 19,
-      "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e29",
-      "lineHeight": 1.25,
-      "autoResize": true
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          345
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e31",
-      "type": "rectangle",
-      "x": 1130.0,
-      "y": 225.0,
-      "width": 330.0,
-      "height": 88.0,
+      "type": "line",
+      "x": 830.0,
+      "y": 1164.0,
+      "width": 0,
+      "height": 111,
       "angle": 0,
-      "strokeColor": "#e67700",
-      "backgroundColor": "#fff3bf",
+      "strokeColor": "#adb5bd",
+      "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": {
-        "type": 3
-      },
+      "roundness": null,
       "seed": 435430132,
       "version": 1,
       "versionNonce": 1817274909,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e32"
-        },
-        {
-          "type": "arrow",
-          "id": "e63"
-        },
-        {
-          "type": "arrow",
-          "id": "e65"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
-      "locked": false
+      "locked": false,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          111
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e32",
-      "type": "text",
-      "x": 1196.96,
-      "y": 245.25,
-      "width": 196.08,
-      "height": 47.5,
+      "type": "line",
+      "x": 1230.0,
+      "y": 27.0,
+      "width": 0,
+      "height": 638,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#adb5bd",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -1146,67 +1138,77 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "functions::service\n局部 load · 阻塞执行",
-      "originalText": "functions::service\n局部 load · 阻塞执行",
-      "fontSize": 19,
-      "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e31",
-      "lineHeight": 1.25,
-      "autoResize": true
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          638
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e33",
-      "type": "rectangle",
-      "x": 1520.0,
-      "y": 125.0,
-      "width": 350.0,
-      "height": 88.0,
+      "type": "line",
+      "x": 1230.0,
+      "y": 745.0,
+      "width": 0,
+      "height": 70,
       "angle": 0,
-      "strokeColor": "#868e96",
-      "backgroundColor": "#f1f3f5",
+      "strokeColor": "#adb5bd",
+      "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": {
-        "type": 3
-      },
+      "roundness": null,
       "seed": 1454013024,
       "version": 1,
       "versionNonce": 1579125529,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e34"
-        },
-        {
-          "type": "arrow",
-          "id": "e69"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
-      "locked": false
+      "locked": false,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          70
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e34",
-      "type": "text",
-      "x": 1550.22,
-      "y": 145.25,
-      "width": 289.56,
-      "height": 47.5,
+      "type": "line",
+      "x": 1230.0,
+      "y": 889.0,
+      "width": 0,
+      "height": 266,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#adb5bd",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -1220,26 +1222,32 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "内部直调（绕过脚本）\ncore_check 校验 · perms 修复",
-      "originalText": "内部直调（绕过脚本）\ncore_check 校验 · perms 修复",
-      "fontSize": 19,
-      "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e33",
-      "lineHeight": 1.25,
-      "autoResize": true
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          266
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e35",
-      "type": "rectangle",
-      "x": 40.0,
-      "y": 425.0,
-      "width": 980.0,
-      "height": 185.0,
+      "type": "line",
+      "x": 1630.0,
+      "y": 27.0,
+      "width": 0,
+      "height": 638,
       "angle": 0,
-      "strokeColor": "#2b8a3e",
-      "backgroundColor": "#f2fbf4",
+      "strokeColor": "#adb5bd",
+      "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "dashed",
@@ -1247,9 +1255,7 @@
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": {
-        "type": 3
-      },
+      "roundness": null,
       "seed": 1219288204,
       "version": 1,
       "versionNonce": 1024770005,
@@ -1257,21 +1263,36 @@
       "boundElements": [],
       "updated": 1,
       "link": null,
-      "locked": false
+      "locked": false,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          638
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e36",
-      "type": "text",
-      "x": 60.0,
-      "y": 439.0,
-      "width": 289.8,
-      "height": 22.5,
+      "type": "line",
+      "x": 1630.0,
+      "y": 745.0,
+      "width": 0,
+      "height": 50,
       "angle": 0,
-      "strokeColor": "#2b8a3e",
+      "strokeColor": "#adb5bd",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -1285,26 +1306,32 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "scripts 协议层 (src/scripts/*)",
-      "originalText": "scripts 协议层 (src/scripts/*)",
-      "fontSize": 18,
-      "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
-      "lineHeight": 1.25,
-      "autoResize": true
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0,
+          50
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": null
     },
     {
       "id": "e37",
       "type": "rectangle",
-      "x": 80.0,
-      "y": 488.0,
-      "width": 370.0,
-      "height": 88.0,
+      "x": 285.0,
+      "y": -55.0,
+      "width": 290.0,
+      "height": 82.0,
       "angle": 0,
-      "strokeColor": "#6741d9",
-      "backgroundColor": "#e5dbff",
+      "strokeColor": "#1971c2",
+      "backgroundColor": "#d0ebff",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -1323,14 +1350,6 @@
         {
           "type": "text",
           "id": "e38"
-        },
-        {
-          "type": "arrow",
-          "id": "e55"
-        },
-        {
-          "type": "arrow",
-          "id": "e57"
         }
       ],
       "updated": 1,
@@ -1340,9 +1359,9 @@
     {
       "id": "e38",
       "type": "text",
-      "x": 124.59,
-      "y": 508.25,
-      "width": 280.82,
+      "x": 316.76,
+      "y": -37.75,
+      "width": 226.48,
       "height": 47.5,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -1363,8 +1382,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "scripts.json → ScriptConfig\n静态校验 · menu(core)",
-      "originalText": "scripts.json → ScriptConfig\n静态校验 · menu(core)",
+      "text": "UI Main Thread\nApp::serve · Coordinator",
+      "originalText": "UI Main Thread\nApp::serve · Coordinator",
       "fontSize": 19,
       "fontFamily": 5,
       "textAlign": "center",
@@ -1376,13 +1395,13 @@
     {
       "id": "e39",
       "type": "rectangle",
-      "x": 610.0,
-      "y": 488.0,
-      "width": 370.0,
-      "height": 88.0,
+      "x": 685.0,
+      "y": -55.0,
+      "width": 290.0,
+      "height": 82.0,
       "angle": 0,
-      "strokeColor": "#2b8a3e",
-      "backgroundColor": "#d3f9d8",
+      "strokeColor": "#e67700",
+      "backgroundColor": "#fff3bf",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -1401,26 +1420,6 @@
         {
           "type": "text",
           "id": "e40"
-        },
-        {
-          "type": "arrow",
-          "id": "e57"
-        },
-        {
-          "type": "arrow",
-          "id": "e59"
-        },
-        {
-          "type": "arrow",
-          "id": "e61"
-        },
-        {
-          "type": "arrow",
-          "id": "e65"
-        },
-        {
-          "type": "arrow",
-          "id": "e67"
         }
       ],
       "updated": 1,
@@ -1430,9 +1429,9 @@
     {
       "id": "e40",
       "type": "text",
-      "x": 656.11,
-      "y": 508.25,
-      "width": 277.78,
+      "x": 746.21,
+      "y": -37.75,
+      "width": 167.58,
       "height": 47.5,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -1453,8 +1452,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "ScriptConfig::execute\n9 变量 · 状态协议 · 回调反转",
-      "originalText": "ScriptConfig::execute\n9 变量 · 状态协议 · 回调反转",
+      "text": "Key Reader Thread\nInputReader",
+      "originalText": "Key Reader Thread\nInputReader",
       "fontSize": 19,
       "fontFamily": 5,
       "textAlign": "center",
@@ -1466,16 +1465,16 @@
     {
       "id": "e41",
       "type": "rectangle",
-      "x": 40.0,
-      "y": 685.0,
-      "width": 1500.0,
-      "height": 185.0,
+      "x": 1080.0,
+      "y": -55.0,
+      "width": 300.0,
+      "height": 82.0,
       "angle": 0,
-      "strokeColor": "#e03131",
-      "backgroundColor": "#fff5f5",
+      "strokeColor": "#6741d9",
+      "backgroundColor": "#e5dbff",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "dashed",
+      "strokeStyle": "solid",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
@@ -1487,7 +1486,12 @@
       "version": 1,
       "versionNonce": 504130697,
       "isDeleted": false,
-      "boundElements": [],
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e42"
+        }
+      ],
       "updated": 1,
       "link": null,
       "locked": false
@@ -1495,12 +1499,12 @@
     {
       "id": "e42",
       "type": "text",
-      "x": 60.0,
-      "y": 699.0,
-      "width": 287.28,
-      "height": 22.5,
+      "x": 1108.12,
+      "y": -37.75,
+      "width": 243.77,
+      "height": 47.5,
       "angle": 0,
-      "strokeColor": "#e03131",
+      "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -1518,23 +1522,23 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "command 进程层 (src/command*)",
-      "originalText": "command 进程层 (src/command*)",
-      "fontSize": 18,
+      "text": "Command Worker\nCommands · with_terminal",
+      "originalText": "Command Worker\nCommands · with_terminal",
+      "fontSize": 19,
       "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e41",
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e43",
       "type": "rectangle",
-      "x": 80.0,
-      "y": 748.0,
-      "width": 370.0,
-      "height": 88.0,
+      "x": 1485.0,
+      "y": -55.0,
+      "width": 290.0,
+      "height": 82.0,
       "angle": 0,
       "strokeColor": "#e03131",
       "backgroundColor": "#ffe3e3",
@@ -1556,10 +1560,6 @@
         {
           "type": "text",
           "id": "e44"
-        },
-        {
-          "type": "arrow",
-          "id": "e73"
         }
       ],
       "updated": 1,
@@ -1569,10 +1569,10 @@
     {
       "id": "e44",
       "type": "text",
-      "x": 122.69,
-      "y": 768.25,
-      "width": 284.62,
-      "height": 47.5,
+      "x": 1507.69,
+      "y": -36.5,
+      "width": 244.62,
+      "height": 45.0,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -1592,9 +1592,9 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "unix.rs / windows.rs\n进程组·tty / Job·管道·信号",
-      "originalText": "unix.rs / windows.rs\n进程组·tty / Job·管道·信号",
-      "fontSize": 19,
+      "text": "External Child\nsudo · nvim · service script",
+      "originalText": "External Child\nsudo · nvim · service script",
+      "fontSize": 18,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
@@ -1604,14 +1604,14 @@
     },
     {
       "id": "e45",
-      "type": "rectangle",
-      "x": 610.0,
-      "y": 748.0,
-      "width": 370.0,
-      "height": 88.0,
+      "type": "arrow",
+      "x": 430.0,
+      "y": 150.0,
+      "width": 800,
+      "height": 0,
       "angle": 0,
-      "strokeColor": "#e03131",
-      "backgroundColor": "#ffe3e3",
+      "strokeColor": "#1971c2",
+      "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -1620,43 +1620,42 @@
       "groupIds": [],
       "frameId": null,
       "roundness": {
-        "type": 3
+        "type": 2
       },
       "seed": 1199107240,
       "version": 1,
       "versionNonce": 2022187969,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e46"
-        },
-        {
-          "type": "arrow",
-          "id": "e67"
-        },
-        {
-          "type": "arrow",
-          "id": "e71"
-        },
-        {
-          "type": "arrow",
-          "id": "e73"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
-      "locked": false
+      "locked": false,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          800,
+          0
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "startBinding": null,
+      "endBinding": null,
+      "elbowed": false
     },
     {
       "id": "e46",
       "type": "text",
-      "x": 665.04,
-      "y": 768.25,
-      "width": 259.92,
-      "height": 47.5,
+      "x": 870.0,
+      "y": 122.0,
+      "width": 192.48,
+      "height": 20.0,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#1971c2",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -1674,26 +1673,26 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "command::run\n超时取消 · 双流捕获 · 进程树清理",
-      "originalText": "command::run\n超时取消 · 双流捕获 · 进程树清理",
-      "fontSize": 19,
+      "text": "1. submit → spawn worker",
+      "originalText": "1. submit → spawn worker",
+      "fontSize": 16,
       "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e45",
+      "textAlign": "left",
+      "verticalAlign": "top",
+      "containerId": null,
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e47",
-      "type": "rectangle",
-      "x": 1130.0,
-      "y": 748.0,
-      "width": 370.0,
-      "height": 88.0,
+      "type": "arrow",
+      "x": 1230.0,
+      "y": 215.0,
+      "width": 800,
+      "height": 0,
       "angle": 0,
-      "strokeColor": "#e03131",
-      "backgroundColor": "#ffe3e3",
+      "strokeColor": "#6741d9",
+      "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -1702,39 +1701,42 @@
       "groupIds": [],
       "frameId": null,
       "roundness": {
-        "type": 3
+        "type": 2
       },
       "seed": 1321478996,
       "version": 1,
       "versionNonce": 632437501,
       "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "e48"
-        },
-        {
-          "type": "arrow",
-          "id": "e69"
-        },
-        {
-          "type": "arrow",
-          "id": "e71"
-        }
-      ],
+      "boundElements": [],
       "updated": 1,
       "link": null,
-      "locked": false
+      "locked": false,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          -800,
+          0
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "startBinding": null,
+      "endBinding": null,
+      "elbowed": false
     },
     {
       "id": "e48",
       "type": "text",
-      "x": 1229.69,
-      "y": 768.25,
-      "width": 170.62,
-      "height": 47.5,
+      "x": 855.0,
+      "y": 187.0,
+      "width": 245.76,
+      "height": 20.0,
       "angle": 0,
-      "strokeColor": "#1e1e1e",
+      "strokeColor": "#6741d9",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -1752,25 +1754,25 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "capture / inherit\n固定模式包装",
-      "originalText": "capture / inherit\n固定模式包装",
-      "fontSize": 19,
+      "text": "2. UiMsg::TerminalLease request",
+      "originalText": "2. UiMsg::TerminalLease request",
+      "fontSize": 16,
       "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "e47",
+      "textAlign": "left",
+      "verticalAlign": "top",
+      "containerId": null,
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e49",
       "type": "arrow",
-      "x": 220.0,
-      "y": 108.0,
-      "width": 0,
-      "height": 117,
+      "x": 430.0,
+      "y": 335.0,
+      "width": 400,
+      "height": 0,
       "angle": 0,
-      "strokeColor": "#1971c2",
+      "strokeColor": "#e67700",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -1796,34 +1798,26 @@
           0
         ],
         [
-          0,
-          117
+          400,
+          0
         ]
       ],
       "lastCommittedPoint": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e19",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e23",
-        "focus": 0,
-        "gap": 6
-      },
+      "startBinding": null,
+      "endBinding": null,
       "elbowed": false
     },
     {
       "id": "e50",
       "type": "text",
-      "x": 85.0,
-      "y": 155.0,
-      "width": 115.84,
+      "x": 515.0,
+      "y": 307.0,
+      "width": 220.16,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
+      "strokeColor": "#e67700",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -1841,8 +1835,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "submit / apply",
-      "originalText": "submit / apply",
+      "text": "3. input.pause() stop reading",
+      "originalText": "3. input.pause() stop reading",
       "fontSize": 16,
       "fontFamily": 5,
       "textAlign": "left",
@@ -1854,12 +1848,12 @@
     {
       "id": "e51",
       "type": "arrow",
-      "x": 450.0,
-      "y": 248.0,
-      "width": 160,
-      "height": 184,
+      "x": 830.0,
+      "y": 400.0,
+      "width": 400,
+      "height": 0,
       "angle": 0,
-      "strokeColor": "#1971c2",
+      "strokeColor": "#e67700",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -1868,7 +1862,9 @@
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": null,
+      "roundness": {
+        "type": 2
+      },
       "seed": 698978540,
       "version": 1,
       "versionNonce": 1776471221,
@@ -1883,42 +1879,26 @@
           0
         ],
         [
-          80,
+          -400,
           0
-        ],
-        [
-          80,
-          -184
-        ],
-        [
-          160,
-          -184
         ]
       ],
       "lastCommittedPoint": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e23",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e21",
-        "focus": 0,
-        "gap": 6
-      },
+      "startBinding": null,
+      "endBinding": null,
       "elbowed": false
     },
     {
       "id": "e52",
       "type": "text",
-      "x": 385.0,
-      "y": 145.0,
-      "width": 104.32,
+      "x": 515.0,
+      "y": 372.0,
+      "width": 248.32,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
+      "strokeColor": "#e67700",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -1936,8 +1916,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "UiMsg::CommandDone",
-      "originalText": "UiMsg::CommandDone",
+      "text": "4. drain queued keys → pause_ack",
+      "originalText": "4. drain queued keys → pause_ack",
       "fontSize": 16,
       "fontFamily": 5,
       "textAlign": "left",
@@ -1948,14 +1928,14 @@
     },
     {
       "id": "e53",
-      "type": "arrow",
-      "x": 795.0,
-      "y": 108.0,
-      "width": 0,
-      "height": 117,
+      "type": "rectangle",
+      "x": 285.0,
+      "y": 440.0,
+      "width": 290.0,
+      "height": 74.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
-      "backgroundColor": "transparent",
+      "strokeColor": "#2b8a3e",
+      "backgroundColor": "#d3f9d8",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -1964,50 +1944,35 @@
       "groupIds": [],
       "frameId": null,
       "roundness": {
-        "type": 2
+        "type": 3
       },
       "seed": 118804440,
       "version": 1,
       "versionNonce": 1950383921,
       "isDeleted": false,
-      "boundElements": [],
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e54"
+        },
+        {
+          "type": "arrow",
+          "id": "e55"
+        }
+      ],
       "updated": 1,
       "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          0,
-          117
-        ]
-      ],
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e21",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e25",
-        "focus": 0,
-        "gap": 6
-      },
-      "elbowed": false
+      "locked": false
     },
     {
       "id": "e54",
       "type": "text",
-      "x": 808.0,
-      "y": 155.0,
-      "width": 64.96,
-      "height": 20.0,
+      "x": 306.88,
+      "y": 454.5,
+      "width": 246.24,
+      "height": 45.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
+      "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2025,34 +1990,36 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "handoff",
-      "originalText": "handoff",
-      "fontSize": 16,
+      "text": "Leave raw / alt screen\nCapture clean TerminalState",
+      "originalText": "Leave raw / alt screen\nCapture clean TerminalState",
+      "fontSize": 18,
       "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e53",
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e55",
       "type": "arrow",
-      "x": 80.0,
-      "y": 532.0,
-      "width": 70,
-      "height": 468,
+      "x": 575.0,
+      "y": 477.0,
+      "width": 655,
+      "height": 0,
       "angle": 0,
-      "strokeColor": "#6741d9",
+      "strokeColor": "#1971c2",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "dashed",
+      "strokeStyle": "solid",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": null,
+      "roundness": {
+        "type": 2
+      },
       "seed": 1358107012,
       "version": 1,
       "versionNonce": 384621933,
@@ -2067,42 +2034,30 @@
           0
         ],
         [
-          -70,
+          655,
           0
-        ],
-        [
-          -70,
-          -468
-        ],
-        [
-          0,
-          -468
         ]
       ],
       "lastCommittedPoint": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
       "startBinding": {
-        "elementId": "e37",
+        "elementId": "e53",
         "focus": 0,
         "gap": 6
       },
-      "endBinding": {
-        "elementId": "e19",
-        "focus": 0,
-        "gap": 6
-      },
+      "endBinding": null,
       "elbowed": false
     },
     {
       "id": "e56",
       "type": "text",
-      "x": -105.0,
-      "y": 290.0,
-      "width": 92.8,
+      "x": 860.0,
+      "y": 449.0,
+      "width": 277.92,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#6741d9",
+      "strokeColor": "#1971c2",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2120,8 +2075,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "menu(core)",
-      "originalText": "menu(core)",
+      "text": "5. ready(TerminalState) grant lease",
+      "originalText": "5. ready(TerminalState) grant lease",
       "fontSize": 16,
       "fontFamily": 5,
       "textAlign": "left",
@@ -2133,12 +2088,12 @@
     {
       "id": "e57",
       "type": "arrow",
-      "x": 450.0,
-      "y": 548.0,
-      "width": 160,
+      "x": 1230.0,
+      "y": 630.0,
+      "width": 400,
       "height": 0,
       "angle": 0,
-      "strokeColor": "#2b8a3e",
+      "strokeColor": "#e03131",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2164,34 +2119,26 @@
           0
         ],
         [
-          160,
+          400,
           0
         ]
       ],
       "lastCommittedPoint": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e37",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e39",
-        "focus": 0,
-        "gap": 6
-      },
+      "startBinding": null,
+      "endBinding": null,
       "elbowed": false
     },
     {
       "id": "e58",
       "type": "text",
-      "x": 482.0,
-      "y": 558.0,
-      "width": 82.24,
+      "x": 1265.0,
+      "y": 602.0,
+      "width": 306.88,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#2b8a3e",
+      "strokeColor": "#e03131",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2209,8 +2156,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "Arc / load",
-      "originalText": "Arc / load",
+      "text": "6. spawn inherit stdio · set fg pgrp/Job",
+      "originalText": "6. spawn inherit stdio · set fg pgrp/Job",
       "fontSize": 16,
       "fontFamily": 5,
       "textAlign": "left",
@@ -2221,72 +2168,47 @@
     },
     {
       "id": "e59",
-      "type": "arrow",
-      "x": 450.0,
-      "y": 288.0,
-      "width": 160,
-      "height": 224,
+      "type": "rectangle",
+      "x": 285.0,
+      "y": 665.0,
+      "width": 290.0,
+      "height": 80.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
-      "backgroundColor": "transparent",
+      "strokeColor": "#868e96",
+      "backgroundColor": "#f8f9fa",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "solid",
+      "strokeStyle": "dashed",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": null,
+      "roundness": {
+        "type": 3
+      },
       "seed": 1403587868,
       "version": 1,
       "versionNonce": 1621183781,
       "isDeleted": false,
-      "boundElements": [],
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e60"
+        }
+      ],
       "updated": 1,
       "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          70,
-          0
-        ],
-        [
-          70,
-          224
-        ],
-        [
-          160,
-          224
-        ]
-      ],
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e23",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e39",
-        "focus": 0,
-        "gap": 6
-      },
-      "elbowed": false
+      "locked": false
     },
     {
       "id": "e60",
       "type": "text",
-      "x": 380.0,
-      "y": 382.0,
-      "width": 126.4,
-      "height": 20.0,
+      "x": 305.62,
+      "y": 682.5,
+      "width": 248.76,
+      "height": 45.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
+      "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2304,26 +2226,26 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "execute_script",
-      "originalText": "execute_script",
-      "fontSize": 16,
+      "text": "await released\nPause draw; await lease drop",
+      "originalText": "await released\nPause draw; await lease drop",
+      "fontSize": 18,
       "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e59",
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e61",
-      "type": "arrow",
-      "x": 795.0,
-      "y": 488.0,
-      "width": 0,
-      "height": 175,
+      "type": "rectangle",
+      "x": 690.0,
+      "y": 665.0,
+      "width": 280.0,
+      "height": 80.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
-      "backgroundColor": "transparent",
+      "strokeColor": "#868e96",
+      "backgroundColor": "#f8f9fa",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "dashed",
@@ -2332,50 +2254,31 @@
       "groupIds": [],
       "frameId": null,
       "roundness": {
-        "type": 2
+        "type": 3
       },
       "seed": 415751944,
       "version": 1,
       "versionNonce": 2067699361,
       "isDeleted": false,
-      "boundElements": [],
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e62"
+        }
+      ],
       "updated": 1,
       "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          0,
-          -175
-        ]
-      ],
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e39",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e25",
-        "focus": 0,
-        "gap": 6
-      },
-      "elbowed": false
+      "locked": false
     },
     {
       "id": "e62",
       "type": "text",
-      "x": 808.0,
-      "y": 382.0,
-      "width": 133.44,
-      "height": 20.0,
+      "x": 725.51,
+      "y": 682.5,
+      "width": 208.98,
+      "height": 45.0,
       "angle": 0,
-      "strokeColor": "#1971c2",
+      "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2393,26 +2296,26 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "interactive / auto 租约",
-      "originalText": "interactive / auto 租约",
-      "fontSize": 16,
+      "text": "Condvar sleep\nNever compete for stdin",
+      "originalText": "Condvar sleep\nNever compete for stdin",
+      "fontSize": 18,
       "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e61",
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e63",
-      "type": "arrow",
-      "x": 1295.0,
-      "y": 108.0,
-      "width": 0,
-      "height": 117,
+      "type": "rectangle",
+      "x": 1085.0,
+      "y": 665.0,
+      "width": 290.0,
+      "height": 80.0,
       "angle": 0,
-      "strokeColor": "#e67700",
-      "backgroundColor": "transparent",
+      "strokeColor": "#6741d9",
+      "backgroundColor": "#e5dbff",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -2421,50 +2324,31 @@
       "groupIds": [],
       "frameId": null,
       "roundness": {
-        "type": 2
+        "type": 3
       },
       "seed": 1300226996,
       "version": 1,
       "versionNonce": 1208810461,
       "isDeleted": false,
-      "boundElements": [],
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e64"
+        }
+      ],
       "updated": 1,
       "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          0,
-          117
-        ]
-      ],
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e29",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e31",
-        "focus": 0,
-        "gap": 6
-      },
-      "elbowed": false
+      "locked": false
     },
     {
       "id": "e64",
       "type": "text",
-      "x": 1308.0,
-      "y": 155.0,
-      "width": 32.64,
-      "height": 20.0,
+      "x": 1106.07,
+      "y": 682.5,
+      "width": 247.86,
+      "height": 45.0,
       "angle": 0,
-      "strokeColor": "#e67700",
+      "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2482,26 +2366,26 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "同步",
-      "originalText": "同步",
-      "fontSize": 16,
+      "text": "command::run\nCancel wake & timeout watch",
+      "originalText": "command::run\nCancel wake & timeout watch",
+      "fontSize": 18,
       "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e63",
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e65",
-      "type": "arrow",
-      "x": 1295.0,
-      "y": 313.0,
-      "width": 315,
-      "height": 219,
+      "type": "rectangle",
+      "x": 1485.0,
+      "y": 665.0,
+      "width": 290.0,
+      "height": 80.0,
       "angle": 0,
-      "strokeColor": "#495057",
-      "backgroundColor": "transparent",
+      "strokeColor": "#e03131",
+      "backgroundColor": "#ffe3e3",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -2509,53 +2393,32 @@
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": null,
+      "roundness": {
+        "type": 3
+      },
       "seed": 470910752,
       "version": 1,
       "versionNonce": 1835170009,
       "isDeleted": false,
-      "boundElements": [],
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e66"
+        }
+      ],
       "updated": 1,
       "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          0,
-          219
-        ],
-        [
-          -315,
-          219
-        ]
-      ],
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e31",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e39",
-        "focus": 0,
-        "gap": 6
-      },
-      "elbowed": false
+      "locked": false
     },
     {
       "id": "e66",
       "type": "text",
-      "x": 1095.0,
-      "y": 502.0,
-      "width": 126.4,
-      "height": 20.0,
+      "x": 1519.75,
+      "y": 682.5,
+      "width": 220.5,
+      "height": 45.0,
       "angle": 0,
-      "strokeColor": "#495057",
+      "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2573,23 +2436,23 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "execute_script",
-      "originalText": "execute_script",
-      "fontSize": 16,
+      "text": "Exclusive Foreground TTY\nPassword · UAC · editor",
+      "originalText": "Exclusive Foreground TTY\nPassword · UAC · editor",
+      "fontSize": 18,
       "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e65",
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e67",
       "type": "arrow",
-      "x": 795.0,
-      "y": 576.0,
-      "width": 0,
-      "height": 172,
+      "x": 1630.0,
+      "y": 780.0,
+      "width": 400,
+      "height": 0,
       "angle": 0,
       "strokeColor": "#e03131",
       "backgroundColor": "transparent",
@@ -2617,31 +2480,23 @@
           0
         ],
         [
-          0,
-          172
+          -400,
+          0
         ]
       ],
       "lastCommittedPoint": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e39",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e45",
-        "focus": 0,
-        "gap": 6
-      },
+      "startBinding": null,
+      "endBinding": null,
       "elbowed": false
     },
     {
       "id": "e68",
       "type": "text",
-      "x": 808.0,
-      "y": 645.0,
-      "width": 66.24,
+      "x": 1295.0,
+      "y": 752.0,
+      "width": 237.28,
       "height": 20.0,
       "angle": 0,
       "strokeColor": "#e03131",
@@ -2662,8 +2517,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "回调 run",
-      "originalText": "回调 run",
+      "text": "7. child exits · restore fg pgrp",
+      "originalText": "7. child exits · restore fg pgrp",
       "fontSize": 16,
       "fontFamily": 5,
       "textAlign": "left",
@@ -2674,68 +2529,47 @@
     },
     {
       "id": "e69",
-      "type": "arrow",
-      "x": 1695.0,
-      "y": 213.0,
-      "width": 195,
-      "height": 579,
+      "type": "rectangle",
+      "x": 1075.0,
+      "y": 815.0,
+      "width": 310.0,
+      "height": 74.0,
       "angle": 0,
-      "strokeColor": "#495057",
-      "backgroundColor": "transparent",
+      "strokeColor": "#2b8a3e",
+      "backgroundColor": "#d3f9d8",
       "fillStyle": "solid",
       "strokeWidth": 2,
-      "strokeStyle": "dashed",
+      "strokeStyle": "solid",
       "roughness": 1,
       "opacity": 100,
       "groupIds": [],
       "frameId": null,
-      "roundness": null,
+      "roundness": {
+        "type": 3
+      },
       "seed": 917838392,
       "version": 1,
       "versionNonce": 2020174353,
       "isDeleted": false,
-      "boundElements": [],
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e70"
+        }
+      ],
       "updated": 1,
       "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          0,
-          579
-        ],
-        [
-          -195,
-          579
-        ]
-      ],
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e33",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e47",
-        "focus": 0,
-        "gap": 6
-      },
-      "elbowed": false
+      "locked": false
     },
     {
       "id": "e70",
       "type": "text",
-      "x": 1585.0,
-      "y": 532.0,
-      "width": 65.28,
-      "height": 20.0,
+      "x": 1093.15,
+      "y": 830.75,
+      "width": 273.7,
+      "height": 42.5,
       "angle": 0,
-      "strokeColor": "#495057",
+      "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2753,25 +2587,25 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "绕过脚本",
-      "originalText": "绕过脚本",
-      "fontSize": 16,
+      "text": "Restore TerminalState (fix echo)\nAuto OK returns; else wait Enter",
+      "originalText": "Restore TerminalState (fix echo)\nAuto OK returns; else wait Enter",
+      "fontSize": 17,
       "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e69",
       "lineHeight": 1.25,
       "autoResize": true
     },
     {
       "id": "e71",
       "type": "arrow",
-      "x": 1130.0,
-      "y": 792.0,
-      "width": 150,
+      "x": 1230.0,
+      "y": 980.0,
+      "width": 800,
       "height": 0,
       "angle": 0,
-      "strokeColor": "#e03131",
+      "strokeColor": "#6741d9",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2797,34 +2631,26 @@
           0
         ],
         [
-          -150,
+          -800,
           0
         ]
       ],
       "lastCommittedPoint": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e47",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e45",
-        "focus": 0,
-        "gap": 6
-      },
+      "startBinding": null,
+      "endBinding": null,
       "elbowed": false
     },
     {
       "id": "e72",
       "type": "text",
-      "x": 1035.0,
-      "y": 764.0,
-      "width": 37.12,
+      "x": 850.0,
+      "y": 952.0,
+      "width": 314.4,
       "height": 20.0,
       "angle": 0,
-      "strokeColor": "#e03131",
+      "strokeColor": "#6741d9",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2842,8 +2668,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "spec",
-      "originalText": "spec",
+      "text": "8. done / Enter → drop(Lease) → released",
+      "originalText": "8. done / Enter → drop(Lease) → released",
       "fontSize": 16,
       "fontFamily": 5,
       "textAlign": "left",
@@ -2854,14 +2680,14 @@
     },
     {
       "id": "e73",
-      "type": "arrow",
-      "x": 610.0,
-      "y": 792.0,
-      "width": 160,
-      "height": 0,
+      "type": "rectangle",
+      "x": 280.0,
+      "y": 1015.0,
+      "width": 300.0,
+      "height": 74.0,
       "angle": 0,
-      "strokeColor": "#e03131",
-      "backgroundColor": "transparent",
+      "strokeColor": "#2b8a3e",
+      "backgroundColor": "#d3f9d8",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -2870,50 +2696,35 @@
       "groupIds": [],
       "frameId": null,
       "roundness": {
-        "type": 2
+        "type": 3
       },
       "seed": 111474768,
       "version": 1,
       "versionNonce": 1975929417,
       "isDeleted": false,
-      "boundElements": [],
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e74"
+        },
+        {
+          "type": "arrow",
+          "id": "e75"
+        }
+      ],
       "updated": 1,
       "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          -160,
-          0
-        ]
-      ],
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "startBinding": {
-        "elementId": "e45",
-        "focus": 0,
-        "gap": 6
-      },
-      "endBinding": {
-        "elementId": "e43",
-        "focus": 0,
-        "gap": 6
-      },
-      "elbowed": false
+      "locked": false
     },
     {
       "id": "e74",
       "type": "text",
-      "x": 510.0,
-      "y": 764.0,
-      "width": 32.64,
-      "height": 20.0,
+      "x": 318.04,
+      "y": 1029.5,
+      "width": 223.92,
+      "height": 45.0,
       "angle": 0,
-      "strokeColor": "#e03131",
+      "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 2,
@@ -2931,8 +2742,324 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "原语",
-      "originalText": "原语",
+      "text": "Re-enter raw / alt screen\nautoresize() + clear()",
+      "originalText": "Re-enter raw / alt screen\nautoresize() + clear()",
+      "fontSize": 18,
+      "fontFamily": 5,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e73",
+      "lineHeight": 1.25,
+      "autoResize": true
+    },
+    {
+      "id": "e75",
+      "type": "arrow",
+      "x": 580.0,
+      "y": 1052.0,
+      "width": 250,
+      "height": 0,
+      "angle": 0,
+      "strokeColor": "#e67700",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": {
+        "type": 2
+      },
+      "seed": 1349077372,
+      "version": 1,
+      "versionNonce": 589316613,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          250,
+          0
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "startBinding": {
+        "elementId": "e73",
+        "focus": 0,
+        "gap": 6
+      },
+      "endBinding": null,
+      "elbowed": false
+    },
+    {
+      "id": "e76",
+      "type": "text",
+      "x": 598.0,
+      "y": 1024.0,
+      "width": 176.16,
+      "height": 20.0,
+      "angle": 0,
+      "strokeColor": "#e67700",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 498586202,
+      "version": 1,
+      "versionNonce": 888679563,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "text": "9. input.resume() wake",
+      "originalText": "9. input.resume() wake",
+      "fontSize": 16,
+      "fontFamily": 5,
+      "textAlign": "left",
+      "verticalAlign": "top",
+      "containerId": null,
+      "lineHeight": 1.25,
+      "autoResize": true
+    },
+    {
+      "id": "e77",
+      "type": "rectangle",
+      "x": 690.0,
+      "y": 1090.0,
+      "width": 280.0,
+      "height": 74.0,
+      "angle": 0,
+      "strokeColor": "#e67700",
+      "backgroundColor": "#fff3bf",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": {
+        "type": 3
+      },
+      "seed": 1774158184,
+      "version": 1,
+      "versionNonce": 1583872385,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e78"
+        }
+      ],
+      "updated": 1,
+      "link": null,
+      "locked": false
+    },
+    {
+      "id": "e78",
+      "type": "text",
+      "x": 734.42,
+      "y": 1104.5,
+      "width": 191.16,
+      "height": 45.0,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 454081062,
+      "version": 1,
+      "versionNonce": 1044055655,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "text": "Resume poll / read\nPush keys to main loop",
+      "originalText": "Resume poll / read\nPush keys to main loop",
+      "fontSize": 18,
+      "fontFamily": 5,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e77",
+      "lineHeight": 1.25,
+      "autoResize": true
+    },
+    {
+      "id": "e79",
+      "type": "rectangle",
+      "x": 280.0,
+      "y": 1195.0,
+      "width": 300.0,
+      "height": 78.0,
+      "angle": 0,
+      "strokeColor": "#1971c2",
+      "backgroundColor": "#d0ebff",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": {
+        "type": 3
+      },
+      "seed": 364858388,
+      "version": 1,
+      "versionNonce": 1998171325,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "e80"
+        },
+        {
+          "type": "arrow",
+          "id": "e81"
+        }
+      ],
+      "updated": 1,
+      "link": null,
+      "locked": false
+    },
+    {
+      "id": "e80",
+      "type": "text",
+      "x": 310.75,
+      "y": 1211.5,
+      "width": 238.5,
+      "height": 45.0,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 532566706,
+      "version": 1,
+      "versionNonce": 686268931,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "text": "Update state / popup notice\nterminal.draw resumes loop",
+      "originalText": "Update state / popup notice\nterminal.draw resumes loop",
+      "fontSize": 18,
+      "fontFamily": 5,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "e79",
+      "lineHeight": 1.25,
+      "autoResize": true
+    },
+    {
+      "id": "e81",
+      "type": "arrow",
+      "x": 1230.0,
+      "y": 1155.0,
+      "width": 650,
+      "height": 79,
+      "angle": 0,
+      "strokeColor": "#1971c2",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "dashed",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 256841088,
+      "version": 1,
+      "versionNonce": 1043945401,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          79
+        ],
+        [
+          -650,
+          79
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "startBinding": null,
+      "endBinding": {
+        "elementId": "e79",
+        "focus": 0,
+        "gap": 6
+      },
+      "elbowed": false
+    },
+    {
+      "id": "e82",
+      "type": "text",
+      "x": 860.0,
+      "y": 1205.0,
+      "width": 260.32,
+      "height": 20.0,
+      "angle": 0,
+      "strokeColor": "#1971c2",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 1228597246,
+      "version": 1,
+      "versionNonce": 221797215,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "text": "10. CommandDone → join & run next",
+      "originalText": "10. CommandDone → join & run next",
       "fontSize": 16,
       "fontFamily": 5,
       "textAlign": "left",

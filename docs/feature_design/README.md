@@ -5,7 +5,7 @@
 This directory documents Clashtui's key feature designs so developers can quickly grasp the core design ideas.
 
 Reading and writing notes:
-- **Focus on key design**: Capture core mechanisms and design rationale without redundant prose or code-level implementation details (see [Framework Docs (中文)](../framework/README_ZH.md) for module responsibilities and runtime flows).
+- **Focus on key design**: Capture core mechanisms and design rationale without redundant prose or code-level implementation details (see [Framework Docs](../framework/README.md) for module responsibilities and runtime flows).
 - **Outdated examples are fine**: Some examples or minor details may be outdated as the codebase evolves; that is acceptable as long as the core design remains clear.
 
 ## Index

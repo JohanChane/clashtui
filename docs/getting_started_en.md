@@ -260,7 +260,7 @@ File editing (`e` / `E` in `Files`) and directory shortcuts (`<C-g> c` / `<C-g> 
 }
 ```
 
-See [File Actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录), [Service Scripts (中文)](script/service_zh.md), and [Script Reference (中文)](script/reference_zh.md) for full details.
+See [File Actions](script/files_clipboard_en.md#editing-files-and-opening-directories), [Service Scripts](script/service_en.md), and [Script Reference](script/reference_en.md) for full details.
 
 ## Permissions and Logging
 
