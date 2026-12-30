@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2-beta.1] - 2026-12-31
+
+### Added
+- External `scripts.json` action system for service control, file editing, directory opening, clipboard copying, Windows service/system-proxy actions, and custom `CoreSrvCtl` menu items, supporting `background`, `interactive`, and on-demand `auto` (`sudo` exit-77) modes with a shared Unix POSIX shell library `scripts/lib/clashtui.sh` (#119, #137, #152, #154)
+- Built-in fuzzy finder (`FzfFind` / `GroupSelect`) with fzf-style scoring across proxies, profiles, templates, connections, and logs without requiring an external `fzf` binary (#117, #138, #147)
+- Clipboard shortcuts on `Files` (`y s` to copy subscription URL, `y p` to copy file path) with automatic local (`pbcopy`, `Set-Clipboard`, `wl-copy`, `xclip`, `xsel`) and SSH `osc52` backend selection (#135, #137)
+- Batch profile update (`U`), per-profile proxy-update toggle (`O`), and offline profile selection/persistence (#137, #143, #154)
+- CLI `service` subcommands (`start`, `stop`, `restart [--soft]`, `reload`, `status`) and custom proxy mode names in `clashtui mode <MODE>` (#137, #154)
+- `Mips` preset and `Custom...` prompt for `TUN Stack` in `Settings` (#149)
+- macOS `singbox-darwin-run` wrapper to register temporary `SystemConfiguration` DNS for `sing-box` TUN services under `launchd` (#137)
+- Non-destructive installer maintenance flags (`--upgrade` / `-Upgrade`, `--no-core-upgrade` / `-NoCoreUpgrade`, `--reset-config` / `-ResetConfig` with `.bak.N` backups, `--prerelease` / `-Prerelease`, `--version` / `-Version`) and automatic install-directory detection (#137, #151)
+- Startup breaking-change hint linking to GitHub Releases when local config files or `clashtui.db` fail validation
+- Bilingual English/Chinese user guides (`docs/script/`, `docs/getting_started_*`, `docs/install_manually_*`), architecture docs and English Excalidraw framework diagrams (`docs/feature_design/`, `docs/framework/`), agent skills for migrating ClashTui configs and generating/migrating sing-box configs (#150), Docker `manage.py` `install` / `update-bin` commands (#104, #148), and Git hook installer (`tools/githook`)
+
+### Changed
+- **Breaking (`config.yaml` & `scripts.json`)**: Enforce `deny_unknown_fields`, rename `singbox:` to `sing-box:`, replace `core_service.is_user` and `extra.{edit_cmd,open_dir_cmd}` with mandatory `CONFIG_ROOT/scripts.json`, and resolve relative core paths against `CONFIG_ROOT` without shell `~` expansion; re-run the installer with `--reset-config` (`-ResetConfig` on Windows) or see `.agents/skills/migrating-clashtui-configs/` to migrate (#137, #154)
+- **Breaking (`clashtui.db`)**: Enforce `deny_unknown_fields`, rename `singbox` to `sing-box`, rename profile `dtype` to `kind` (`File`, `!Url`, `!Template`), and store template `proxy_provider_groups` in template files or `template_proxy_providers.yaml` (#137, #154)
+- **Breaking (`keymap.yaml` & `theme.yaml`)**: Require flat `{on, action, desc}` list entries in `keymap.yaml` with startup conflict detection (updating `f`/`F` finder keys and renamed actions), and enforce `deny_unknown_fields` in `theme.yaml` (removing `title` and adding `finder` / `file` palettes) (#130, #135, #137, #154)
+- **Breaking (CLI)**: Require `--all` or `--name <NAME>` for `clashtui profile update`, scope `--type` to `file|url|template` on the active core, and unify `-V` and `--version` output to `<version> (<build_info>)` (#137, #154)
+- Upgrade built-in `sing-box` templates and override configs to sing-box 1.14+ format (#137, #154)
+- Refactor TUI into a single-threaded event-driven redraw loop with centralized `CoreMonitor` (0Hz offline polling), on-demand WebSocket log streaming, and unified block-footer badges (#137, #138, #142, #147, #154)
+- Grant per-user SCM start/stop permissions when installing Windows core services via `nssm` so daily start, stop, restart, and profile reloads require no UAC prompts (#137)
+- Honor `$XDG_CONFIG_HOME` on macOS as well as Linux when locating the default config directory (#154)
+- Unify CI checks, cross-platform builds, and tag-verified release publishing workflows (#120, #128)
+
+### Fixed
+- Exit cleanly without aborting or panicking when the terminal disconnects or CLI stdout hits a broken pipe (#155)
+- Prevent terminal freezes and input races during interactive command handover, drain queued popup input, and handle bracketed paste cleanly (#125, #143, #145, #154)
+- Automatically create missing `templates/`, `profiles/`, and `proxy-providers/` subdirectories during config initialization (#137, #140)
+- Accept `"Mips"` and arbitrary `tun.stack` / `log-level` strings from Mihomo 1.19+ `/configs` (#141, #149)
+- Resolve proxy-provider nodes accurately, route health checks per provider, reuse provider caches, and fix latency display (#101, #136)
+- Improve Alpine OpenRC support (`--user` mode, BusyBox user management, `reload`) and macOS `launchd` service lifecycle (`launchctl load -F` / `bootout`) (#121, #137, #154)
+- Keep running Windows core services online while downloading upgrade assets (#151)
+
+### Removed
+- **Breaking**: Remove `clashtui update` subcommand (use `install --upgrade` / `install.ps1 -Upgrade` instead) and `--load-theme-realtime` CLI flag (#137)
+- External `fzf` binary runtime requirement (#117)
+
 ## [0.3.2-alpha.2] - 2026-06-01
 
 ### Added
@@ -334,7 +372,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Profile switching
 - Service start/stop control
 
-[Unreleased]: https://github.com/JohanChane/clashtui/compare/v0.3.2-alpha.2...HEAD
+[Unreleased]: https://github.com/JohanChane/clashtui/compare/v0.3.2-beta.1...HEAD
+[0.3.2-beta.1]: https://github.com/JohanChane/clashtui/compare/v0.3.2-alpha.2...v0.3.2-beta.1
 [0.3.2-alpha.2]: https://github.com/JohanChane/clashtui/compare/v0.3.2-alpha.1...v0.3.2-alpha.2
 [0.3.2-alpha.1]: https://github.com/JohanChane/clashtui/compare/v0.3.1...v0.3.2-alpha.1
 [0.3.1]: https://github.com/JohanChane/clashtui/compare/v0.3.0...v0.3.1
