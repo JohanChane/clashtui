@@ -114,6 +114,39 @@ mod raw_mode {
     }
 }
 
+pub(in crate::tui) fn is_io_terminal_disconnected(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(code) = err.raw_os_error()
+        && matches!(
+            code,
+            libc::EIO | libc::ENXIO | libc::ENODEV | libc::ENOTTY | libc::EBADF
+        )
+    {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(code) = err.raw_os_error()
+        && matches!(code, 6 | 109 | 233)
+    {
+        return true;
+    }
+    false
+}
+
+pub(in crate::tui) fn is_terminal_disconnected(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(is_io_terminal_disconnected)
+    })
+}
+
 const INITIAL_FRAME_CAPACITY: usize = 16 * 1024;
 
 pub(in crate::tui) trait FrameSink {
@@ -133,6 +166,7 @@ impl FrameSink for StdoutSink {
 struct FrameBuffer<S> {
     buf: Vec<u8>,
     syncing: bool,
+    closed: bool,
     sink: S,
 }
 
@@ -146,6 +180,9 @@ impl<S: FrameSink> Write for FrameWriter<S> {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.closed {
+            return Ok(data.len());
+        }
         guard.buf.extend_from_slice(data);
         Ok(data.len())
     }
@@ -155,7 +192,7 @@ impl<S: FrameSink> Write for FrameWriter<S> {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.syncing || guard.buf.is_empty() {
+        if guard.closed || guard.syncing || guard.buf.is_empty() {
             return Ok(());
         }
         let state = &mut *guard;
@@ -202,6 +239,7 @@ impl<S: FrameSink> SyncTerminal<S> {
         let state = Arc::new(Mutex::new(FrameBuffer {
             buf: Vec::with_capacity(INITIAL_FRAME_CAPACITY),
             syncing: false,
+            closed: false,
             sink,
         }));
         let backend = ratatui::backend::CrosstermBackend::new(FrameWriter {
@@ -213,7 +251,11 @@ impl<S: FrameSink> SyncTerminal<S> {
     }
 
     #[cfg(test)]
-    fn with_fixed_viewport(sink: S, width: u16, height: u16) -> std::io::Result<Self> {
+    pub(in crate::tui) fn with_fixed_viewport(
+        sink: S,
+        width: u16,
+        height: u16,
+    ) -> std::io::Result<Self> {
         Self::from_parts(
             sink,
             ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, width, height)),
@@ -284,6 +326,22 @@ impl<S: FrameSink> SyncTerminal<S> {
 
     pub(in crate::tui) fn clear(&mut self) -> std::io::Result<()> {
         self.terminal.clear()
+    }
+}
+
+impl<S: FrameSink> Drop for SyncTerminal<S> {
+    fn drop(&mut self) {
+        // Close the sink before `ratatui::Terminal::drop` runs: `Terminal::drop` calls
+        // `show_cursor()` and prints to `stderr` via `std::eprintln!` on error, which
+        // would panic and abort when the PTY is gone (`EIO`). Cursor restoration is
+        // handled centrally by `TerminalSession::restore`.
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.closed = true;
+        guard.syncing = false;
+        guard.buf.clear();
     }
 }
 
@@ -452,7 +510,7 @@ impl TerminalClient {
             });
         }
         if let Err(error) = &result {
-            eprintln!("{error}");
+            let _ = writeln!(std::io::stderr().lock(), "{error}");
         }
         if should_pause(
             &result,
@@ -460,8 +518,11 @@ impl TerminalClient {
             cancel.is_cancelled(),
             crate::command::shutdown_requested(),
         ) {
-            println!("Press Enter to return to clashtui...");
-            let _ = std::io::stdout().flush();
+            {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "Press Enter to return to clashtui...");
+                let _ = out.flush();
+            }
             if let Err(error) = wait_for_enter(cancel) {
                 return Err(match result {
                     Err(original) => original.with_cleanup(error),
@@ -574,16 +635,32 @@ impl Coordinator {
         }
         let paused = pause_input_until_cancelled(input, cancel).await;
         if let Err(error) = paused {
+            let disconnected = is_terminal_disconnected(&error);
             input.resume();
             request.reply.send(Err(CommandError::io(error)));
+            if disconnected {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "Terminal disconnected before handoff",
+                )
+                .into());
+            }
             return Ok(());
         }
         let state = match raw_mode::restore().and_then(|()| TerminalState::capture()) {
             Ok(state) => state,
             Err(error) => {
+                let disconnected = is_io_terminal_disconnected(&error);
                 let _ = raw_mode::setup();
                 input.resume();
                 request.reply.send(Err(CommandError::io(error)));
+                if disconnected {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "Terminal disconnected during handoff",
+                    )
+                    .into());
+                }
                 return Ok(());
             }
         };
@@ -1146,5 +1223,90 @@ mod tests {
 
             input.shutdown();
         });
+    }
+
+    #[test]
+    fn sync_terminal_drop_suppresses_cursor_restore_and_never_touches_dead_sink() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Clone, Default)]
+        struct DeadAfterDrawSink {
+            dead: Arc<AtomicBool>,
+            dead_writes: Arc<AtomicUsize>,
+            live_writes: Arc<AtomicUsize>,
+        }
+
+        impl FrameSink for DeadAfterDrawSink {
+            fn write_chunk(&mut self, _data: &[u8]) -> std::io::Result<()> {
+                if self.dead.load(Ordering::Acquire) {
+                    self.dead_writes.fetch_add(1, Ordering::SeqCst);
+                    #[cfg(unix)]
+                    return Err(std::io::Error::from_raw_os_error(libc::EIO));
+                    #[cfg(not(unix))]
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "console gone",
+                    ));
+                }
+                self.live_writes.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let sink = DeadAfterDrawSink::default();
+        let mut term = SyncTerminal::with_fixed_viewport(sink.clone(), 24, 4).unwrap();
+        term.draw(|frame| {
+            frame.render_widget(ratatui::widgets::Paragraph::new("LiveFrame"), frame.area());
+        })
+        .unwrap();
+        assert_eq!(sink.live_writes.load(Ordering::SeqCst), 1);
+
+        // Simulate PTY master closing before `SyncTerminal` drops.
+        sink.dead.store(true, Ordering::Release);
+        drop(term);
+        assert_eq!(
+            sink.dead_writes.load(Ordering::SeqCst),
+            0,
+            "SyncTerminal::drop must close FrameBuffer before ratatui::Terminal::drop calls show_cursor"
+        );
+    }
+
+    #[test]
+    fn is_terminal_disconnected_matches_hangup_errors_and_rejects_unrelated_errors() {
+        let eof = anyhow::Error::from(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "Terminal input closed",
+        ))
+        .context("while polling terminal");
+        assert!(is_terminal_disconnected(&eof));
+
+        let pipe = anyhow::Error::from(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "broken pipe",
+        ));
+        assert!(is_terminal_disconnected(&pipe));
+
+        #[cfg(unix)]
+        for code in [
+            libc::EIO,
+            libc::ENXIO,
+            libc::ENODEV,
+            libc::ENOTTY,
+            libc::EBADF,
+        ] {
+            let err = anyhow::Error::from(std::io::Error::from_raw_os_error(code))
+                .context("terminal syscall failed");
+            assert!(
+                is_terminal_disconnected(&err),
+                "errno {code} should be recognized as terminal disconnect"
+            );
+        }
+
+        let perm = anyhow::Error::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ));
+        assert!(!is_terminal_disconnected(&perm));
+        assert!(!is_terminal_disconnected(&anyhow::anyhow!("logic failure")));
     }
 }

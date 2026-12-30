@@ -15,6 +15,7 @@ const CONTROL_LATENCY: Duration = Duration::from_millis(25);
 mod tty_guard {
     use std::io;
     use std::os::fd::{AsRawFd, OwnedFd};
+    use std::time::Duration;
 
     pub(super) enum TtyGuard {
         Stdin,
@@ -80,16 +81,52 @@ mod tty_guard {
             let Some(fd) = self.as_raw_fd() else {
                 return Ok(false);
             };
+            loop {
+                let mut pfd = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
+                if ready < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                if ready > 0 {
+                    let _ = check_tty_revents(fd, pfd.revents)?;
+                }
+                return Ok(true);
+            }
+        }
+
+        pub(super) fn wait_ready(&self, timeout: Duration) -> io::Result<bool> {
+            let Some(fd) = self.as_raw_fd() else {
+                if !timeout.is_zero() {
+                    std::thread::sleep(timeout);
+                }
+                return Ok(false);
+            };
+            let timeout_ms = timeout.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
             let mut pfd = libc::pollfd {
                 fd,
                 events: libc::POLLIN,
                 revents: 0,
             };
-            let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
-            if ready > 0 {
-                let _ = check_tty_revents(fd, pfd.revents)?;
+            let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            if ready < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    return Ok(false);
+                }
+                return Err(err);
             }
-            Ok(true)
+            if ready == 0 {
+                return Ok(false);
+            }
+            check_tty_revents(fd, pfd.revents)
         }
     }
 }
@@ -108,13 +145,28 @@ fn poll_with_tty_guard(
     timeout: Duration,
     mut poll_fn: impl FnMut(Duration) -> io::Result<Option<Event>>,
 ) -> io::Result<Option<Event>> {
+    // Never park inside `crossterm::event::poll(timeout)` with a nonzero timeout: if the PTY
+    // master closes while crossterm's mio poll is blocked, crossterm's `UnixInternalEventSource`
+    // enters an infinite `tty_fd.read()` loop on `Ok(0)` / `Err(EIO)` and never returns.
+    // Instead, drain any buffered parser/SIGWINCH event with `Duration::ZERO`, wait on the TTY
+    // fd directly via `libc::poll`, and re-verify liveness before touching crossterm again.
     if !tty.ensure_alive()? {
         if !timeout.is_zero() {
             std::thread::sleep(timeout);
         }
         return Ok(None);
     }
-    poll_fn(timeout)
+    if let Some(event) = poll_fn(Duration::ZERO)? {
+        return Ok(Some(event));
+    }
+    if timeout.is_zero() {
+        return Ok(None);
+    }
+    let _ = tty.wait_ready(timeout)?;
+    if !tty.ensure_alive()? {
+        return Ok(None);
+    }
+    poll_fn(Duration::ZERO)
 }
 
 #[derive(Default)]
@@ -122,6 +174,15 @@ struct State {
     paused: bool,
     stop: bool,
     pause_ack: Option<oneshot::Sender<()>>,
+    terminal_error: Option<io::Error>,
+}
+
+impl State {
+    fn record_error(&mut self, error: io::Error) {
+        if self.terminal_error.is_none() {
+            self.terminal_error = Some(error);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -172,6 +233,20 @@ impl InputReader {
         let worker = std::thread::Builder::new()
             .name("clashtui-input".into())
             .spawn(move || {
+                struct WorkerExitGuard(Arc<Control>);
+                impl Drop for WorkerExitGuard {
+                    fn drop(&mut self) {
+                        let mut state = self
+                            .0
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        state.stop = true;
+                        state.pause_ack = None;
+                        self.0.changed.notify_all();
+                    }
+                }
+                let _exit_guard = WorkerExitGuard(Arc::clone(&worker_control));
                 let mut pending = None;
                 let mut failed = false;
                 loop {
@@ -202,6 +277,7 @@ impl InputReader {
                         state = worker_control.state.lock().unwrap();
                         if let Some(error) = failure {
                             log::warn!("Pause terminal input: {error}");
+                            state.record_error(error);
                             state.stop = true;
                             state.pause_ack = None;
                         }
@@ -293,11 +369,31 @@ impl InputReader {
         Some(event)
     }
 
+    pub(in crate::tui) fn take_terminal_error(&self) -> Option<io::Error> {
+        self.control.state.lock().unwrap().terminal_error.take()
+    }
+
     pub(in crate::tui) async fn pause(&mut self) -> anyhow::Result<()> {
-        self.request_pause()
-            .await
-            .map_err(|_| anyhow::anyhow!("Terminal input stopped before pause acknowledgement"))?;
-        while self.receiver.try_recv().is_ok() {}
+        if self.request_pause().await.is_err() {
+            let err = self.take_terminal_error().unwrap_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Terminal input stopped before pause acknowledgement",
+                )
+            });
+            return Err(err.into());
+        }
+        let mut drained_err = None;
+        while let Ok(item) = self.receiver.try_recv() {
+            if drained_err.is_none()
+                && let Err(err) = item
+            {
+                drained_err = Some(err);
+            }
+        }
+        if let Some(err) = drained_err {
+            self.control.state.lock().unwrap().record_error(err);
+        }
         Ok(())
     }
 
@@ -315,7 +411,11 @@ impl InputReader {
         }
         self.control.changed.notify_all();
         // Pre-handoff keystrokes must not become shortcuts after terminal return.
-        while self.receiver.try_recv().is_ok() {}
+        while let Ok(item) = self.receiver.try_recv() {
+            if let Err(err) = item {
+                state.record_error(err);
+            }
+        }
         receiver
     }
 
@@ -612,6 +712,36 @@ mod tests {
             }
 
             input.shutdown();
+        });
+    }
+
+    #[test]
+    fn pause_after_worker_failure_returns_disconnect_error_without_hanging() {
+        crate::test_support::block_on(async {
+            let mut input = InputReader::with_source(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Terminal input closed",
+                ))
+            });
+
+            // Wait until the worker publishes the terminal failure and exits.
+            let first = tokio::time::timeout(Duration::from_secs(1), input.next_event())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(first.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            let ended = tokio::time::timeout(Duration::from_secs(1), input.next_event())
+                .await
+                .unwrap();
+            assert!(ended.is_none());
+
+            // A subsequent pause must not deadlock on a never-acknowledged oneshot.
+            let err = tokio::time::timeout(Duration::from_millis(200), input.pause())
+                .await
+                .expect("pause must not hang after worker exited")
+                .unwrap_err();
+            assert!(crate::tui::term::is_terminal_disconnected(&err));
         });
     }
 }

@@ -72,14 +72,18 @@ pub fn run_with_banners(
     match phase {
         ExecPhase::Background => command::run(spec, cancel),
         ExecPhase::Interactive { escalated } => {
-            println!("{core}: {id}");
-            let _ = std::io::stdout().flush();
+            {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "{core}: {id}");
+                let _ = out.flush();
+            }
             let result = command::run(spec, cancel);
             if let Ok(output) = &result
                 && (!escalated || !output.status.success())
             {
-                println!("Command exited: {}", output.status);
-                let _ = std::io::stdout().flush();
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "Command exited: {}", output.status);
+                let _ = out.flush();
             }
             result
         }
@@ -312,10 +316,15 @@ fn present_cli_result(core: CoreType, id: &str, result: ActionResult) -> Result<
         if !presented.diagnostic.is_empty() {
             match presented.display {
                 OutputMode::Show => {
-                    print!("{}", presented.diagnostic);
-                    std::io::stdout().flush()?;
+                    let mut out = std::io::stdout().lock();
+                    out.write_all(presented.diagnostic.as_bytes())?;
+                    out.flush()?;
                 }
-                OutputMode::RawStdout => eprint!("{}", presented.diagnostic),
+                OutputMode::RawStdout => {
+                    let mut err = std::io::stderr().lock();
+                    let _ = err.write_all(presented.diagnostic.as_bytes());
+                    let _ = err.flush();
+                }
                 OutputMode::Silent | OutputMode::ErrorOnly => (),
             }
         }

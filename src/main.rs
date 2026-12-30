@@ -106,6 +106,11 @@ fn init_logger(cli_mode: bool, verbose: u8) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn write_stderr_line(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
 fn main() {
     #[cfg(unix)]
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o002));
@@ -114,28 +119,28 @@ fn main() {
         Ok(Some(cmd)) => cmd,
         Ok(None) => return,
         Err(e) => {
-            eprintln!("Error: {}", command::format_error(&e));
+            write_stderr_line(&format!("Error: {}", command::format_error(&e)));
             std::process::exit(1);
         }
     };
 
     if let Err(e) = config::init(cmd.config_dir.clone()) {
-        eprintln!(
+        write_stderr_line(&format!(
             "Error: Failed to load config: {}",
             command::format_error(&e)
-        );
+        ));
         std::process::exit(1);
     }
 
     if let Err(e) = init_logger(cmd.command.is_some(), cmd.verbose) {
-        eprintln!("Error: {}", command::format_error(&e));
+        write_stderr_line(&format!("Error: {}", command::format_error(&e)));
         std::process::exit(1);
     }
 
     // Handle CLI subcommands (profile, service, mode)
     if cmd.command.is_some() {
         if let Err(e) = cli::handle_cli(cmd) {
-            eprintln!("Error: {}", command::format_error(&e));
+            write_stderr_line(&format!("Error: {}", command::format_error(&e)));
             std::process::exit(1);
         }
         return;
@@ -144,7 +149,9 @@ fn main() {
     perms::check_startup_perms();
 
     if let Err(e) = tui::run() {
-        eprintln!("Error: {}", command::format_error(&e));
+        let msg = command::format_error(&e);
+        log::error!("TUI exited with error: {msg}");
+        write_stderr_line(&format!("Error: {msg}"));
         std::process::exit(1);
     }
 }

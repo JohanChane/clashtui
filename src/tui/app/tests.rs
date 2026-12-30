@@ -375,3 +375,281 @@ fn terminal_event_batching_drains_in_popup_and_stops_on_popup_close_or_normal_ke
     assert_eq!(h.app.popup.len(), 0);
     assert_eq!(rx.try_recv().unwrap(), "https://sub.test/path");
 }
+
+#[test]
+fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_other_errors() {
+    #[cfg(unix)]
+    use crate::tui::event::SignalEvent;
+    use crate::tui::input::InputReader;
+    use crate::tui::term::{FrameSink, SyncTerminal};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Clone, Default)]
+    struct TestSink {
+        error: Arc<Mutex<Option<std::io::ErrorKind>>>,
+        raw_errno: Arc<Mutex<Option<i32>>>,
+        writes: Arc<AtomicUsize>,
+    }
+
+    impl FrameSink for TestSink {
+        fn write_chunk(&mut self, _data: &[u8]) -> std::io::Result<()> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            if let Some(code) = *self.raw_errno.lock().unwrap() {
+                return Err(std::io::Error::from_raw_os_error(code));
+            }
+            if let Some(kind) = *self.error.lock().unwrap() {
+                return Err(std::io::Error::new(kind, "synthetic sink error"));
+            }
+            Ok(())
+        }
+    }
+
+    fn disconnect_io_error() -> std::io::Error {
+        #[cfg(unix)]
+        {
+            std::io::Error::from_raw_os_error(libc::EIO)
+        }
+        #[cfg(not(unix))]
+        {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "console closed")
+        }
+    }
+
+    // 1. InputReader hangup while sink is dead exits cleanly with Ok(()) and zero drop writes.
+    block_on(async {
+        let scripts = crate::scripts::ScriptConfig::test_config();
+        let (tx, mut rx) = UiBus::channel();
+        let (mut coordinator, client) = Coordinator::new(tx.clone());
+        let cancel = CancelToken::new();
+        let commands = commands::Commands::new(
+            Arc::clone(&scripts),
+            [CoreSection::default(), CoreSection::default()],
+            tx.clone(),
+            client,
+            cancel.clone(),
+        );
+        let mut app = App::new(
+            CoreType::Mihomo,
+            scripts,
+            CoreMonitor::idle(CoreType::Mihomo),
+            commands,
+            tx,
+            default_keymaps(),
+        );
+        let sink = TestSink::default();
+        let mut terminal = SyncTerminal::with_fixed_viewport(sink.clone(), 80, 24).unwrap();
+        let mut hangup_now = false;
+        let sink_for_input = sink.clone();
+        let mut events = InputReader::with_source(move |timeout| {
+            if !hangup_now {
+                hangup_now = true;
+                std::thread::sleep(timeout.min(Duration::from_millis(5)));
+                #[cfg(unix)]
+                {
+                    *sink_for_input.raw_errno.lock().unwrap() = Some(libc::EIO);
+                }
+                #[cfg(not(unix))]
+                {
+                    *sink_for_input.error.lock().unwrap() = Some(std::io::ErrorKind::BrokenPipe);
+                }
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "Terminal input closed",
+                ));
+            }
+            Err(disconnect_io_error())
+        });
+
+        let mut disconnected = false;
+        let res = App::run_event_loop(
+            &mut app,
+            &mut rx,
+            &mut coordinator,
+            &cancel,
+            &mut events,
+            &mut terminal,
+            &mut disconnected,
+        )
+        .await;
+        assert!(res.is_ok(), "hangup should exit cleanly: {res:?}");
+        assert!(disconnected);
+        let writes_before_drop = sink.writes.load(Ordering::SeqCst);
+        drop(terminal);
+        assert_eq!(sink.writes.load(Ordering::SeqCst), writes_before_drop);
+        events.shutdown();
+    });
+
+    // 2. SIGCONT + SIGHUP queued in the same UiBus batch skips clear/redraw on dead sink.
+    #[cfg(unix)]
+    block_on(async {
+        let scripts = crate::scripts::ScriptConfig::test_config();
+        let (tx, mut rx) = UiBus::channel();
+        let (mut coordinator, client) = Coordinator::new(tx.clone());
+        let cancel = CancelToken::new();
+        let commands = commands::Commands::new(
+            Arc::clone(&scripts),
+            [CoreSection::default(), CoreSection::default()],
+            tx.clone(),
+            client,
+            cancel.clone(),
+        );
+        let mut app = App::new(
+            CoreType::Mihomo,
+            scripts,
+            CoreMonitor::idle(CoreType::Mihomo),
+            commands,
+            tx.clone(),
+            default_keymaps(),
+        );
+        let sink = TestSink::default();
+        *sink.raw_errno.lock().unwrap() = Some(libc::EIO);
+        // Pre-queue Continue + Shutdown so if the first draw or batch tried to touch the sink,
+        // wait: let initial draw succeed first, then flip sink to EIO before the batch runs.
+        *sink.raw_errno.lock().unwrap() = None;
+        let mut terminal = SyncTerminal::with_fixed_viewport(sink.clone(), 80, 24).unwrap();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let mut sent = false;
+        let mut events = InputReader::with_source(move |timeout| {
+            if !sent {
+                sent = true;
+                let _ = ready_rx.recv_timeout(Duration::from_secs(1));
+            }
+            std::thread::sleep(timeout.min(Duration::from_millis(10)));
+            Ok(None)
+        });
+        let sink_flip = sink.clone();
+        let tx_batch = tx.clone();
+        std::thread::spawn(move || {
+            while sink_flip.writes.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            *sink_flip.raw_errno.lock().unwrap() = Some(libc::EIO);
+            tx_batch.signal(SignalEvent::Continue);
+            tx_batch.signal(SignalEvent::Shutdown);
+            let _ = ready_tx.send(());
+        });
+
+        let mut disconnected = false;
+        let res = App::run_event_loop(
+            &mut app,
+            &mut rx,
+            &mut coordinator,
+            &cancel,
+            &mut events,
+            &mut terminal,
+            &mut disconnected,
+        )
+        .await;
+        assert!(
+            res.is_ok(),
+            "Continue+Shutdown batch must exit cleanly: {res:?}"
+        );
+        assert!(app.quit);
+        assert_eq!(
+            sink.writes.load(Ordering::SeqCst),
+            1,
+            "Continue+Shutdown batch must not clear or redraw after Shutdown"
+        );
+        drop(terminal);
+        events.shutdown();
+    });
+
+    // 3. Draw hitting terminal disconnect (EIO / BrokenPipe) exits cleanly, whereas
+    //    non-disconnect I/O errors are still propagated.
+    block_on(async {
+        let scripts = crate::scripts::ScriptConfig::test_config();
+        let (tx, mut rx) = UiBus::channel();
+        let (mut coordinator, client) = Coordinator::new(tx.clone());
+        let cancel = CancelToken::new();
+        let commands = commands::Commands::new(
+            Arc::clone(&scripts),
+            [CoreSection::default(), CoreSection::default()],
+            tx.clone(),
+            client,
+            cancel.clone(),
+        );
+        let mut app = App::new(
+            CoreType::Mihomo,
+            scripts,
+            CoreMonitor::idle(CoreType::Mihomo),
+            commands,
+            tx,
+            default_keymaps(),
+        );
+        let sink = TestSink::default();
+        #[cfg(unix)]
+        {
+            *sink.raw_errno.lock().unwrap() = Some(libc::EIO);
+        }
+        #[cfg(not(unix))]
+        {
+            *sink.error.lock().unwrap() = Some(std::io::ErrorKind::BrokenPipe);
+        }
+        let mut terminal = SyncTerminal::with_fixed_viewport(sink, 80, 24).unwrap();
+        let mut events = InputReader::with_source(|timeout| {
+            std::thread::sleep(timeout.min(Duration::from_millis(5)));
+            Ok(None)
+        });
+        let mut disconnected = false;
+        let res = App::run_event_loop(
+            &mut app,
+            &mut rx,
+            &mut coordinator,
+            &cancel,
+            &mut events,
+            &mut terminal,
+            &mut disconnected,
+        )
+        .await;
+        assert!(res.is_ok());
+        assert!(disconnected);
+        events.shutdown();
+    });
+
+    block_on(async {
+        let scripts = crate::scripts::ScriptConfig::test_config();
+        let (tx, mut rx) = UiBus::channel();
+        let (mut coordinator, client) = Coordinator::new(tx.clone());
+        let cancel = CancelToken::new();
+        let commands = commands::Commands::new(
+            Arc::clone(&scripts),
+            [CoreSection::default(), CoreSection::default()],
+            tx.clone(),
+            client,
+            cancel.clone(),
+        );
+        let mut app = App::new(
+            CoreType::Mihomo,
+            scripts,
+            CoreMonitor::idle(CoreType::Mihomo),
+            commands,
+            tx,
+            default_keymaps(),
+        );
+        let sink = TestSink::default();
+        *sink.error.lock().unwrap() = Some(std::io::ErrorKind::PermissionDenied);
+        let mut terminal = SyncTerminal::with_fixed_viewport(sink, 80, 24).unwrap();
+        let mut events = InputReader::with_source(|timeout| {
+            std::thread::sleep(timeout.min(Duration::from_millis(5)));
+            Ok(None)
+        });
+        let mut disconnected = false;
+        let res = App::run_event_loop(
+            &mut app,
+            &mut rx,
+            &mut coordinator,
+            &cancel,
+            &mut events,
+            &mut terminal,
+            &mut disconnected,
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "non-disconnect I/O error must not be swallowed"
+        );
+        assert!(!disconnected);
+        events.shutdown();
+    });
+}

@@ -32,13 +32,24 @@ pub fn check_startup_perms() {
             continue;
         }
 
-        print!(
-            "File permissions in '{}' need repair. Fix now? [Y/n] ",
-            dir.display()
-        );
-        let _ = std::io::stdout().flush();
+        {
+            let mut out = std::io::stdout().lock();
+            if write!(
+                out,
+                "File permissions in '{}' need repair. Fix now? [Y/n] ",
+                dir.display()
+            )
+            .and_then(|()| out.flush())
+            .is_err()
+            {
+                return;
+            }
+        }
         let mut input = String::new();
-        let _ = std::io::stdin().read_line(&mut input);
+        match std::io::stdin().read_line(&mut input) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
 
         if !confirm_repair(&input) {
             continue;
@@ -53,9 +64,19 @@ pub fn check_startup_perms() {
             let _signals = crate::command::signal_scope(cancel.clone())?;
             repair_file_permissions(dir, &group, &cancel)
         })() {
-            eprintln!("Error: {}", crate::command::format_error(&e));
-            print!("Press Enter to continue...");
-            let _ = std::io::stdout().flush();
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "Error: {}",
+                crate::command::format_error(&e)
+            );
+            let mut out = std::io::stdout().lock();
+            if write!(out, "Press Enter to continue...")
+                .and_then(|()| out.flush())
+                .is_err()
+            {
+                return;
+            }
+            drop(out);
             let _ = std::io::stdin().read_line(&mut String::new());
         }
     }
@@ -205,9 +226,10 @@ fn repair_file_permissions(
     group_name: &str,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
+    use std::io::Write;
     for args in repair_sudo_commands(dir, group_name) {
         let status = crate::command::inherit(std::ffi::OsStr::new("sudo"), &args, cancel)?;
-        println!("Command exited: {status}");
+        let _ = writeln!(std::io::stdout().lock(), "Command exited: {status}");
         anyhow::ensure!(status.success(), "sudo failed: {status}");
     }
     Ok(())
