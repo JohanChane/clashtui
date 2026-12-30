@@ -70,14 +70,15 @@ Examples:
   bash installs/install --contrib-dir ./contrib -y            # Install with local contrib resources
   bash installs/install --service-controller openrc -y        # Install with OpenRC service controller
 
-  # Daily upgrade (auto-detects system/user mode & installed cores, keeps configs)
+  # Upgrade (auto-detects system/user mode & installed cores, keeps configs by default)
   bash installs/install --upgrade -y                          # Upgrade ClashTui and installed cores
   bash installs/install --upgrade --no-core-upgrade -y        # Upgrade ClashTui only
   bash installs/install --upgrade --prerelease -y             # Upgrade to latest pre-release
+  bash installs/install --upgrade --reset-config -y           # Upgrade and reset configs to defaults (.bak.N)
   bash installs/install --upgrade --contrib-dir ./contrib -y  # Upgrade with local contrib resources
 
   # Maintenance
-  bash installs/install --reset-config -y                     # Reset configs to defaults (.bak.N)
+  bash installs/install --reset-config -y                     # Reset configs to defaults, keeping binaries (.bak.N)
   bash installs/install -u -y                                 # Uninstall services and binaries
 EOF
 }
