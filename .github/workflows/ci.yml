@@ -57,7 +57,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Check shell scripts syntax
         run: |
-          bash -n installs/install
+          bash -n installs/install tests/installer/unix_harness.sh
           for script in \
             .githooks/pre-commit \
             .githooks/pre-push \

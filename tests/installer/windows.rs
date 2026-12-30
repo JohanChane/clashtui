@@ -1,190 +1,10 @@
 use std::{
-    ffi::OsString,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    process::{Command, Output},
     time::Duration,
 };
 
-use crate::{
-    command::{CommandSpec, Input, ProcessOutput, ProcessOutputMode},
-    test_support::TempDir,
-};
-
-const HARNESS_PS1: &str = r#"
-param(
-    [string]$InstallerPath
-)
-
-$ForwardArgs = if ([string]::IsNullOrEmpty($env:MOCK_FORWARD_ARGS)) { @() } else { @($env:MOCK_FORWARD_ARGS -split "`n") }
-
-$ErrorActionPreference = "Stop"
-. $InstallerPath
-
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-$script:MockInstallDir = $env:MOCK_DEFAULT_INSTALL_DIR
-$script:MockConfigDir = $env:MOCK_CONFIG_DIR
-$script:EventLog = $env:MOCK_EVENT_LOG
-$script:StateFile = $env:MOCK_STATE_FILE
-$script:ServiceLocks = @()
-
-function Write-MockEvent([string]$Entry) {
-    [System.IO.File]::AppendAllText($script:EventLog, "$Entry`n", (New-Object System.Text.UTF8Encoding $false))
-}
-
-function Open-SimulatedRuntimeLock([string]$Path) {
-    # Matches Windows image / Go os.Open lock: readable for hashing, locked against overwrite/delete.
-    [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
-}
-
-function Set-MockServiceLock([bool]$Locked) {
-    foreach ($s in $script:ServiceLocks) {
-        try { $s.Dispose() } catch { }
-    }
-    $script:ServiceLocks = @()
-    if ($Locked) {
-        foreach ($rel in @("mihomo\mihomo.exe", "mihomo\config\geoip.metadb")) {
-            $p = Join-Path $script:MockInstallDir $rel
-            if (Test-Path -LiteralPath $p -PathType Leaf) {
-                $script:ServiceLocks += (Open-SimulatedRuntimeLock $p)
-            }
-        }
-    }
-}
-
-$script:SvcStatus = if (Test-Path -LiteralPath $script:StateFile -PathType Leaf) {
-    ([System.IO.File]::ReadAllText($script:StateFile)).Trim()
-} else {
-    "missing"
-}
-if ($script:SvcStatus -eq "Running") {
-    Set-MockServiceLock $true
-}
-
-$extraLockStream = $null
-if (-not [string]::IsNullOrWhiteSpace($env:MOCK_EXTRA_LOCK_PATH) -and (Test-Path -LiteralPath $env:MOCK_EXTRA_LOCK_PATH -PathType Leaf)) {
-    $extraLockStream = Open-SimulatedRuntimeLock $env:MOCK_EXTRA_LOCK_PATH
-}
-
-function Get-DefaultInstallDir { $script:MockInstallDir }
-function Get-ConfigDir { $script:MockConfigDir }
-function Resolve-BinaryPath([string]$Name) { $null }
-
-function Get-CoreServiceStatus([string]$ServiceName) {
-    if ($ServiceName -eq "clashtui_mihomo") { return $script:SvcStatus }
-    return "missing"
-}
-
-function Test-ServiceStartStopAccess([string]$ServiceName) {
-    return ($env:MOCK_SVC_ACCESS -ne "denied")
-}
-
-function Wait-FileWritable([string]$FilePath, [string]$ServiceName) {
-    $maxAttempts = if ($env:MOCK_FAST_LOCK_TIMEOUT -eq "1") { 2 } else { 50 }
-    for ($i = 0; $i -lt $maxAttempts; $i++) {
-        if (Test-FileLockFree $FilePath) { return }
-        Start-Sleep -Milliseconds 20
-    }
-    throw "Target file is still in use after stopping service ${ServiceName}: $FilePath (close any standalone running process and retry)."
-}
-
-function Invoke-CoreServiceOperation(
-    [ValidateSet("start", "stop")][string]$Operation,
-    [string]$ServiceName,
-    [string]$ServiceScript = "",
-    [bool]$NoPrompt = $false
-) {
-    Write-MockEvent "svc:${Operation}:${ServiceName}"
-    if ($ServiceName -ne "clashtui_mihomo") { return }
-    if ($Operation -eq "stop") {
-        Set-MockServiceLock $false
-        $script:SvcStatus = "Stopped"
-    } else {
-        $script:SvcStatus = "Running"
-        Set-MockServiceLock $true
-    }
-    [System.IO.File]::WriteAllText($script:StateFile, $script:SvcStatus, (New-Object System.Text.UTF8Encoding $false))
-}
-
-function Resolve-ReleaseTag([string]$RepoName, [string]$TargetVersion, [bool]$IncludePrerelease, [hashtable]$TagCache) {
-    if ($env:MOCK_REQUIRE_PROXY -eq "1" -and $script:SvcStatus -ne "Running") {
-        throw "Proxy service clashtui_mihomo is not running during Resolve-ReleaseTag"
-    }
-    if ($TargetVersion -ne "latest") { return $TargetVersion }
-    return "v1.0.0"
-}
-
-function New-MockZip([string]$ZipPath, [string]$EntryName, [string]$Payload) {
-    if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
-    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("mock_zip_" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
-    try {
-        [System.IO.File]::WriteAllText((Join-Path $tmpDir $EntryName), $Payload, (New-Object System.Text.UTF8Encoding $false))
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($tmpDir, $ZipPath)
-    } finally {
-        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function Invoke-Download([string]$Uri, [string]$Destination) {
-    Write-MockEvent "download:${Uri}|svc=$($script:SvcStatus)"
-    if ($env:MOCK_REQUIRE_PROXY -eq "1" -and $script:SvcStatus -ne "Running") {
-        throw "Proxy service clashtui_mihomo is not running during download: $Uri"
-    }
-    if ($env:MOCK_FAIL_DOWNLOAD -eq "1") {
-        throw "Simulated network failure for $Uri"
-    }
-    $ver = if ($env:MOCK_DL_VER) { $env:MOCK_DL_VER } else { "v1" }
-    $rulesVer = if ($env:MOCK_RULES_VER) { $env:MOCK_RULES_VER } else { $ver }
-    if ($Uri -match "clashtui-windows-.*\.zip$") {
-        New-MockZip $Destination "clashtui.exe" "clashtui-$ver"
-    } elseif ($Uri -match "mihomo-windows-.*\.zip$") {
-        New-MockZip $Destination "mihomo-windows-amd64.exe" "mihomo-$ver"
-    } elseif ($Uri -match "sing-box-.*\.zip$") {
-        New-MockZip $Destination "sing-box.exe" "sing-box-$ver"
-    } else {
-        [System.IO.File]::WriteAllText($Destination, "rules-$rulesVer", (New-Object System.Text.UTF8Encoding $false))
-    }
-}
-
-try {
-    $commonParams = [System.Management.Automation.PSCmdlet]::CommonParameters
-    $paramMap = @{}
-    foreach ($p in (Get-Command Invoke-Installer).Parameters.Values) {
-        if ($p.Name -eq "RemainingArgs" -or ($commonParams -contains $p.Name)) { continue }
-        $paramMap["-$($p.Name)"] = $p
-        foreach ($alias in $p.Aliases) { $paramMap["-$alias"] = $p }
-    }
-    $splat = @{}
-    $remaining = @()
-    for ($i = 0; $i -lt $ForwardArgs.Count; $i++) {
-        $tok = $ForwardArgs[$i]
-        if ($paramMap.ContainsKey($tok)) {
-            $meta = $paramMap[$tok]
-            if ($meta.ParameterType -eq [switch]) {
-                $splat[$meta.Name] = $true
-            } else {
-                if ($i + 1 -ge $ForwardArgs.Count) { throw "$tok requires a value" }
-                $i++
-                $splat[$meta.Name] = $ForwardArgs[$i]
-            }
-        } else {
-            $remaining += $tok
-        }
-    }
-    if ($remaining.Count -gt 0) { $splat["RemainingArgs"] = $remaining }
-    Invoke-Installer @splat
-} catch {
-    Write-ErrorLog $_.Exception.Message
-    exit 1
-} finally {
-    if ($null -ne $extraLockStream) {
-        try { $extraLockStream.Dispose() } catch { }
-    }
-    Set-MockServiceLock $false
-    [System.IO.File]::WriteAllText($script:StateFile, $script:SvcStatus, (New-Object System.Text.UTF8Encoding $false))
-}
-"#;
+use super::support::{TempDir, run_command};
 
 fn powershell_program() -> PathBuf {
     if let Some(sys_root) = std::env::var_os("SystemRoot") {
@@ -200,32 +20,23 @@ fn powershell_program() -> PathBuf {
     PathBuf::from("powershell.exe")
 }
 
-fn capture_mode() -> ProcessOutputMode {
-    ProcessOutputMode::Capture {
-        stdout_limit: 128 * 1024,
-        stderr_limit: 128 * 1024,
-        fail_on_stdout_overflow: false,
-    }
-}
-
-fn combined_output(res: &ProcessOutput) -> String {
+fn combined_output(res: &Output) -> String {
     format!(
         "{}{}",
-        String::from_utf8_lossy(&res.captured.stdout),
-        String::from_utf8_lossy(&res.captured.stderr)
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
     )
 }
 
 struct PsInstallerHarness {
     dir: TempDir,
-    cancel: AtomicBool,
     installer: PathBuf,
+    harness: PathBuf,
     contrib: PathBuf,
     default_install: PathBuf,
     cfg_dir: PathBuf,
     event_log: PathBuf,
     state_file: PathBuf,
-    harness: PathBuf,
     ps: PathBuf,
 }
 
@@ -234,24 +45,25 @@ impl PsInstallerHarness {
         let dir = TempDir::new(prefix);
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let installer = manifest_dir.join("installs").join("install.ps1");
+        let harness = manifest_dir
+            .join("tests")
+            .join("installer")
+            .join("windows_harness.ps1");
         let contrib = manifest_dir.join("contrib");
         let default_install = dir.join("LocalAppData").join("ClashTui");
         let cfg_dir = dir.join("AppData").join("clashtui");
         let event_log = dir.join("events.log");
         let state_file = dir.join("svc_state.txt");
-        let harness = dir.join("harness.ps1");
-        std::fs::write(&harness, HARNESS_PS1).unwrap();
 
         Self {
             dir,
-            cancel: AtomicBool::new(false),
             installer,
+            harness,
             contrib,
             default_install,
             cfg_dir,
             event_log,
             state_file,
-            harness,
             ps: powershell_program(),
         }
     }
@@ -280,65 +92,42 @@ impl PsInstallerHarness {
         std::fs::read_to_string(&self.state_file).unwrap()
     }
 
-    fn run(&self, args: &[&str], extra_envs: &[(&str, &str)]) -> ProcessOutput {
-        let cmd_args: Vec<OsString> = vec![
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-ExecutionPolicy".into(),
-            "Bypass".into(),
-            "-File".into(),
-            self.harness.as_os_str().to_os_string(),
-            "-InstallerPath".into(),
-            self.installer.as_os_str().to_os_string(),
-        ];
+    fn run(&self, args: &[&str], extra_envs: &[(&str, &str)]) -> Output {
+        let mut cmd = Command::new(&self.ps);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&self.harness)
+        .arg("-InstallerPath")
+        .arg(&self.installer)
+        .current_dir(self.dir.to_path_buf());
 
-        let overridden = |key: &OsString| -> bool {
-            key.eq_ignore_ascii_case("PSModulePath")
-                || extra_envs.iter().any(|(k, _)| key.eq_ignore_ascii_case(k))
-        };
-        let mut envs: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(k, _)| !overridden(k))
-            .collect();
-        envs.extend([
-            // Strip PSModulePath so Windows PowerShell 5.1 never loads PowerShell 7 modules
-            // (as on GitHub Actions windows-latest) and install.ps1 stays module-independent.
-            ("PSModulePath".into(), "".into()),
-            ("MOCK_FORWARD_ARGS".into(), args.join("\n").into()),
-            (
-                "MOCK_DEFAULT_INSTALL_DIR".into(),
-                self.default_install.as_os_str().to_os_string(),
-            ),
-            (
-                "MOCK_CONFIG_DIR".into(),
-                self.cfg_dir.as_os_str().to_os_string(),
-            ),
-            (
-                "MOCK_EVENT_LOG".into(),
-                self.event_log.as_os_str().to_os_string(),
-            ),
-            (
-                "MOCK_STATE_FILE".into(),
-                self.state_file.as_os_str().to_os_string(),
-            ),
-        ]);
+        cmd.env_clear();
+        for (k, v) in std::env::vars_os() {
+            if k.eq_ignore_ascii_case("PSModulePath")
+                || extra_envs.iter().any(|(ek, _)| k.eq_ignore_ascii_case(ek))
+            {
+                continue;
+            }
+            cmd.env(k, v);
+        }
+        // Strip PSModulePath so Windows PowerShell 5.1 never loads PowerShell 7 modules
+        // (as on GitHub Actions windows-latest) and install.ps1 stays module-independent.
+        cmd.env("PSModulePath", "")
+            .env("MOCK_FORWARD_ARGS", args.join("\n"))
+            .env("MOCK_DEFAULT_INSTALL_DIR", &self.default_install)
+            .env("MOCK_CONFIG_DIR", &self.cfg_dir)
+            .env("MOCK_EVENT_LOG", &self.event_log)
+            .env("MOCK_STATE_FILE", &self.state_file);
         for (k, v) in extra_envs {
-            envs.push(((*k).into(), (*v).into()));
+            cmd.env(k, v);
         }
 
-        crate::command::run(
-            CommandSpec {
-                program: self.ps.as_os_str().to_os_string(),
-                args: cmd_args,
-                cwd: Some(self.dir.to_path_buf()),
-                envs,
-                stdin: Input::Closed,
-                output: capture_mode(),
-                timeout: Some(Duration::from_secs(20)),
-                keep_children_on_success: false,
-            },
-            &self.cancel,
-        )
-        .unwrap()
+        run_command(&mut cmd, Duration::from_secs(20))
     }
 
     fn assert_ok(&self, args: &[&str], extra_envs: &[(&str, &str)]) -> String {

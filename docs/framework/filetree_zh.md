@@ -62,10 +62,6 @@ src/
 ├── cli/
 │   ├── handler.rs                   # profile / service (start|stop|restart|reload|status) / mode 同步子命令分派
 │   └── utils.rs                     # 版本号常量与 Shell 补全生成
-├── installer_tests.rs               # #[cfg(test)] installs/ 独立安装器测试入口
-├── installer_tests/
-│   ├── unix.rs                      # Unix installs/install 安装、升级、配置重置、双目录卸载与 sbin 账户测试
-│   └── windows.rs                   # Windows installs/install.ps1 运行中服务升级文件锁、配置重置与卸载测试
 ├── test_support.rs                  # #[cfg(test)] 共享临时目录守卫、Fixture 读取、退出码与单线程 block_on 辅助
 ├── tui.rs                           # tui::run() 前置配置校验入口与测试辅助
 └── tui/
@@ -133,6 +129,6 @@ contrib/
 └── templates/                       # Mihomo（generic_tpl*.yaml）与 sing-box 1.14+（tun_*_tpl.json）配置模板
 
 installs/                            # Unix（install）与 Windows（install.ps1）安装/升级/卸载脚本
-tests/                               # 双核模板渲染、Profile 资源提取与 API 数据回归测试夹具
+tests/                               # 独立安装器集成测试（installer.rs + installer/）及模板、Profile、API 测试夹具
 docs/                                # 用户文档、功能设计与 framework/ 架构图集
 ```

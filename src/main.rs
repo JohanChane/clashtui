@@ -6,8 +6,6 @@ mod core_check;
 #[cfg(any(target_os = "macos", test))]
 mod darwin_dns;
 mod http;
-#[cfg(test)]
-mod installer_tests;
 mod perms;
 mod profile;
 mod scripts;

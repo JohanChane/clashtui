@@ -1,15 +1,11 @@
 use std::{
-    ffi::OsString,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    process::{Command, Output},
     time::Duration,
 };
 
-use crate::{
-    command::{CommandSpec, Input, ProcessOutput, ProcessOutputMode},
-    test_support::TempDir,
-};
+use super::support::{TempDir, run_command};
 
 fn write_executable(path: impl AsRef<Path>, body: &str) {
     let path = path.as_ref();
@@ -17,17 +13,10 @@ fn write_executable(path: impl AsRef<Path>, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn capture_mode() -> ProcessOutputMode {
-    ProcessOutputMode::Capture {
-        stdout_limit: 64 * 1024,
-        stderr_limit: 64 * 1024,
-        fail_on_stdout_overflow: false,
-    }
-}
-
 struct UnixInstallerHarness {
     dir: TempDir,
-    cancel: AtomicBool,
+    installer: PathBuf,
+    harness: PathBuf,
     contrib: PathBuf,
     home: PathBuf,
     xdg_cfg: PathBuf,
@@ -37,7 +26,6 @@ struct UnixInstallerHarness {
     sys_service_dir: PathBuf,
     sys_bin_dir: PathBuf,
     curl_log: PathBuf,
-    wrapper: PathBuf,
     stubs: PathBuf,
     path_env: String,
     path_with_prebins: String,
@@ -124,6 +112,7 @@ esac
 
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let installer = manifest_dir.join("installs/install");
+        let harness = manifest_dir.join("tests/installer/unix_harness.sh");
         let contrib = manifest_dir.join("contrib");
 
         let home = dir.join("home");
@@ -146,49 +135,6 @@ esac
             );
         }
 
-        let wrapper = dir.join("run_installer.sh");
-        write_executable(
-            &wrapper,
-            &format!(
-                r#"#!/usr/bin/env bash
-source "{}"
-installation_dir() {{
-  case "$1:$2" in
-    user:*) printf '%s/.local/clashtui' "$HOME" ;;
-    *) printf '%s' "$MOCK_SYS_DIR" ;;
-  esac
-}}
-service_dir() {{
-  case "$1:$2" in
-    user:systemd) printf '%s/systemd/user' "${{XDG_CONFIG_HOME:-$HOME/.config}}" ;;
-    system:systemd) printf '%s' "$MOCK_SYS_SERVICE_DIR" ;;
-    *) die "unexpected service_dir $1:$2" ;;
-  esac
-}}
-cli_link_path() {{
-  case "$1" in
-    user) printf '%s/.local/bin/clashtui' "$HOME" ;;
-    system) printf '%s/clashtui' "$MOCK_SYS_BIN_DIR" ;;
-  esac
-}}
-create_system_account() {{ :; }}
-fix_config_permissions() {{ :; }}
-need_group_relogin() {{ return 1; }}
-orig_remove_service=$(declare -f remove_service)
-eval "real_${{orig_remove_service}}"
-remove_service() {{
-  if [ "$3" = system ]; then
-    rm -f -- "$4/$(service_filename "$1" "$2")"
-  else
-    real_remove_service "$@"
-  fi
-}}
-main "$@"
-"#,
-                installer.display()
-            ),
-        );
-
         let path_env = format!(
             "{}:{}",
             stubs.display(),
@@ -198,7 +144,8 @@ main "$@"
 
         Self {
             dir,
-            cancel: AtomicBool::new(false),
+            installer,
+            harness,
             contrib,
             home,
             xdg_cfg,
@@ -208,7 +155,6 @@ main "$@"
             sys_service_dir,
             sys_bin_dir,
             curl_log,
-            wrapper,
             stubs,
             path_env,
             path_with_prebins,
@@ -231,59 +177,33 @@ main "$@"
         let _ = std::fs::remove_file(&self.curl_log);
     }
 
-    fn run(&self, args: &[&str], dl_ver: &str) -> ProcessOutput {
-        let mut cmd_args = vec![self.wrapper.as_os_str().to_os_string()];
-        cmd_args.extend(args.iter().map(OsString::from));
-        crate::command::run(
-            CommandSpec {
-                program: "bash".into(),
-                args: cmd_args,
-                cwd: Some(self.dir.to_path_buf()),
-                envs: vec![
-                    ("PATH".into(), self.path_with_prebins.clone().into()),
-                    ("HOME".into(), self.home.as_os_str().to_os_string()),
-                    (
-                        "XDG_CONFIG_HOME".into(),
-                        self.xdg_cfg.as_os_str().to_os_string(),
-                    ),
-                    (
-                        "MOCK_SYS_DIR".into(),
-                        self.sys_install.as_os_str().to_os_string(),
-                    ),
-                    (
-                        "MOCK_SYS_SERVICE_DIR".into(),
-                        self.sys_service_dir.as_os_str().to_os_string(),
-                    ),
-                    (
-                        "MOCK_SYS_BIN_DIR".into(),
-                        self.sys_bin_dir.as_os_str().to_os_string(),
-                    ),
-                    (
-                        "MOCK_CURL_LOG".into(),
-                        self.curl_log.as_os_str().to_os_string(),
-                    ),
-                    ("MOCK_DL_VER".into(), dl_ver.into()),
-                ],
-                stdin: Input::Closed,
-                output: capture_mode(),
-                timeout: Some(Duration::from_secs(15)),
-                keep_children_on_success: false,
-            },
-            &self.cancel,
-        )
-        .unwrap()
+    fn run(&self, args: &[&str], dl_ver: &str) -> Output {
+        let mut cmd = Command::new("bash");
+        cmd.arg(&self.harness)
+            .arg(&self.installer)
+            .args(args)
+            .current_dir(self.dir.to_path_buf())
+            .env("PATH", &self.path_with_prebins)
+            .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", &self.xdg_cfg)
+            .env("MOCK_SYS_DIR", &self.sys_install)
+            .env("MOCK_SYS_SERVICE_DIR", &self.sys_service_dir)
+            .env("MOCK_SYS_BIN_DIR", &self.sys_bin_dir)
+            .env("MOCK_CURL_LOG", &self.curl_log)
+            .env("MOCK_DL_VER", dl_ver);
+        run_command(&mut cmd, Duration::from_secs(15))
     }
 
     fn assert_ok(&self, args: &[&str], dl_ver: &str) -> String {
         let out = self.run(args, dl_ver);
-        let stderr = String::from_utf8_lossy(&out.captured.stderr).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         assert_eq!(out.status.code(), Some(0), "args={args:?} stderr={stderr}");
         stderr
     }
 
     fn assert_err(&self, args: &[&str], expected_stderr: &str) {
         let out = self.run(args, "v2");
-        let stderr = String::from_utf8_lossy(&out.captured.stderr);
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert_ne!(
             out.status.code(),
             Some(0),
@@ -673,7 +593,6 @@ fn unix_installer_handles_dual_scope_detection_and_partial_or_full_uninstall() {
 #[test]
 fn unix_installer_resolves_sbin_account_tools_and_group_relogin() {
     let h = UnixInstallerHarness::new("installer-sbin");
-    let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("installs/install");
 
     let isolated_bin = h.dir.join("isolated-bin");
     let debian_sbin = h.dir.join("debian-sbin");
@@ -718,41 +637,23 @@ fi
         );
     }
 
-    let run_acct_snippet = |snippet: &str, envs: &[(&str, &str)]| -> ProcessOutput {
-        let mut full_envs = vec![
-            ("PATH".into(), h.path_env.clone().into()),
-            (
-                "MOCK_ISOLATED_BIN".into(),
-                isolated_bin.as_os_str().to_os_string(),
-            ),
-            ("USER".into(), "johan".into()),
-            ("SUDO_USER".into(), "".into()),
-            ("MOCK_ACCT_LOG".into(), acct_log.as_os_str().to_os_string()),
-        ];
+    let run_acct_snippet = |snippet: &str, envs: &[(&str, &str)]| -> Output {
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c")
+            .arg(format!(
+                "set -eEuo pipefail\nsource \"{}\"\nPATH=\"$MOCK_ISOLATED_BIN\"\n{snippet}\n",
+                h.installer.display()
+            ))
+            .current_dir(h.dir.to_path_buf())
+            .env("PATH", &h.path_env)
+            .env("MOCK_ISOLATED_BIN", &isolated_bin)
+            .env("USER", "johan")
+            .env("SUDO_USER", "")
+            .env("MOCK_ACCT_LOG", &acct_log);
         for (k, v) in envs {
-            full_envs.push(((*k).into(), (*v).into()));
+            cmd.env(k, v);
         }
-        crate::command::run(
-            CommandSpec {
-                program: "bash".into(),
-                args: vec![
-                    "-c".into(),
-                    format!(
-                        "set -eEuo pipefail\nsource \"{}\"\nPATH=\"$MOCK_ISOLATED_BIN\"\n{snippet}\n",
-                        installer.display()
-                    )
-                    .into(),
-                ],
-                cwd: Some(h.dir.to_path_buf()),
-                envs: full_envs,
-                stdin: Input::Closed,
-                output: capture_mode(),
-                timeout: Some(Duration::from_secs(15)),
-                keep_children_on_success: false,
-            },
-            &h.cancel,
-        )
-        .unwrap()
+        run_command(&mut cmd, Duration::from_secs(15))
     };
 
     for (sbin_dir, acct_exists, groups, expected) in [
@@ -792,7 +693,7 @@ fi
             res.status.code(),
             Some(0),
             "sbin stderr: {}",
-            String::from_utf8_lossy(&res.captured.stderr)
+            String::from_utf8_lossy(&res.stderr)
         );
         match expected {
             Some(expected_log) => {
@@ -814,7 +715,7 @@ MOCK_EUID=0 SUDO_USER=johan need_group_relogin mihomo false || printf 'root_exis
     );
     assert_eq!(relogin.status.code(), Some(0));
     assert_eq!(
-        String::from_utf8_lossy(&relogin.captured.stdout),
+        String::from_utf8_lossy(&relogin.stdout),
         "nonroot_missing=yes\nnonroot_present=no\nroot_added=yes\nroot_existing=no\n"
     );
 }
