@@ -1,134 +1,57 @@
-# Clashtui 使用指南
+# ClashTui 使用指南
 
-Clashtui 是一个终端工具，用于管理 Mihomo（Clash.Meta）和 sing-box 代理核心。你可以在一个简洁的界面里切换节点、更新订阅、查看连接状态和控制服务启停。
+ClashTui 是管理 **Mihomo**（Clash.Meta）与 **sing-box** 代理核心的终端界面（TUI）与命令行工具，支持切换节点、更新订阅、查看连接与日志以及控制核心服务。
 
-## 获取与安装
+## 安装与首次启动
 
-从 [GitHub Releases](https://github.com/JohanChane/clashtui/releases) 下载对应平台的二进制文件（如 `clashtui-linux-amd64`），解压后放到 `PATH` 目录即可：
-
-```sh
-chmod +x clashtui
-sudo mv clashtui /usr/local/bin/
-```
-
-## 启动
+使用 [README — 安装](../README_ZH.md#安装) 中的一键脚本安装 ClashTui、代理核心、内置脚本与模板；手动部署各组件见[手动安装](install_manually_zh.md)。
 
 ```sh
 clashtui
 ```
 
-第一次运行会在 `~/.config/clashtui`（Windows 为 `%APPDATA%\clashtui`）下初始化配置目录。启动 TUI、执行 `clashtui service`，或通过 `clashtui profile select --name` / `clashtui profile update` 应用激活配置时，均需存在合法的 `scripts.json`（且为 `mihomo` 与 `sing-box` 均配置 `status_core`；官方安装脚本会自动生成，手动部署可从 `contrib/scripts/` 复制）。
+1. 按 `2` 进入 `Files`，按 `i` 导入订阅并按 `Enter` 激活（默认使用 `mihomo`；若需改用 `sing-box`，先按 `7` 进入 `CoreSrvCtl` 选择 `Switch Core`，退出后重新运行 `clashtui`）。
+2. 按 `7` 进入 `CoreSrvCtl` 启动核心服务（Windows 需先在菜单中通过 `nssm` 安装服务），按需将**其中一个**核心设为开机自启。
+3. 按 `3` 进入 `Proxies` 测速并切换节点。
 
-### 指定配置目录
+### 配置目录与启动条件
 
-可以用 `--config-dir` 参数（支持 `--config-dir /my/config/path` 与 `--config-dir=/my/config/path`）或 `CLASHTUI_CONFIG_DIR` 环境变量指定其他目录：
-
-```sh
-clashtui --config-dir /my/config/path
-```
-
-如果可执行文件同目录下存在 `data/` 子目录，会自动使用它（便携模式，适合放 U 盘）。
+- **默认配置目录（`CONFIG_ROOT`）**：Linux / macOS 为 `${XDG_CONFIG_HOME:-~/.config}/clashtui`；Windows 为 `%APPDATA%\clashtui`。
+- **自定义或便携目录**：传入 `--config-dir <DIR>`（或 `--config-dir=<DIR>`）、设置环境变量 `CLASHTUI_CONFIG_DIR`，或在 `clashtui` 可执行文件同级创建 `data/` 目录（便携模式）。
+- **`scripts.json` 校验**：启动 TUI、执行 `clashtui service`，或通过 `clashtui profile select --name` / `clashtui profile update` 应用当前激活订阅时，`CONFIG_ROOT/scripts.json` 必须存在且同时为 `mihomo` 与 `sing-box` 定义 `status_core`（安装脚本会自动生成）。
 
 ## TUI 界面
 
-进入 TUI 后，顶部会显示一排标签页，底部有提示栏。
-
 ### 标签页
 
-| 按键 | 标签页 | 做什么 |
-|------|--------|--------|
-| `1` | Status | 查看核心状态：上行/下行速率、内存、运行时间 |
-| `2` | Files | 管理订阅（Profile）和模板 |
-| `3` | Proxies | 切换代理节点、查看延迟、管理代理组 |
-| `4` | Connections | 查看当前所有连接，可关闭单个或全部连接 |
-| `5` | Logs | 实时查看核心日志 |
-| `6` | Settings | 修改当前运行内核的运行时设置 |
-| `7` | CoreSrvCtl | 控制核心服务：启动、停止、重启、自启设置 |
+| 按键 | 标签页 | 功能 |
+|------|--------|------|
+| `1` | Status | 查看上/下行实时速率、内存占用与运行时长 |
+| `2` | Files | 管理 `Profile` 订阅与 `Template` 模板（`u` 更新选中，`U` 更新全部，`y s` 复制订阅链接，`y p` 复制路径） |
+| `3` | Proxies | 切换节点、测试延迟、按延迟/名称排序分组 |
+| `4` | Connections | 查看活动连接，关闭单条或全部连接 |
+| `5` | Logs | 实时查看核心日志（`p` 暂停/恢复，`c` 清空缓冲并保留当前过滤词；暂停或切到其他页时自动断开空闲 WebSocket，恢复后不补发暂停期间日志） |
+| `6` | Settings | 修改运行中核心的模式、TUN 等实时参数 |
+| `7` | CoreSrvCtl | 启动、停止、重启核心服务，开关自启，执行自定义脚本或 `Switch Core` |
 
-### 快捷键
+### 全局快捷键
 
-**全局（所有页面生效）：**
+在任意页面按 `?` 可查看当前上下文的全部快捷键。
 
 | 快捷键 | 功能 |
 |--------|------|
-| `1` ~ `7` | 跳到对应标签页 |
-| `Tab` / `Shift-Tab` | 下一个 / 上一个标签页 |
+| `1` ~ `7` | 切换到对应标签页（无论是否改绑，顶部标签栏始终显示固定序号 `1`~`7`） |
+| `Tab` / `Shift-Tab` | 下一个 / 上一个标签页（首尾循环） |
 | `q` 或 `Ctrl-c` | 退出 |
-| `?` | 显示快捷键帮助 |
-| `Ctrl-g` 再按 `c` | 打开 ClashTui 核心目录（`~/.config/clashtui/{mihomo,sing-box}`） |
-| `Ctrl-g` 再按 `m` | 打开核心配置目录（`config.yaml` 中的 `config_dir`） |
-| `Ctrl-g` 再按 `f` | 启动/重启核心服务 |
-| `Ctrl-g` 再按 `t` | 关闭所有连接 |
+| `?` | 打开快捷键帮助面板 |
+| `Ctrl-g` 再按 `c` | 打开 ClashTui 核心目录（`CONFIG_ROOT/{mihomo,sing-box}`） |
+| `Ctrl-g` 再按 `m` | 打开运行中核心的 `config_dir`（取自 `config.yaml`） |
+| `Ctrl-g` 再按 `f` | 启动或重启当前核心服务 |
+| `Ctrl-g` 再按 `t` | 关闭当前核心的所有连接 |
 
-> 其他页面内的快捷键在各标签页中按 `?` 查看。
+### 自定义按键（`keymap.yaml`）
 
-日志页的 `p` 用于暂停或恢复记录。暂停或切换到其他标签页时会自动断开空闲 WebSocket，恢复捕获后不会补发暂停期间的日志；按 `c` 清空缓冲时会保留当前生效的过滤词。
-
-### 自定义按键
-
-在配置目录的 `keymap.yaml` 中使用 `on / action / desc` 列表格式。Linux 默认路径为 `~/.config/clashtui/keymap.yaml`。只需写需要修改的绑定，未配置的页面和按键继续使用内置默认值。
-
-```yaml
-logs:
-  - on: "x"
-    action: Clear
-    desc: 清空日志
-  - on: ["g", "e"]
-    action: GoBottom
-    desc: 跳到末尾
-  - on: "<C-j>"
-    action: MoveDown
-
-file:
-  profile:
-    - on: "e"
-      action: Edit
-      desc: 编辑配置
-```
-
-- `on`：单键字符串，或包含两个键的列表。修饰键组合算一个键，例如 `["<C-g>", "c"]`；双键不能写成 `"gg"`。
-- 按键记法：`"j"`、`"G"`、`"<Enter>"`、`"<Up>"`、`"<F1>"`；`C-`、`A-`、`S-`、`D-` 分别表示 Ctrl、Alt、Shift、Super。ASCII 大写字母表示 Shift，`"<S-g>"` 与 `"G"` 相同。
-- 普通字符直接写；尖括号用于命名键或修饰键组合。`<S>` 无效，大写 S 写 `S` 或 `<S-s>`；单独按 Shift 不能绑定。
-- `action`：当前页面的动作。使用平铺名称，例如文件页面的 `Edit`、代理页面的 `SortByDelay`；`action: null` 表示解绑。`desc` 可选，用于 `?` 帮助面板；省略时使用动作的默认说明。
-- 相同完整按键序列会替换默认绑定；给同一动作增加新键不会自动删除原键。
-
-按键限制：
-
-- 按终端实际报告的字符和修饰键匹配，保留数字、标点、空格、非 ASCII 字母上的 Shift。`<S-1>`、`1`、`!` 是三个不同绑定，互不覆盖；程序不换算键盘布局。
-- 直接绑定生成的字符，Help 使用 `?`。Windows 原生输入后端报告仅带 Shift 的非空白、非控制字符时，先在全局与当前页面的有效按键映射中精确匹配绑定或组合键前缀；未定义时，才以相同字符去掉 Shift 重试。例如 `Char('?') + Shift` 可匹配 `?`，`Char('/') + Shift` 可匹配 `/`，不会猜成 `?`。显式 Shift 绑定仍独立且优先。Ctrl/Alt/Super 组合、空白和命名键不使用此回退。
-- 显式 `action: null` 也会阻止对应按键或组合键的回退。禁用的组合键若没有同首键的有效绑定，会在首键处阻止回退，不弹出 Which 面板。解绑后仍可将该键改为有效组合键或交给其他作用域使用，有效精确绑定优先。等待第二键时只查找已选分支，先精确匹配，再尝试字符回退；未匹配则取消组合键。
-- macOS/Linux 保持精确匹配，并向支持 Kitty 协议的终端请求键盘消歧。`<S-Space>` 与 `<Space>` 可分别配置，但终端必须报告区别才能分别触发；传统终端也可能无法区分 Ctrl+i 与 Tab、Ctrl+m 与 Enter 等组合。
-
-用 `action: null` 取消某个默认绑定。例如将默认单键 `j` 改为双键 `jj`：
-
-```yaml
-logs:
-  - on: "j"
-    action: null
-  - on: ["j", "j"]
-    action: MoveDown
-```
-
-支持 `app`、`connections`、`proxies`、`srvctl`、`settings`、`logs`、`file.profile`、`file.template`。其中 `file.profile` 和 `file.template` 使用上例的 YAML 嵌套结构。`app` 用于全局快捷键，默认的数字切页、Tab、`q`、`?` 和 `<C-g>` 双键均可修改；同时检查同一 scope 内的冲突，以及每个页面与 `app` 的冲突；不同页面之间可以复用按键。
-
-重复绑定以及单键与双键的前缀冲突（如 `d` 和 `dd`）会阻止启动并显示错误。全局与页面的完整序列相同（如双方都绑定 `gg`），或者一方的单键是另一方的双键前缀，也会报错；错误会指出双方作用域、按键和动作。请修改其中一个绑定，或用 `action: null` 解绑。校验在默认值与用户覆盖合并后进行。`gg` 和 `ge` 仅共享前缀，可以共存。修改配置后需要重启，不支持热加载。
-
-按下双键的第一个键后，底部立即显示 **Which?** 面板，列出可接着按的键和对应说明（优先使用自定义 `desc`）。候选按键排序显示；文件页面使用当前获得焦点的 profile 或 template 配置。按第二键执行后面板关闭；按 Esc 或无匹配键取消，该次输入不会触发其他快捷键。因此普通 `<Esc>` 不能作为双键的第二键。等待第二键时，`q`、`?`、Tab 等也按当前双键处理；取消后再按才执行其单键功能。终端较窄时使用单列，空间不足时显示未展示的候选数量。
-
-默认全局 `<C-g>` 快捷键在所有页面生效。先按 Ctrl+g，which panel 显示下列第二键：
-
-| 第二键 | 动作 |
-|---|---|
-| `c` | 打开 ClashTui 核心目录（`~/.config/clashtui/{mihomo,sing-box}`） |
-| `m` | 打开核心配置目录（`config.yaml` 中的 `config_dir`） |
-| `f` | 启动/重启当前核心服务 |
-| `t` | 关闭当前核心的所有连接 |
-
-编辑文件和打开目录分别使用 `scripts.json` 的 `edit_file`、`open_dir`，默认调用系统关联程序；配置 `nvim`、`yazi` 等终端工具见[自定义文件编辑器与目录浏览器（`scripts.json`）](#自定义文件编辑器与目录浏览器scriptsjson)，完整说明见[编辑文件与打开目录](script/files_clipboard_zh.md#编辑文件与打开目录)。全局与页面双键可以共享首键：例如 `app` 的 `gp` 与页面的 `gg` 同时有效，Which 面板合并显示双方候选，第二键决定执行哪个动作。应用会为每个页面和文件面板预先合成有效绑定表；执行、Which 和帮助都使用这份表。标签栏始终显示位置序号（1、2、3……），修改或取消切页快捷键不会改变序号。冲突配置在启动时拒绝，不会静默覆盖。等待第二键期间，不会再启动新的双键；Esc 或无匹配键取消双方候选，并消费该次输入。输入框和确认弹窗仍优先处理输入。
-
-帮助面板中可启动全局双键，此时只使用全局候选。帮助内容超出屏幕时，使用 ↑/↓ 或 `j`/`k` 滚动，PageUp/PageDown 翻页，Home/End 跳到首尾；Esc 或其他非滚动按键关闭面板。窄终端使用单列显示。
-
-通过 `app` 自定义全局绑定，合并和解绑规则与页面相同。例如把重启键从 `<C-g> f` 改为 `<C-g> r`，并增加 F1 帮助键：
+在 `CONFIG_ROOT/keymap.yaml` 中只需编写要修改的按键（文件缺失、为空或 `{}` 时使用内置默认按键；完整参考见 [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml)）。修改后需重启 `clashtui` 生效。
 
 ```yaml
 app:
@@ -139,299 +62,216 @@ app:
     action: null
   - on: "<F1>"
     action: Help
+
+logs:
+  - on: "j"
+    action: null
+  - on: ["j", "j"]
+    action: MoveDown
+  - on: "x"
+    action: Clear
+    desc: 清空日志
+
+file:
+  profile:
+    - on: "e"
+      action: Edit
 ```
 
-可用动作：`OpenClashtuiCoreDir`、`OpenCoreConfigDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Help`、`TabNext`、`TabPrev`，以及按页面命名的 `TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。全部使用平铺名称；不支持 shell 命令和动作参数。帮助面板和 which panel 会显示修改后的绑定及说明。
-
-`TabNext` 切换到下一个页面（默认 `<Tab>`）；`TabPrev` 切换到上一个页面（默认 `<S-Tab>`）。两者均在首尾循环，可在 `app` 中修改或解绑。
-
-可以在顶层 `mihomo:` 或 `sing-box:` 下放置同样的页面配置。当前核心的页面配置会替换对应的公共页面配置，然后与内置默认值合并。
-
-仅支持上述列表格式。旧的结构化 Key 映射、`common/submap`、`files/profile` 顶层路径以及嵌套动作（如 `action: { Action: Edit }`）不再支持；请改为 `file.profile` 嵌套页面和 `action: Edit` 这样的平铺动作名。
-
-完整参考见 [`default_keymap.yaml`](../contrib/default_configs/default_keymap.yaml)。文件不存在、为空或内容为 `{}` 时，使用默认按键。
-
-File → Profile 面板中，按 `u`（`Update`）更新当前选中 Profile，按 `U`（`UpdateAll`）一键更新全部 Profile，用 `y s`（`CopySubscription`）复制选中 Profile 的订阅 URL，用 `y p`（`CopyPath`）复制选中 Profile/Template 的路径。脚本配置见[复制到剪贴板](script/files_clipboard_zh.md#复制到剪贴板)。
+- **作用域**：支持 `app`（全局）、`connections`、`proxies`、`srvctl`、`settings`、`logs`，以及嵌套的 `file.profile` / `file.template`。也可将同样结构放在顶层 `mihomo:` 或 `sing-box:` 下（当前核心的页面配置会先替换公共同名页面配置，再与默认值合并）。仅支持此列表格式。
+- **按键语法（`on`）**：单键字符串（`"j"`、`"G"`、`"?"`、`"<Enter>"`、`"<Up>"`、`"<F1>"`）或双键列表（`["g", "e"]`、`["<C-g>", "c"]`，不能写成 `"gg"`）。`C-`、`A-`、`S-`、`D-` 分别代表 Ctrl、Alt、Shift、Super。普通字符直接写，`<...>` 仅用于命名键或修饰组合（`<S>` 无效，不能单独绑定 Shift，`"G"` 等价于 `"<S-g>"`）。
+- **动作（`action` 与 `desc`）**：使用平铺动作名（不支持 shell 命令或参数）。`action: null` 解绑指定按键序列；相同完整序列覆盖默认绑定，为同一动作新增按键不会自动移除原默认键。可选 `desc` 用于覆盖 `?` 帮助与 **Which?** 面板中的说明。
+- **全局（`app`）可用动作**：`OpenClashtuiCoreDir`、`OpenCoreConfigDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Help`、`TabNext`、`TabPrev`、`TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。
+- **双键、Which? 与帮助面板**：
+  - 按下双键首键后，底部弹出 **Which?** 面板（全局与当前页共享首键如 `gp` 与 `gg` 时合并展示候选）。按 `Esc` 或无匹配键会取消并消费该次输入（`<Esc>` 不能作为第二键；等待第二键期间，`q`、`?`、`Tab` 均按双键分支处理）。输入框和确认弹窗优先接管按键。
+  - `?` 帮助面板内也可触发全局双键（仅匹配全局候选）；内容超屏时用 `↑`/`↓` 或 `j`/`k`、`PageUp`/`PageDown`、`Home`/`End` 滚动，按 `Esc` 或其他非滚动键关闭。终端较窄或较矮时自动切为单列并提示隐藏候选数。
+- **冲突检测与平台匹配规则**：
+  - 启动时拒绝同作用域内、以及 `app` 与任意页面之间的重复完整序列或“单键与双键前缀重叠”（如 `d` 与 `dd`），报错会指明双方作用域、按键和动作；不同页面间可复用按键，多键序列可共享前缀（如 `gg` 与 `ge`）。
+  - 按终端上报的字符和修饰键匹配，不换算键盘布局（`<S-1>`、`1`、`!` 互不覆盖）。Linux / macOS 精确匹配（支持 Kitty 键盘消歧协议；传统终端可能无法区分 `Ctrl+i` 与 `Tab`、`Ctrl+m` 与 `Enter`）。Windows 原生输入对仅带 Shift 的非空白、非控制字符先做精确匹配（显式 `action: null` 同样阻止回退，无有效同首键分支的解绑双键也不会弹出 Which），未定义时才去掉 Shift 重试（如 `Char('?') + Shift` 可匹配 `?`，`Char('/') + Shift` 只匹配 `/` 而不会猜成 `?`）。详见[按键事件与冲突检测设计](feature_design/keymap_zh.md)。
 
 ## 命令行模式
 
-不进入 TUI 也可以用命令操作，适合写脚本或自动化。
-
-### 管理订阅（Profile）
+无需进入 TUI，适合脚本与 `cron` 定时任务（完整参数及 `--generate-shell-completion` 补全生成见 `clashtui --help`）：
 
 ```sh
-# 查看当前使用的订阅
-clashtui profile select
+# 订阅管理（Profile）
+clashtui profile select                              # 查看当前激活订阅
+clashtui profile list [--name-only] [--type file|url|template]
+clashtui profile select --name "我的订阅"             # 切换激活订阅
+clashtui profile update --name "我的订阅"             # 更新指定订阅
+clashtui profile update --all [--with-proxy] [--type url]
+clashtui profile update --all --without-proxyprovider # 将 proxy-providers 内联渲染（仅 Mihomo，不改数据库）
 
-# 列出所有订阅
-clashtui profile list
+# 代理模式（支持 Mihomo 及自定义 sing-box clash_mode）
+clashtui mode                                        # 查看当前模式
+clashtui mode rule                                   # 切换模式（如 rule / global / direct）
 
-# 只显示名称
-clashtui profile list --name-only
-
-# 按类型筛选：file / url / template
-clashtui profile list --type url
-
-# 切换到指定订阅
-clashtui profile select --name 我的订阅
-
-# 更新当前订阅
-clashtui profile update --name 我的订阅
-
-# 更新全部订阅（包含当前使用的）
-clashtui profile update --all
-
-# 更新时走代理
-clashtui profile update --all --with-proxy
-```
-
-通过上面的命令, 可以结合 [cron](https://wiki.archlinuxcn.org/wiki/Cron) 定时更新 profiles。
-
-### 切换模式
-
-```sh
-# 查看当前模式
-clashtui mode
-
-# 设置为规则模式
-clashtui mode rule
-
-# 设置为全局
-clashtui mode global
-
-# 设置为直连
-clashtui mode direct
-```
-
-### 控制服务
-
-```sh
-# 启动服务
-clashtui service start
-
-# 停止服务
-clashtui service stop
-
-# 硬重启（通过 scripts.json 的 restart_core）
-clashtui service restart
-
-# 软重启（通过 API 重载当前配置，不重启进程）
-clashtui service restart --soft
-
-# 重载运行中的服务配置
-clashtui service reload
-
-# 查看当前核心服务状态
+# 核心服务
 clashtui service status
+clashtui service start
+clashtui service stop
+clashtui service restart                             # 硬重启（调用 scripts.json 的 restart_core）
+clashtui service restart --soft                      # 软重启（调用 Mihomo POST /restart 接口）
+clashtui service reload                              # 重载运行中服务的配置
 ```
 
-### 升级二进制程序
+## 升级与日常维护
 
-升级 ClashTui 与代理核心二进制文件请使用官方安装脚本的升级模式：
+### 升级程序
 
 ```sh
-# Linux / macOS
-bash installs/install --upgrade --yes
+# Linux / macOS：升级 ClashTui 与已安装的核心（用户模式无需 sudo -v）
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade -y
+
+# 仅升级 ClashTui，保留现有核心二进制
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --no-core-upgrade -y
+
+# 升级到含预发布版在内的最新 release
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --prerelease -y
 ```
 
 ```powershell
-# Windows (PowerShell)
-.\installs\install.ps1 -Upgrade -NoPrompt
+# Windows：升级 ClashTui 与已安装的核心（自定义目录加 -InstallDir 'D:\Tools\ClashTui'）
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -y"
+
+# 仅升级 ClashTui，保留现有核心二进制
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoCoreUpgrade -y"
+
+# 升级到含预发布版在内的最新 release
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -Prerelease -y"
 ```
+
+- **自动识别**：未传 `--is-user` 或 `--core` / `-Core` 时，脚本自动沿用唯一的 Unix 系统/用户安装目录（两处同时存在时需传 `--is-user` 指定用户目录）或 Windows 默认的 `%LOCALAPPDATA%\ClashTui`（自定义目录需传 `-InstallDir`，若 `config.yaml` 指向其他目录则预检直接报错退出），并只升级其中已安装的核心。
+- **版本对应**：`clashtui` 与 `contrib.tar.gz` 始终使用同一 release 标签（`--version <tag>` / `-Version <tag>` 可固定标签，与 `--prerelease` / `-Prerelease` 互斥）；升级的核心始终获取各自上游最新正式版。
+- **服务重启与文件锁**：Linux / macOS 升级核心后执行 `clashtui service restart` 加载新二进制。Windows 升级前请先退出 `clashtui` 界面；运行中的核心服务（`clashtui_mihomo` / `clashtui_singbox`）会在下载阶段保持运行，并在核心二进制或 `rules-dat` 更新落盘时自动重启。
+
+### 配置保留与重置
+
+重装或升级会同步更新内置脚本 `scripts/*`（及 Unix 服务单元），默认保留现有的 `config.yaml`、`scripts.json`、运行中的核心配置、`core_override_config.*`、`template_proxy_providers.yaml` 及 `templates/*`。
+
+传入 `--reset-config`（Windows 为 `-ResetConfig`；单独运行可保留现有二进制仅恢复默认配置，也可与 `--upgrade` / `-Upgrade` 组合使用）可将 `config.yaml`、`scripts.json`、核心配置与 `core_override_config.*` 重置为安装默认值：
+
+```sh
+# Linux / macOS（用户模式无需 sudo -v）
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --reset-config -y
+```
+
+```powershell
+# Windows（自定义目录加 -InstallDir 'D:\Tools\ClashTui'）
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -ResetConfig -y"
+```
+
+被覆盖的内置脚本和被重置的配置文件若内容有变，会先备份为 `<文件名>.bak.N`（内容相同不重复备份）。`profiles/`、`templates/`、`template_proxy_providers.yaml`、`clashtui.db`、`keymap.yaml` 与 `theme.yaml` 不会被覆盖。
+
+### 卸载
+
+卸载会停止并移除所选核心服务与二进制程序，同时保留配置、备份、日志及 Unix 系统账号：
+
+```sh
+# Linux / macOS（用户模式无需 sudo -v；系统与用户目录同时安装过时，加 --is-user 指定卸载用户目录）
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -u -y
+```
+
+```powershell
+# Windows（已注册核心服务时需以管理员身份运行 PowerShell；自定义目录加 -InstallDir）
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -u -y"
+```
+
+### 本地仓库与进阶参数
+
+在克隆的本地仓库中可直接运行 `bash installs/install [OPTIONS]` 或 `.\installs\install.ps1 [OPTIONS]`（完整说明见 `--help` / `-Help`）：
+
+- **`contrib` 资源选择顺序**：`--contrib-dir <PATH>` / `-ContribDir <PATH>`（须含 `scripts/`、`default_configs/`、`templates/`，缺失或不完整直接报错不回退） → 脚本同级 `./contrib` 或上级 `../contrib`（仅默认 `latest` 且未传 `--prerelease` 时生效） → 对应 release 的 `contrib.tar.gz`。
+- **服务管理器与仓库指定**：Unix 可用 `--service-controller auto-detect|systemd|openrc|launchd` 指定服务后端（OpenRC 用户服务写入 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`，无需 `sudo`）；`--repo <owner/repo>` / `-Repo <owner/repo>` 可更换 ClashTui 下载仓库。
 
 ## 订阅（Profile）类型
 
-Clashtui 支持三种订阅方式：
+订阅原始文件存放在 `CONFIG_ROOT/<core>/profiles/` 下，不受 override 修改；仅在切换或更新激活订阅、写出 `<install_dir>/<core>/config/config.*` 时才会深合并 `core_override_config.*`。
 
-### 1. File 订阅
+1. **File**：直接引用本地 YAML（Mihomo）或 JSON（sing-box）配置文件。
+2. **URL**：关联远程订阅链接，更新时同步拉取其引用的 `proxy-providers` 资源。
+3. **Template**：用模板定义 DNS、路由和入站骨架（`mihomo/templates/` 内置 `generic_tpl.yaml`、`generic_tpl_with_filter.yaml`；`sing-box/templates/` 内置 1.14+ `tun_common_tpl.json`、`tun_bypass_tpl.json`），结合 `template_proxy_providers.yaml` 中的订阅地址，将 `${PPG.分组名}` 等占位符自动展开为完整配置。
 
-直接选择一个本地的 YAML（Mihomo）或 JSON（sing-box）配置文件作为订阅。文件不会丢失，Clashtui 只在其基础上做覆盖。
+## 配置文件参考
 
-### 2. URL 订阅
+### 配置目录结构（`CONFIG_ROOT`）
 
-输入一个代理订阅链接，Clashtui 会自动下载并追踪更新。更新时会同步下载 proxy-provider 中的资源。
+```text
+~/.config/clashtui/                 # Windows 为 %APPDATA%\clashtui
+├── clashtui.db                     # 当前核心类型、订阅列表与选中状态
+├── clashtui.log                    # 运行日志
+├── config.yaml                     # 核心路径、服务名与请求超时
+├── scripts.json                    # 必需：服务、剪贴板、编辑器与目录打开命令
+├── scripts/                        # 内置平台辅助脚本
+├── keymap.yaml                     # 自定义快捷键（可选）
+├── theme.yaml                      # 自定义主题配色（可选）
+├── mihomo/
+│   ├── core_override_config.yaml
+│   ├── profiles/
+│   ├── templates/
+│   └── template_proxy_providers.yaml
+└── sing-box/
+    ├── core_override_config.json
+    ├── profiles/
+    ├── templates/
+    ├── proxy-providers/            # 模板订阅节点缓存（按需自动生成）
+    └── template_proxy_providers.yaml
+```
 
-### 3. Template 订阅
-
-最灵活的方式。你写一个模板文件，里面定义好 DNS、路由规则、inbounds 等骨架，然后用 `template_proxy_providers.yaml` 管理各组代理节点。
-
-**Template 工作原理：**
-
-- 模板放在 `mihomo/templates/`（内置：`generic_tpl.yaml`、`generic_tpl_with_filter.yaml`）或 `sing-box/templates/`（内置 1.14+：`tun_common_tpl.json`、`tun_bypass_tpl.json`）目录
-- 节点分组定义在 `template_proxy_providers.yaml` 中
-- 模板中用 `${PPG.分组名}` 等变量引用节点
-- Clashtui 自动将变量展开为具体的代理，生成最终配置文件
-
-一个简单例子——在 Files 标签页中添加一个 Template 类型的 Profile，选择对应的模板文件和 proxy-provider 分组，Clashtui 会自动合成最终可用的配置。
-
-## 配置文件说明
-
-### config.yaml
-
-Clashtui 的主配置，定义核心路径和服务名称：
+### `config.yaml`
 
 ```yaml
 mihomo:
   core:
-    config_dir: /opt/clashtui/mihomo/config     # 核心配置目录
-    bin_path: /opt/clashtui/mihomo/mihomo       # 核心程序路径
-    config_path: /opt/clashtui/mihomo/config/config.yaml  # 最终配置文件路径
+    config_dir: /opt/clashtui/mihomo/config
+    bin_path: /opt/clashtui/mihomo/mihomo
+    config_path: /opt/clashtui/mihomo/config/config.yaml
   core_service:
-    service_name: clashtui_mihomo                # systemd 服务名
+    service_name: clashtui_mihomo
 sing-box:
   core:
-    bin_path: /opt/clashtui/sing-box/sing-box
     config_dir: /opt/clashtui/sing-box/config
+    bin_path: /opt/clashtui/sing-box/sing-box
     config_path: /opt/clashtui/sing-box/config/config.json
   core_service:
     service_name: clashtui_singbox
 timeout: null
 ```
 
-### core_override_config.yaml
+### `core_override_config.yaml` 与 `core_override_config.json`
 
-切换 Mihomo 订阅时，该文件会与订阅配置进行**递归深合并**（Mapping 递归合并、Sequence 整体替换、标量直接覆盖）。
+双核心均对激活配置做递归深合并：**对象 / Mapping** 递归合并（override 同名字段覆盖，原订阅独有字段保留），**数组 / Sequence** 整体替换，**标量**直接覆盖。
 
-```yaml
-mixed-port: 7890
-allow-lan: false
-mode: Rule
-log-level: info
-```
+- **Mihomo（`mihomo/core_override_config.yaml`）**：常用于固定 `mixed-port: 7890`、`allow-lan: false`、`mode: Rule`、`log-level: info`。
+- **sing-box（`sing-box/core_override_config.json`）**：常用于固定 `experimental.clash_api`、`inbounds`、`log`。由于 `sing-box` 无全局 `allow-lan` 开关（`Settings` 页不显示 `Allow LAN`），开放局域网接入需将对应 `inbound` 的 `"listen"` 改为 `"0.0.0.0"`（或 `"::"`），再到 `Files`（`2`）对当前订阅按 `Enter` 重新应用。
 
-例如，无论你的订阅里写了什么端口，最终 `mixed-port` 都会是 `7890`。
+### 终端编辑器与目录浏览器（`scripts.json`）
 
-> 这是 Mihomo 专属的配置。对 sing-box，请编辑 `sing-box/core_override_config.json`。
-
-### core_override_config.json（sing-box）
-
-sing-box 使用深度合并。你只需写要覆盖的部分，其他字段保留订阅的原样。
-
-```json
-{
-  "experimental": {
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "secret": ""
-    }
-  },
-  "inbounds": [
-    {
-      "type": "mixed",
-      "tag": "mixed-in",
-      "listen": "127.0.0.1",
-      "listen_port": 7890
-    }
-  ],
-  "log": { "level": "info" }
-}
-```
-
-覆盖规则：
-- 对象：递归合并（你的字段覆盖订阅的，订阅独有的保留）
-- 数组：整体替换（你写了哪些，最终就是哪些）
-- 数字/字符串：直接覆盖
-
-> `sing-box` 没有全局 `allow-lan` 开关（`Settings` 页因此不显示 `Allow LAN`）。如需允许局域网设备接入代理，将对应 `inbound` 的 `"listen": "127.0.0.1"` 改为 `"0.0.0.0"`（或 `"::"`），再到 `File` 页按 `Enter` 重新应用当前 Profile 即可。
-
-### 自定义文件编辑器与目录浏览器（`scripts.json`）
-
-文件页的编辑操作（`e` / `E`）和全局打开目录快捷键（`<C-g> c` / `<C-g> m`）对应 `CONFIG_ROOT/scripts.json` 中的 `edit_file` 和 `open_dir` 动作（默认路径：Linux/macOS 为 `~/.config/clashtui/scripts.json`，Windows 为 `%APPDATA%\clashtui\scripts.json`），默认调用系统关联的桌面程序。
-
-如果想改用 `nvim` 编辑文件、用 `yazi` 打开目录（在无桌面环境的 SSH 终端下同样可用），保留 `"root"` 及其他动作不变，将 `actions` 数组中的 `edit_file` 和 `open_dir` 替换为：
+`Files` 页编辑操作（`e` / `E`）与打开目录快捷键（`<C-g> c` / `<C-g> m`）调用 `CONFIG_ROOT/scripts.json` 中的 `edit_file` 与 `open_dir`（默认打开系统桌面关联程序）。在 SSH 或终端工作流下改用 `nvim` 与 `yazi`（须在 `PATH` 中或填绝对路径），需将 `"mode"` 设为 `"interactive"` 并重启 `clashtui`：
 
 ```json
 {
   "id": "edit_file",
-  "cmd": {
-    "program": "nvim",
-    "args": [
-      "${path}"
-    ],
-    "mode": "interactive"
-  }
+  "cmd": { "program": "nvim", "args": ["${path}"], "mode": "interactive" }
 },
 {
   "id": "open_dir",
-  "cmd": {
-    "program": "yazi",
-    "args": [
-      "${path}"
-    ],
-    "mode": "interactive"
-  }
+  "cmd": { "program": "yazi", "args": ["${path}"], "mode": "interactive" }
 }
 ```
 
-- 必须设置 `"mode": "interactive"`，Clashtui 才会把当前终端交接给 `nvim` / `yazi`，退出后自动回到 TUI。
-- 确保 `nvim` 和 `yazi` 在 `PATH` 中，或在 `"program"` 中填写绝对路径。
-- `scripts.json` 仅在启动时读取一次，修改后需重启 Clashtui 生效。
+完整动作协议与桌面软件配置见[编辑文件与打开目录](script/files_clipboard_zh.md#编辑文件与打开目录)、[核心服务与自定义菜单](script/service_zh.md)及[配置字段参考](script/reference_zh.md)。
 
-关于桌面软件配置、路径传递规则与完整字段说明，见[编辑文件与打开目录](script/files_clipboard_zh.md#编辑文件与打开目录)和[配置字段参考](script/reference_zh.md)。
+## 权限与日志
 
-### 配置目录完整结构
-
-```
-~/.config/clashtui/
-├── clashtui.db                     # 数据库：保存订阅列表、当前选择等
-├── clashtui.log                    # 日志文件
-├── config.yaml                     # 主配置
-├── scripts.json                    # 必需：服务、剪贴板、编辑器与目录打开命令
-├── scripts/                        # 附带脚本目录
-├── keymap.yaml                     # 自定义按键（可选）
-├── theme.yaml                      # 自定义主题（可选）
-├── mihomo/
-│   ├── core_override_config.yaml   # 覆盖配置
-│   ├── profiles/                   # 下载或展开后的订阅文件
-│   ├── templates/                  # 模板文件
-│   └── template_proxy_providers.yaml  # 模板的节点分组
-└── sing-box/
-    ├── core_override_config.json
-    ├── profiles/
-    ├── templates/
-    ├── proxy-providers/            # 模板订阅节点缓存目录（按需自动创建）
-    └── template_proxy_providers.yaml
-```
-
-## 核心管理
-
-### 核心服务动作
-
-CoreSrvCtl（按 `7`）从 `CONFIG_ROOT/scripts.json` 列出当前核心的启停、重启、自启及自定义动作，并提供 `Switch Core` 用于停止当前核心并切换 `clashtui.db` 中的 `core_type`，见[核心服务与自定义菜单](script/service_zh.md)。切换核心后重启 Clashtui 即可使用新核心。
-
-Clashtui 会自动检测当前运行的核心类型是否与设置匹配。如果不匹配，会弹窗提示并阻止显示错误数据。
-
-### 文件权限（Linux）
-
-Clashtui 使用系统组权限管理核心目录的访问。启动时会自动检查 `config_dir` 下的文件权限，如需修复会提示你确认。
-
-## 日志
-
-日志写在 `<配置目录>/clashtui.log`。需要排查问题时，可以调高日志级别：
-
-```sh
-clashtui -v     # 显示更多信息
-clashtui -vv    # 显示调试信息
-```
+- **Unix 组权限**：Linux / macOS 系统安装通过系统用户组授权核心 `config_dir` 读写；ClashTui 启动时会自动自检权限并在异常时提示修复。
+- **日志排障**：日志写入 `CONFIG_ROOT/clashtui.log`，可通过 `clashtui -v`（info）或 `clashtui -vv`（debug）提高输出级别。
 
 ## 常见问题
 
-**非 is-user 模式下核心启动后无法下载规则文件？**
-非 `is-user` 安装默认会开启 TUN，可能导致核心无法下载启动时需要的文件（如 rule-set、geoip 等）。临时解决方法是：先将模式切换为 Direct（`clashtui mode direct`），等核心下载完需要的文件后，再切回原来的模式（`clashtui mode rule`）。
-
-**启动后界面上没有数据？**
-请确保 Mihomo 或 sing-box 核心已启动。到 CoreSrvCtl 标签页（按 `7`）可以启动服务。
-
-**提示 "core mismatch"？**
-说明正在运行的核心和 Clashtui 设置的不一致。到 CoreSrvCtl 标签页切换到要用的核心。Clashtui 会退出，再启动一次即可。
-
-**怎么添加订阅？**
-进入 Files 标签页（按 `2`），按 `?` 查看快捷键，默认按 `i` 导入新 Profile，输入名称与订阅 URL 或本地文件路径即可。Clashtui 会自动下载和更新。
-
-**怎么创建 sing-box 模板订阅？**
-1. 在 `sing-box/templates/` 下放一个 JSON 模板文件
-2. 在 `template_proxy_providers.yaml` 里写好你的节点分组和 URL
-3. 在 Files 标签页创建 Template 类型的 Profile，选择刚写的模板
-
-**配置目录里的 profiles 目录是做什么的？**
-存放的是你订阅的原始内容。这些文件不会被 override 配置影响——覆盖只在切换订阅、写入核心配置目录时才生效。
+- **系统模式下核心启动后无法下载规则或 GeoIP 文件？**
+  系统模式默认开启 TUN，可能在规则尚未就绪时拦截核心自身的下载请求。临时切到直连模式（`clashtui mode direct`），待下载完成后再切回规则模式（`clashtui mode rule`）。
+- **启动后界面没有数据？**
+  确认对应核心服务已启动（按 `7` 进入 `CoreSrvCtl` 启动）。
+- **弹窗提示 "core mismatch"？**
+  后台运行的核心与 `clashtui.db` 记录的 `core_type` 不一致。按 `7` 进入 `CoreSrvCtl` 选择 `Switch Core`（会自动停掉当前核心并退出），重新运行 `clashtui` 即可。

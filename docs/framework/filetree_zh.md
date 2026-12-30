@@ -129,6 +129,6 @@ contrib/
 └── templates/                       # Mihomo（generic_tpl*.yaml）与 sing-box 1.14+（tun_*_tpl.json）配置模板
 
 installs/                            # Unix（install）与 Windows（install.ps1）安装/升级/卸载脚本
-tests/                               # 双核模板渲染、Profile 资源提取与 API 数据回归测试夹具
+tests/                               # 独立安装器集成测试（installer.rs + installer/）及模板、Profile、API 测试夹具
 docs/                                # 用户文档、功能设计与 framework/ 架构图集
 ```

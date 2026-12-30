@@ -20,9 +20,9 @@ Migrate an existing ClashTui setup across versions without losing user profiles,
 2. **Identify the source config version and target binary version**:
    - Check `clashtui --version` for the installed target version (ask the user if multiple binaries exist or the target version is not installed yet).
    - ClashTui config files have no `version` field. If the user is unsure of their source version, match `CONFIG_ROOT` against the **Version Fingerprints & Migration Routes** table below.
-3. **Check whether an installer upgrade already ran**:
-   - Running `install --upgrade` or `install.ps1 -Upgrade` backs up modified files to `<file>.bak.1` (`.bak.2`, ...) and overwrites `config.yaml`, `scripts.json`, `scripts/*`, `core_override_config.*`, and Unix service units — **without** migrating `clashtui.db`, `keymap.yaml`, or `theme.yaml` (`default_keymap.yaml` and `default_theme.yaml` are no longer copied into `CONFIG_ROOT`).
-   - Always check for `.bak.*` files in `CONFIG_ROOT` and port user customizations (editor/dir commands, `timeout`, custom paths, core overrides) into the new files rather than discarding them.
+3. **Check whether an installer upgrade or config reset already ran**:
+   - Running `install --upgrade` or `install.ps1 -Upgrade` updates binaries, built-in `scripts/*` (backing up modified scripts to `<file>.bak.N`), and Unix service units while **preserving** existing `config.yaml`, `scripts.json`, `core_override_config.*`, `clashtui.db`, `keymap.yaml`, and `theme.yaml`.
+   - Passing `--reset-config` (`-ResetConfig` on Windows) backs up modified `config.yaml`, `scripts.json`, active core `config.*`, and `core_override_config.*` to `<file>.bak.1` (`.bak.2`, ...) and overwrites them with fresh defaults. Always check for `.bak.*` files in `CONFIG_ROOT` and port user customizations (editor/dir commands, `timeout`, custom paths, core overrides) into the active files rather than discarding them.
 4. **Back up before modifying**:
    - Copy every file you are about to edit to `<file>.<source-version>.bak` (e.g. `keymap.yaml.v0.3.1.bak`).
    - Never delete `profiles/`, `templates/`, or `template_proxy_providers.yaml`.

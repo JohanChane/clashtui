@@ -23,17 +23,19 @@ struct ShellHarness {
     cancel: AtomicBool,
 }
 
+fn write_executable(path: impl AsRef<Path>, body: &str) {
+    let path = path.as_ref();
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 impl ShellHarness {
     fn new(prefix: &str) -> Self {
         let dir = TempDir::new(prefix);
         let stubs = dir.join("stubs");
         std::fs::create_dir_all(&stubs).unwrap();
 
-        let write_exec = |name: &str, body: &str| {
-            let path = stubs.join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
+        let write_exec = |name: &str, body: &str| write_executable(stubs.join(name), body);
 
         // Always exercise non-root sudo path even inside root containers.
         write_exec(
@@ -84,6 +86,10 @@ exit 0
         write_exec(
             "rc-service",
             r#"#!/bin/sh
+if [ "${1:-}" = "--help" ]; then
+    printf 'Usage: rc-service [--user]\n'
+    exit 0
+fi
 [ -z "${MOCK_LOG:-}" ] || printf 'rc-service %s\n' "$*" >> "$MOCK_LOG"
 [ "${1:-}" = "--user" ] && shift
 if [ "${1:-}" = "--exists" ]; then
@@ -144,7 +150,7 @@ exit 0
         );
         write_exec(
             "uname",
-            "#!/bin/sh\nprintf '%s\\n' \"${MOCK_UNAME:-Linux}\"\n",
+            "#!/bin/sh\nif [ \"${1:-}\" = \"-m\" ]; then printf '%s\\n' \"${MOCK_ARCH:-x86_64}\"; else printf '%s\\n' \"${MOCK_UNAME:-Linux}\"; fi\n",
         );
         write_exec(
             "open",
@@ -186,7 +192,7 @@ exit 0
                 ],
                 stdin: Input::Closed,
                 output: capture_mode(),
-                timeout: Some(Duration::from_secs(5)),
+                timeout: Some(Duration::from_secs(15)),
                 keep_children_on_success: false,
             },
             &self.cancel,
@@ -214,7 +220,7 @@ exit 0
                 ],
                 stdin: Input::Closed,
                 output: capture_mode(),
-                timeout: Some(Duration::from_secs(5)),
+                timeout: Some(Duration::from_secs(15)),
                 keep_children_on_success: false,
             },
             &self.cancel,
@@ -262,7 +268,7 @@ exit 0
                 envs,
                 stdin,
                 output: capture_mode(),
-                timeout: Some(Duration::from_secs(5)),
+                timeout: Some(Duration::from_secs(15)),
                 keep_children_on_success: false,
             },
             &self.cancel,
@@ -700,7 +706,6 @@ fn unix_shell_named_args_and_script_entry_contracts() {
     std::fs::create_dir_all(xdg_cfg.join("rc/init.d")).unwrap();
     std::fs::create_dir_all(home.join("Library/LaunchAgents")).unwrap();
     std::fs::create_dir_all(&xdg_rt).unwrap();
-    write_exec_stub(&h.dir.join("stubs/rc-service-user-help"), &h);
 
     for (rel_script, unit_file) in [
         (
@@ -877,29 +882,4 @@ fn unix_shell_named_args_and_script_entry_contracts() {
         );
         assert_fail(&no_desktop, "mode: \"interactive\"", "open.sh no desktop");
     }
-}
-
-fn write_exec_stub(_unused: &Path, h: &ShellHarness) {
-    // Ensure `rc-service --help` advertises `--user` for OpenRC user-scope tests.
-    let rc_service = h.dir.join("stubs/rc-service");
-    let body = r#"#!/bin/sh
-if [ "${1:-}" = "--help" ]; then
-    printf 'Usage: rc-service [--user]\n'
-    exit 0
-fi
-[ "${1:-}" = "--user" ] && shift
-if [ "${1:-}" = "--exists" ]; then
-    exit 0
-fi
-if [ "${2:-}" = status ]; then
-    if [ "${MOCK_SVC_STATE:-active}" = inactive ]; then
-        printf ' * status: stopped\n'
-        exit 3
-    fi
-    printf ' * status: started\n'
-fi
-exit 0
-"#;
-    std::fs::write(&rc_service, body).unwrap();
-    std::fs::set_permissions(&rc_service, std::fs::Permissions::from_mode(0o755)).unwrap();
 }

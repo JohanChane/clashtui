@@ -65,7 +65,7 @@ CONFIG_ROOT/
 ### 使用安装脚本
 安装脚本会根据你的系统自动挑选服务管理方式（Linux 选 `systemd` 或 `OpenRC`，macOS 选 `launchd`，Windows 选 `NSSM`），只安装对应脚本并生成 `scripts.json`：
 - Linux / macOS 安装时加 `--is-user` 会配置为用户级服务（`user`），不加则为系统级服务（`system`）。
-- 重新运行安装脚本时，被替换的配置文件会先自动备份（后缀统一为 `.bak.N`），你放进去的其他自定义文件会被保留。
+- 重新运行安装脚本或加 `--upgrade` 时，已有的 `scripts.json` 与 `config.yaml` 默认保留不覆盖，仅同步更新 `scripts/` 下的自带脚本（有改动时先备份为 `.bak.N`），你的其他自定义文件同样保留；如需将配置重置为安装默认值，传入 `--reset-config`（Windows 为 `-ResetConfig`）。
 
 ### 手动安装或补齐文件
 如果你没有用安装脚本，而是手动复制二进制文件部署，请从源码仓库的 `contrib/scripts/` 目录按下面两步复制文件：

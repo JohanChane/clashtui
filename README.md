@@ -33,162 +33,68 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
 
 ## Installation
 
-### Requirements
+The installer downloads the latest `clashtui` release, `contrib.tar.gz` (scripts, default configs, and templates), `mihomo`, `sing-box`, and Mihomo GeoIP/GeoSite data from GitHub Releases. If GitHub downloads fail, enable a proxy in your terminal first.
 
-Linux and macOS:
--   sudo
+### Prerequisites
 
-Windows:
--   nssm
+- **Linux / macOS**: `curl`, `tar`, `gzip`, and `sudo` (system mode only; not needed for `--is-user`).
+- **Windows**: PowerShell 5.1+ (Windows 10 1803+ built-in `tar.exe`) and [`nssm`](https://nssm.cc/) (used by `CoreSrvCtl` to register the Windows core service, e.g. `scoop install nssm`).
 
-### Shell installer (Linux/macOS)
+### Linux & macOS
 
-The installer prompts by default. Defaults are a system installation with both cores, their templates, and mihomo rules data. The default `--service-controller auto-detect` detects systemd or OpenRC on Linux, launchd on macOS. `--no-prompt` (or `-y` / `--yes`) uses the same defaults without asking.
-
-```sh
-# Interactive installation from a local checkout
-git clone https://github.com/JohanChane/clashtui.git
-cd clashtui
-bash installs/install
-
-# Use a specific contrib directory
-bash installs/install --contrib-dir /path/to/contrib
-
-# Install for the current user without prompts
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --is-user --no-prompt
-```
-
-Use `--core mihomo` or `--core sing-box` to select one core. `--templates no` skips templates; `--rules-dat no` skips mihomo rules data. User installations use `~/.local/clashtui` and disable TUN. See `bash installs/install --help` for all options.
-
-Scripts, default configs, and templates are selected in this order: `--contrib-dir PATH`, `contrib/` beside the installer or in its parent directory (only when using the default `latest` release without `--version <tag>` or `--prerelease`), then the release's `contrib.tar.gz`. `PATH` can be relative or absolute and must contain `scripts/`, `default_configs/`, and `templates/`. An explicit directory that is missing or incomplete causes an error without falling back. This option only selects resources; missing binaries and enabled rules data may still be downloaded.
-
-The installer reuses existing installed binaries, then checks `PATH`, and downloads only missing binaries. Pass `--upgrade` (`-Upgrade` on Windows) to overwrite existing ClashTui and core binaries with newer releases. Downloaded `clashtui` and `contrib.tar.gz` use the same selected release: `--version <tag>` (`-Version <tag>`) pins a specific release tag, and `--prerelease` (`-Prerelease`) selects the latest release including pre-releases (mutually exclusive with `--version <tag>`). Both download the matching release's `contrib.tar.gz` unless `--contrib-dir` (`-ContribDir`) is given. Missing cores always use their latest stable releases. `--repo <owner/repo>` changes the ClashTui download repository.
-
-Reinstalling replaces `config.yaml`, `scripts.json`, core configs and overrides, and installed resources with the installer defaults. Previous contents are saved as `<filename>.bak.N`; identical files are not backed up again. The installer does not start services or enable autostart.
-
-Without prompts, privileged commands use `sudo -n` and fail if authorization is unavailable. For a system installation, run `sudo -v` beforehand or run as root. OpenRC user services are written to `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without sudo.
-
-To uninstall without prompts, use `bash installs/install --uninstall --no-prompt` (add `--is-user` for a user installation), or `-Uninstall -NoPrompt` on Windows (run PowerShell as Administrator if core services are registered). Uninstalling preserves configs, backups, logs, and system accounts.
-
-### With root access (for TUN mode)
-
-#### Linux
-
-1. \[Optional\] Install mihomo and clashtui from your package repository:
+1. **\[Optional\] Pre-install binaries via package manager** — On first install, binaries already found in `PATH` are copied directly instead of being downloaded from GitHub, speeding up installation:
 
 ```sh
-sudo pacman -S mihomo sing-box clashtui  # ArchLinux
+sudo pacman -S mihomo sing-box clashtui   # Arch Linux
+brew install mihomo sing-box              # macOS (Homebrew)
 ```
 
-This step ensures mihomo, sing-box, and clashtui are available in your environment so the install script will skip downloading them. You can also download them manually and run `which mihomo sing-box clashtui` to verify they are correctly configured.
-
-2. Run the install script:
+2. **Run the install script**:
 
 ```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --core all
+# Interactive install
+bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install)
+
+# Default system install without prompts (enables TUN)
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -y
+
+# User install without root (~/.local/clashtui, no TUN)
+bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --is-user -y
 ```
 
-Tip: The install script downloads resources from GitHub. If downloads keep failing, try enabling a proxy before running the script.
+- **System mode** (default): installs to `/opt/clashtui` on Linux or `/usr/local/opt/clashtui` on macOS, creates `/usr/local/bin/clashtui` if absent, and generates `systemd`, `openrc`, or `launchd` service units. On Linux, log out and back in (or run `su - "$USER"`) afterward so core group permissions take effect.
+- **User mode** (`--is-user`): installs to `~/.local/clashtui`, creates `~/.local/bin/clashtui` if absent (add `~/.local/bin` to `PATH` if needed), and disables TUN.
+- **Common options**: `--core mihomo|sing-box|all` (default: `all`), `--prerelease` (latest release including pre-releases), `--version <tag>`, `--templates no`, `--rules-dat no`.
 
-3. \[Optional\] Enable `clashtui_mihomo.service` / `clashtui_singbox.service` on boot:
+### Windows (PowerShell)
 
-```sh
-sudo systemctl enable clashtui_mihomo.service
-# OR
-sudo systemctl enable clashtui_singbox.service
-```
-
-#### macOS
-
-1. \[Optional\] Install mihomo and clashtui from Homebrew:
-
-```sh
-brew install mihomo sing-box # Note: clashtui was NOT uploaded, please install it manually
-```
-
-2. Run the install script (same as Linux):
-
-```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --core all
-```
-
-3. \[Optional\] Enable `clashtui_mihomo` / `clashtui_singbox` launchd plists on boot:
-
-```sh
-sudo launchctl enable system/clashtui_mihomo
-# OR
-sudo launchctl enable system/clashtui_singbox
-```
-
-#### Windows
-
-1. \[Optional\] Install mihomo and clashtui from Scoop:
+1. **\[Optional\] Pre-install binaries via Scoop** — On first install, binaries already found in `PATH` are copied directly instead of being downloaded from GitHub, speeding up installation:
 
 ```powershell
 scoop install mihomo sing-box clashtui
-# Verify
-Get-Command mihomo sing-box clashtui
 ```
 
-This step ensures mihomo, sing-box, and clashtui are in PATH so the install script will skip downloading them.
-
-2. Run the install script:
+2. **Run the install script**:
 
 ```powershell
-# Default install to %LOCALAPPDATA%\ClashTui
+# Interactive install
 irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1 | iex
 
-# Upgrade existing binaries
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoPrompt"
+# Default install (%LOCALAPPDATA%\ClashTui) without prompts
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -y"
 
-# Install latest release including pre-releases
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Prerelease -NoPrompt"
-
-# Custom directory
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core all -InstallDir 'D:\MyTools\ClashTui'"
-
-# Only install mihomo core
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Core mihomo"
-
-# Uninstall core services and binaries (preserves configs, backups, and logs)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Uninstall -Core all"
+# Custom install directory (must not be under Program Files; preferably avoid spaces)
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
 ```
 
-3. Start clashtui, then use CoreSrvCtl to install and start core services:
+- **Common options**: `-Core mihomo|sing-box|all` (default: `all`), `-Prerelease`, `-Version <tag>`, `-Templates no`, `-RulesDat no`.
+- After installation, run the PowerShell command printed by the script once to add `<InstallDir>\bin` to your user `PATH`.
 
-Service and clipboard commands are configured in `CONFIG_ROOT/scripts.json`. See [scripts guide (中文)](docs/script/overview_zh.md) for custom commands, per-core scopes and autostart.
+### Next Steps
 
-The install script does NOT register Windows Services. Launch clashtui and use the built-in CoreSrvCtl to manage services. Enable only one core service at boot (do not enable both simultaneously).
+The installer does not start services or enable autostart. Run `clashtui`, import and select a profile in `Files` (`2`), then open `CoreSrvCtl` (`7`) to start a core service (on Windows, install the service via `nssm` first) and optionally enable autostart for **one** core.
 
-### Without root access (no TUN)
-
-#### Linux
-
-```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --core all --is-user
-```
-
-Enable on boot:
-
-```sh
-systemctl --user enable clashtui_mihomo.service
-# OR
-systemctl --user enable clashtui_singbox.service
-```
-
-#### macOS
-
-```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --core all --is-user
-```
-
-Enable on boot:
-
-```sh
-launchctl enable gui/$(id -u)/clashtui_mihomo
-# OR
-launchctl enable gui/$(id -u)/clashtui_singbox
-```
+For upgrading, resetting configs, uninstalling, and local installer options, see [Getting Started — Upgrade and Maintenance](docs/getting_started_en.md#upgrade-and-maintenance). For manual setup without the script, see [Manual Installation](docs/install_manually_en.md).
 
 ## FAQ
 

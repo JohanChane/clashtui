@@ -24,6 +24,17 @@ log_warn() { log_message WARN 33 "$@"; }
 die() { log_message ERROR 31 "$@"; exit 1; }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
+ensure_sbin_path() {
+  local dir
+  for dir in /usr/local/sbin /usr/sbin /sbin; do
+    case ":${PATH:-}:" in
+      *":$dir:"*) ;;
+      *) [ -d "$dir" ] && PATH="${PATH:+$PATH:}$dir" ;;
+    esac
+  done
+  export PATH
+}
+
 show_help() {
   cat <<'EOF'
 Usage: bash installs/install [OPTIONS]
@@ -35,6 +46,8 @@ Without options, ask for choices using the defaults below.
   -y, --yes, --no-prompt      Use defaults without asking; sudo must already work
   -u, --uninstall            Stop and remove the selected cores and ClashTui
   --upgrade                  Overwrite existing ClashTui and core binaries
+  --no-core-upgrade          Keep existing core binaries when using --upgrade
+  --reset-config             Reset existing config files to defaults (.bak.N)
   --prerelease               Install latest ClashTui release including pre-releases
   --service-controller TYPE  auto-detect, systemd, openrc, launchd (default: auto-detect)
   --contrib-dir PATH         Use this contrib directory (relative or absolute)
@@ -49,21 +62,30 @@ Without options, ask for choices using the defaults below.
 [interactive]: Prompt when applicable unless supplied or --no-prompt is used.
 
 Examples:
-  bash installs/install                              # Interactive install
-  bash installs/install --yes                        # Install with defaults
-  bash installs/install --upgrade --yes              # Upgrade existing binaries
-  bash installs/install --prerelease --yes           # Install latest release (incl. pre-release)
-  bash installs/install --is-user --core sing-box     # User install, sing-box only
-  bash installs/install --version TAG                # Download from release TAG
-  bash installs/install --uninstall --core all        # Uninstall both cores and ClashTui
+  # First-time install
+  bash installs/install -y                                    # Default system install
+  bash installs/install                                       # Interactive install
+  bash installs/install --is-user -y                          # User install (~/.local/clashtui, no TUN)
+  bash installs/install --core sing-box -y                    # Install single core only
+  bash installs/install --contrib-dir ./contrib -y            # Install with local contrib resources
+  bash installs/install --service-controller openrc -y        # Install with OpenRC service controller
 
-  # Local resources with OpenRC
-  bash installs/install --contrib-dir ./contrib --service-controller openrc
+  # Upgrade (auto-detects system/user mode & installed cores, keeps configs by default)
+  bash installs/install --upgrade -y                          # Upgrade ClashTui and installed cores
+  bash installs/install --upgrade --no-core-upgrade -y        # Upgrade ClashTui only
+  bash installs/install --upgrade --prerelease -y             # Upgrade to latest pre-release
+  bash installs/install --upgrade --reset-config -y           # Upgrade and reset configs to defaults (.bak.N)
+  bash installs/install --upgrade --contrib-dir ./contrib -y  # Upgrade with local contrib resources
+
+  # Maintenance
+  bash installs/install --reset-config -y                     # Reset configs to defaults, keeping binaries (.bak.N)
+  bash installs/install -u -y                                 # Uninstall services and binaries
 EOF
 }
 
-# This input boundary writes only main's local options. The installation functions
-# below receive their inputs as arguments; they never change those options.
+# Input boundary: parse_options and resolve_choices populate main's local options,
+# which main locks readonly before dispatching install_project or uninstall_project.
+# Reusable helpers below receive explicit arguments so they can be sourced standalone.
 parse_options() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -71,6 +93,8 @@ parse_options() {
       -y|--yes|--no-prompt) no_prompt=true ;;
       -u|--uninstall) action=uninstall ;;
       --upgrade) upgrade=true ;;
+      --no-core-upgrade) no_core_upgrade=true ;;
+      --reset-config) reset_config=true ;;
       --prerelease) prerelease=true ;;
       --is-user) scope=user; scope_set=true ;;
       --core|--service-controller|--templates|--rules-dat|--contrib-dir|--repo|--version)
@@ -98,6 +122,74 @@ parse_options() {
   if [ "$prerelease" = true ] && [ "$version" != latest ]; then
     die 'Cannot combine --prerelease with --version'
   fi
+  if [ "$no_core_upgrade" = true ] && [ "$upgrade" != true ]; then
+    die '--no-core-upgrade requires --upgrade'
+  fi
+  if [ "$reset_config" = true ] && [ "$action" = uninstall ]; then
+    die 'Cannot combine --reset-config with --uninstall'
+  fi
+}
+
+is_maintenance_mode() {
+  [ "$action" = uninstall ] || [ "$upgrade" = true ] || [ "$reset_config" = true ]
+}
+
+has_installation_at() {
+  local dir="$1"
+  [ -f "$dir/bin/clashtui" ] || [ -f "$dir/mihomo/mihomo" ] || [ -f "$dir/sing-box/sing-box" ]
+}
+
+detect_installed_cores_at() {
+  local dir="$1" has_mihomo=false has_singbox=false
+  if [ -f "$dir/mihomo/mihomo" ]; then has_mihomo=true; fi
+  if [ -f "$dir/sing-box/sing-box" ]; then has_singbox=true; fi
+  case "$has_mihomo:$has_singbox" in
+    true:true) printf all ;;
+    true:false) printf mihomo ;;
+    false:true) printf sing-box ;;
+  esac
+}
+
+detect_existing_scope() {
+  if $scope_set || ! is_maintenance_mode; then return 0; fi
+  local sys_dir usr_dir has_sys=false has_usr=false
+  sys_dir=$(installation_dir system "$backend")
+  usr_dir=$(installation_dir user "$backend")
+  if has_installation_at "$sys_dir"; then has_sys=true; fi
+  if has_installation_at "$usr_dir"; then has_usr=true; fi
+  case "$has_sys:$has_usr" in
+    false:true)
+      scope=user
+      scope_set=true
+      log_info "Detected existing user installation: $usr_dir"
+      ;;
+    true:false)
+      scope=system
+      scope_set=true
+      ;;
+    true:true)
+      if $no_prompt; then
+        log_warn "Both system ($sys_dir) and user ($usr_dir) installations exist; defaulting to system (pass --is-user for user mode)"
+      fi
+      ;;
+  esac
+}
+
+detect_existing_cores() {
+  if $core_set || ! is_maintenance_mode; then return 0; fi
+  local dir detected
+  dir=$(installation_dir "$scope" "$backend")
+  detected=$(detect_installed_cores_at "$dir")
+  if [ -n "$detected" ]; then
+    if [ "$detected" != all ]; then
+      selection=$detected
+      core_set=true
+      log_info "Detected installed core: $selection"
+    elif [ "$action" != uninstall ]; then
+      selection=all
+      core_set=true
+    fi
+  fi
 }
 
 ask_choice() {
@@ -120,12 +212,16 @@ ask_choice() {
 }
 
 resolve_choices() {
+  detect_existing_scope
+  if ! $no_prompt && ! $scope_set; then
+    scope=$(ask_choice 'Install mode' "$scope" system/user)
+  fi
+  detect_existing_cores
   $no_prompt && return 0
-  $scope_set || scope=$(ask_choice 'Install mode' "$scope" system/user)
   $core_set || selection=$(ask_choice 'Cores' "$selection" all/mihomo/sing-box)
   if [ "$action" = uninstall ]; then
     [ "$(ask_choice "Uninstall $selection in $scope mode?" no yes/no)" = yes ] || exit 0
-  else
+  elif ! is_maintenance_mode; then
     $templates_set || templates=$(ask_choice 'Install templates' "$templates" yes/no)
     if [ "$selection" != sing-box ]; then
       $rules_set || rules_dat=$(ask_choice 'Download mihomo rules-dat' "$rules_dat" yes/no)
@@ -191,6 +287,9 @@ as_scope() {
 
 preflight() {
   local scope="$1" backend="$2" no_prompt="$3" action="$4" tool value
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -z "${CLASHTUI_CONFIG_DIR:-}" ]; then
+    die "Do not run with sudo directly; run as $SUDO_USER instead (e.g., sudo -v && bash installs/install ...)"
+  fi
   for value in "$HOME" "$(user_config_dir)" "${XDG_CONFIG_HOME:-$HOME/.config}"; do
     case "$value" in /*) ;; *) die "Expected an absolute path: $value" ;; esac
     case "$value" in *$'\n'*|*$'\r'*) die 'Paths must not contain newlines' ;; esac
@@ -212,7 +311,7 @@ preflight() {
   if [ "$scope" = system ] && [ "$(id -u)" -ne 0 ]; then
     command_exists sudo || die 'System installation requires root or sudo'
     if $no_prompt; then
-      sudo -n true || die 'sudo credentials required; run sudo -v first, or use --is-user'
+      sudo -n -- true || die 'sudo credentials required; run sudo -v first, or use --is-user'
     else
       sudo -v || die 'Cannot obtain sudo privileges'
     fi
@@ -224,21 +323,39 @@ preflight() {
 
 # Filesystem writes are confined to these helpers and the install/uninstall steps.
 # Copy to a sibling first, then rename, so an interrupted copy keeps the old file.
+ensure_dir() {
+  local dir="$1" scope="$2" parent
+  if as_scope "$scope" test -d "$dir"; then return 0; fi
+  if [ "$scope" = system ]; then
+    parent=$(dirname "$dir")
+    if [ "$parent" != "$dir" ] && ! as_scope system test -d "$parent"; then
+      ensure_dir "$parent" system
+    fi
+    as_scope system install -d -m 755 "$dir"
+  else
+    mkdir -p "$dir"
+  fi
+}
+
 publish_file() {
-  local source="$1" destination="$2" mode="$3" scope="$4" backup index=1 temporary
-  as_scope "$scope" mkdir -p "$(dirname "$destination")"
-  if [ -e "$destination" ] || [ -L "$destination" ]; then
-    [ ! -d "$destination" ] || die "Refusing to replace directory: $destination"
-    if [ ! -L "$destination" ] && cmp -s "$source" "$destination"; then
+  local source="$1" destination="$2" mode="$3" scope="$4" backup="${5:-false}" backup_path index=1 temporary
+  ensure_dir "$(dirname "$destination")" "$scope"
+  if as_scope "$scope" test -e "$destination" || as_scope "$scope" test -L "$destination"; then
+    if as_scope "$scope" test -d "$destination" && ! as_scope "$scope" test -L "$destination"; then
+      die "Refusing to replace directory: $destination"
+    fi
+    if ! as_scope "$scope" test -L "$destination" && as_scope "$scope" cmp -s "$source" "$destination"; then
       as_scope "$scope" chmod "$mode" "$destination"
       return
     fi
-    backup="$destination.bak.$index"
-    while [ -e "$backup" ] || [ -L "$backup" ]; do
-      index=$((index + 1)); backup="$destination.bak.$index"
-    done
-    as_scope "$scope" cp -Pp "$destination" "$backup"
-    log_info "Backup: $backup"
+    if [ "$backup" = true ]; then
+      backup_path="$destination.bak.$index"
+      while as_scope "$scope" test -e "$backup_path" || as_scope "$scope" test -L "$backup_path"; do
+        index=$((index + 1)); backup_path="$destination.bak.$index"
+      done
+      as_scope "$scope" cp -Pp "$destination" "$backup_path"
+      log_info "Backup: $backup_path"
+    fi
   fi
   temporary=$(as_scope "$scope" mktemp "$destination.tmp.XXXXXX")
   if ! as_scope "$scope" install -m "$mode" "$source" "$temporary" ||
@@ -246,6 +363,26 @@ publish_file() {
     as_scope "$scope" rm -f "$temporary"
     die "Cannot install: $destination"
   fi
+}
+
+publish_config() {
+  local source="$1" destination="$2" mode="$3" scope="$4" reset_config="${5:-false}"
+  if [ "$reset_config" != true ] && { as_scope "$scope" test -e "$destination" || as_scope "$scope" test -L "$destination"; }; then
+    if as_scope "$scope" test -d "$destination" && ! as_scope "$scope" test -L "$destination"; then
+      die "Expected config file, found directory: $destination"
+    fi
+    log_info "Keep config: $destination"
+    return
+  fi
+  publish_file "$source" "$destination" "$mode" "$scope" true
+}
+
+seed_file() {
+  local source="$1" destination="$2" mode="$3" scope="$4"
+  if as_scope "$scope" test -e "$destination" || as_scope "$scope" test -L "$destination"; then
+    return
+  fi
+  publish_file "$source" "$destination" "$mode" "$scope"
 }
 
 fetch() {
@@ -355,9 +492,45 @@ existing_binary() {
   fi
 }
 
+parse_core_version_output() {
+  local core="$1" output="$2" t0 t1 t2 _
+  printf '%s\n' "$output" | while IFS=$' \t\r' read -r t0 t1 t2 _; do
+    [ -n "${t0:-}" ] || continue
+    case "$core" in
+      mihomo)
+        if [ "$t0" = Mihomo ] && [ -n "${t2:-}" ]; then printf '%s' "$t2"; fi
+        ;;
+      sing-box)
+        if [ "$t0" = sing-box ] && [ "${t1:-}" = version ] && [ -n "${t2:-}" ]; then printf '%s' "$t2"; fi
+        ;;
+    esac
+    break
+  done || true
+}
+
+installed_core_version() {
+  local core="$1" exe="$2" flag output
+  [ -f "$exe" ] && [ -x "$exe" ] || return 0
+  case "$core" in
+    mihomo) flag=-v ;;
+    sing-box) flag=version ;;
+    *) return 0 ;;
+  esac
+  output=$("$exe" "$flag" 2>/dev/null || true)
+  [ -n "$output" ] || return 0
+  parse_core_version_output "$core" "$output"
+}
+
+version_matches_tag() {
+  local installed="${1:-}" tag="${2:-}"
+  installed="${installed#[vV]}"
+  tag="${tag#[vV]}"
+  [ -n "$installed" ] && [ -n "$tag" ] && [ "$installed" = "$tag" ]
+}
+
 prepare_binary() {
   local name="$1" destination="$2" repo="$3" version="$4" work="$5" upgrade="${6:-false}" prerelease="${7:-false}"
-  local existing os arch tag asset upstream output platform
+  local existing os arch tag asset upstream output platform installed_ver
   if [ "$upgrade" != true ] && { [ "$name" != clashtui ] || { [ "$version" = latest ] && [ "$prerelease" != true ]; }; }; then
     existing=$(existing_binary "$name" "$destination")
     if [ -n "$existing" ]; then printf '%s' "$existing"; return; fi
@@ -374,6 +547,18 @@ prepare_binary() {
     case "$arch" in amd64|arm64) ;; *) die "Unsupported macOS architecture: $arch" ;; esac
   fi
   tag=$(release_tag "$upstream" "$version" "$work" "$prerelease")
+  if [ "$upgrade" = true ]; then
+    case "$name" in
+      mihomo|sing-box)
+        installed_ver=$(installed_core_version "$name" "$destination")
+        if version_matches_tag "$installed_ver" "$tag"; then
+          log_info "Core $name is already up to date ($tag): $destination"
+          printf '%s' "$destination"
+          return 0
+        fi
+        ;;
+    esac
+  fi
   output="$work/$name"
   if [ "$name" = sing-box ]; then
     asset="sing-box-${tag#v}-$os-$arch"
@@ -391,31 +576,80 @@ prepare_binary() {
 }
 
 install_binary() {
-  local source="$1" destination="$2" scope="$3"
+  local source="$1" destination="$2" scope="$3" quiet_keep="${4:-false}"
   if [ "$source" = "$destination" ]; then
-    log_info "Keep binary: $destination"
+    if [ "$quiet_keep" != true ]; then
+      log_info "Keep binary: $destination"
+    fi
   else
     # Copy PATH binaries instead of linking back through the install directory.
     publish_file "$source" "$destination" 755 "$scope"
   fi
 }
 
+sbin_cmd() {
+  PATH="${PATH:+$PATH:}${CLASHTUI_SBIN_PATH:-/usr/local/sbin:/usr/sbin:/sbin}" command -v "$1" 2>/dev/null || true
+}
+
+login_user_name() {
+  printf '%s' "${SUDO_USER:-${USER:-$(id -un)}}"
+}
+
+user_in_group() {
+  local user="${1-}" group="$2" groups
+  if [ -n "$user" ]; then
+    groups=$(id -Gn "$user" 2>/dev/null || true)
+  else
+    groups=$(id -Gn 2>/dev/null || true)
+  fi
+  case " $groups " in
+    *" $group "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 create_system_account() {
-  local name="$1" login_user="${SUDO_USER:-${USER:-$(id -un)}}"
+  local name="$1" login_user
+  local useradd_cmd groupadd_cmd adduser_cmd addgroup_cmd usermod_cmd
+  login_user=$(login_user_name)
   if ! id "$name" >/dev/null 2>&1; then
-    if command_exists useradd; then
-      getent group "$name" >/dev/null || as_scope system groupadd --system "$name"
-      as_scope system useradd --system --no-create-home --gid "$name" --shell /bin/false "$name"
+    useradd_cmd=$(sbin_cmd useradd)
+    groupadd_cmd=$(sbin_cmd groupadd)
+    if [ -n "$useradd_cmd" ] && [ -n "$groupadd_cmd" ]; then
+      getent group "$name" >/dev/null || as_scope system "$groupadd_cmd" --system "$name"
+      as_scope system "$useradd_cmd" --system --no-create-home --gid "$name" --shell /bin/false "$name"
     else
-      getent group "$name" >/dev/null || as_scope system addgroup -S "$name"
-      as_scope system adduser -S -H -D -G "$name" -s /sbin/nologin "$name"
+      adduser_cmd=$(sbin_cmd adduser)
+      addgroup_cmd=$(sbin_cmd addgroup)
+      [ -n "$adduser_cmd" ] && [ -n "$addgroup_cmd" ] ||
+        die 'Missing user management commands (need useradd/groupadd or adduser/addgroup)'
+      getent group "$name" >/dev/null || as_scope system "$addgroup_cmd" -S "$name"
+      as_scope system "$adduser_cmd" -S -H -D -G "$name" -s /sbin/nologin "$name"
     fi
   fi
-  if [ "$login_user" != root ]; then
-    if command_exists usermod; then as_scope system usermod -a -G "$name" "$login_user"
-    else as_scope system addgroup "$login_user" "$name"
+  if [ "$login_user" != root ] && ! user_in_group "$login_user" "$name"; then
+    usermod_cmd=$(sbin_cmd usermod)
+    if [ -n "$usermod_cmd" ]; then
+      as_scope system "$usermod_cmd" -a -G "$name" "$login_user"
+    else
+      addgroup_cmd=$(sbin_cmd addgroup)
+      [ -n "$addgroup_cmd" ] || die 'Missing command to add user to group (need usermod or addgroup)'
+      as_scope system "$addgroup_cmd" "$login_user" "$name"
     fi
   fi
+}
+
+need_group_relogin() {
+  local selection="$1" group_added="${2:-false}" login_user core
+  login_user=$(login_user_name)
+  [ "$login_user" != root ] || return 1
+  if [ "$(id -u)" -ne 0 ]; then
+    for core in $(selected_cores "$selection"); do
+      user_in_group "" "$core" || return 0
+    done
+    return 1
+  fi
+  [ "$group_added" = true ]
 }
 
 fix_config_permissions() {
@@ -453,23 +687,29 @@ EOF
 }
 
 install_user_config() {
-  local contrib="$1" scope="$2" backend="$3" work="$4" config directory resource
+  local contrib="$1" scope="$2" backend="$3" work="$4" reset_config="${5:-false}" config directory resource
   config=$(user_config_dir)
   directory=$(installation_dir "$scope" "$backend")
   render_config "$directory" > "$work/config.yaml"
-  publish_file "$contrib/scripts/lib/clashtui.sh" "$config/scripts/lib/clashtui.sh" 644 user
-  publish_file "$contrib/scripts/coresrvctrl/$backend/service.sh" "$config/scripts/coresrvctrl/$backend/service.sh" 755 user
+  publish_file "$contrib/scripts/lib/clashtui.sh" "$config/scripts/lib/clashtui.sh" 644 user true
+  publish_file "$contrib/scripts/coresrvctrl/$backend/service.sh" "$config/scripts/coresrvctrl/$backend/service.sh" 755 user true
   for resource in clipboard/copy.sh files/open.sh; do
-    publish_file "$contrib/scripts/$resource" "$config/scripts/$resource" 755 user
+    publish_file "$contrib/scripts/$resource" "$config/scripts/$resource" 755 user true
   done
   sed -e "s|[\$]{backend}|$backend|g" -e "s|\"[\$]{scope}\"|\"$scope\"|g" \
     "$contrib/scripts/unix.json" > "$work/scripts.json"
-  publish_file "$work/scripts.json" "$config/scripts.json" 644 user
-  publish_file "$work/config.yaml" "$config/config.yaml" 644 user
+  publish_config "$work/scripts.json" "$config/scripts.json" 644 user "$reset_config"
+  publish_config "$work/config.yaml" "$config/config.yaml" 644 user "$reset_config"
+  if [ "$reset_config" != true ] && [ -f "$config/config.yaml" ] &&
+     ! grep -Fq "${directory//\'/\'\'}" "$config/config.yaml" 2>/dev/null; then
+    local reset_hint='--reset-config'
+    if [ "$scope" = user ]; then reset_hint='--is-user --reset-config'; fi
+    log_warn "Kept existing $config/config.yaml (pass $reset_hint to rewrite paths for $directory)"
+  fi
 }
 
 install_core_config() {
-  local core="$1" scope="$2" backend="$3" contrib="$4"
+  local core="$1" scope="$2" backend="$3" contrib="$4" reset_config="${5:-false}"
   local directory config extension override
   directory="$(installation_dir "$scope" "$backend")/$core/config"
   config="$(user_config_dir)/$core"
@@ -477,22 +717,17 @@ install_core_config() {
   override="core_override_config.$extension"
   if [ "$scope" = user ]; then override="core_override_config_no_tun.$extension"; fi
   mkdir -p "$config/profiles" "$config/templates"
-  publish_file "$contrib/default_configs/$core/$override" "$directory/config.$extension" 664 "$scope"
-  publish_file "$contrib/default_configs/$core/$override" "$config/core_override_config.$extension" 644 user
-  if [ ! -e "$config/template_proxy_providers.yaml" ]; then
-    publish_file "$contrib/default_configs/template_proxy_providers.yaml" "$config/template_proxy_providers.yaml" 644 user
-  fi
+  publish_config "$contrib/default_configs/$core/$override" "$directory/config.$extension" 664 "$scope" "$reset_config"
+  publish_config "$contrib/default_configs/$core/$override" "$config/core_override_config.$extension" 644 user "$reset_config"
+  seed_file "$contrib/default_configs/template_proxy_providers.yaml" "$config/template_proxy_providers.yaml" 644 user
 }
 
 install_templates() {
-  local core="$1" contrib="$2" file destination target
+  local core="$1" contrib="$2" file destination
   destination="$(user_config_dir)/$core/templates"
   for file in "$contrib/templates/$core/"*; do
     [ -f "$file" ] || continue
-    target="$destination/$(basename "$file")"
-    if [ ! -e "$target" ]; then
-      publish_file "$file" "$target" 644 user
-    fi
+    seed_file "$file" "$destination/$(basename "$file")" 644 user
   done
 }
 
@@ -771,33 +1006,82 @@ reload_services() {
   fi
 }
 
+cli_link_path() {
+  case "$1" in
+    user) printf '%s/.local/bin/clashtui' "$HOME" ;;
+    system) printf /usr/local/bin/clashtui ;;
+  esac
+}
+
+ensure_cli_link() {
+  local scope="$1" target="$2" link
+  link=$(cli_link_path "$scope")
+  if ! as_scope "$scope" test -e "$link" && ! as_scope "$scope" test -L "$link"; then
+    ensure_dir "$(dirname "$link")" "$scope"
+    as_scope "$scope" ln -s "$target" "$link"
+    log_info "Symlink: $link -> $target"
+  fi
+}
+
+print_install_summary() {
+  local directory="$1" scope="$2" backend="$3" selection="$4" group_added="$5"
+  log_info "Installed: $directory/bin/clashtui"
+  log_info "Config: $(user_config_dir)"
+  if [ "$scope" = user ]; then
+    case ":${PATH:-}:" in
+      *":$HOME/.local/bin:"*|*":${HOME%/}/.local/bin/:"*) ;;
+      *) log_info 'Add ~/.local/bin to PATH to run clashtui directly: export PATH="$HOME/.local/bin:$PATH"' ;;
+    esac
+  fi
+  log_info 'Open CoreSrvCtl in ClashTui to start one core and enable autostart.'
+  if [ "$scope" = system ] && [ "$backend" != launchd ] && need_group_relogin "$selection" "$group_added"; then
+    log_warn 'Log out and back in to apply core group permissions (recommended).'
+    log_warn 'Alternatively, run: su - "$(id -un)" (updates groups in the new shell only).'
+  fi
+}
+
 install_project() {
-  local selection="$1" scope="$2" backend="$3" repo="$4" version="$5" templates="$6" rules_dat="$7" work="$8"
-  local contrib_path="$9" upgrade="${10:-false}" prerelease="${11:-false}"
-  local contrib directory core binary file
+  local work="$1"
+  local contrib directory core binary file upgrade_core=false group_added=false login_user
+  login_user=$(login_user_name)
+  if [ "$upgrade" = true ] && [ "$no_core_upgrade" != true ]; then upgrade_core=true; fi
   contrib=$(prepare_contrib "$repo" "$version" "$work" "$contrib_path" "$prerelease")
   validate_contrib "$contrib" "$selection" "$scope" "$backend" "$templates"
   directory=$(installation_dir "$scope" "$backend")
 
-  # Finish downloads before changing the installed tree.
+  # Phase 1: finish downloads in $work before mutating the installed tree.
   prepare_binary clashtui "$directory/bin/clashtui" "$repo" "$version" "$work" "$upgrade" "$prerelease" > "$work/clashtui.source"
   for core in $(selected_cores "$selection"); do
-    prepare_binary "$core" "$directory/$core/$core" "$repo" "$version" "$work" "$upgrade" false > "$work/$core.source"
+    prepare_binary "$core" "$directory/$core/$core" "$repo" "$version" "$work" "$upgrade_core" false > "$work/$core.source"
   done
   if [ "$selection" != sing-box ] && [ "$rules_dat" = yes ]; then
-    fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb' "$work/geoip.metadb"
-    fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat' "$work/GeoSite.dat"
+    if [ "$upgrade" = true ] || ! as_scope "$scope" test -s "$directory/mihomo/config/geoip.metadb"; then
+      fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb' "$work/geoip.metadb"
+    fi
+    if [ "$upgrade" = true ] || ! as_scope "$scope" test -s "$directory/mihomo/config/GeoSite.dat"; then
+      fetch 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat' "$work/GeoSite.dat"
+    fi
   fi
 
+  # Phase 2: publish prepared assets, configs, and service units.
+  ensure_dir "$directory/bin" "$scope"
   for core in $(selected_cores "$selection"); do
-    if [ "$scope" = system ] && [ "$backend" != launchd ]; then create_system_account "$core"; fi
+    ensure_dir "$directory/$core/config" "$scope"
+    if [ "$scope" = system ] && [ "$backend" != launchd ]; then
+      if [ "$login_user" != root ] && ! user_in_group "$login_user" "$core"; then group_added=true; fi
+      create_system_account "$core"
+    fi
     binary=$(cat "$work/$core.source")
-    install_binary "$binary" "$directory/$core/$core" "$scope"
-    install_core_config "$core" "$scope" "$backend" "$contrib"
+    install_binary "$binary" "$directory/$core/$core" "$scope" "$upgrade_core"
+    install_core_config "$core" "$scope" "$backend" "$contrib" "$reset_config"
     if [ "$templates" = yes ]; then install_templates "$core" "$contrib"; fi
     if [ "$core" = mihomo ] && [ "$rules_dat" = yes ]; then
       for file in geoip.metadb GeoSite.dat; do
-        publish_file "$work/$file" "$directory/$core/config/$file" 664 "$scope"
+        if [ -f "$work/$file" ]; then
+          publish_file "$work/$file" "$directory/$core/config/$file" 664 "$scope"
+        else
+          log_info "Keep rules-dat: $directory/$core/config/$file"
+        fi
       done
     fi
     if [ "$scope" = system ]; then fix_config_permissions "$core" "$directory/$core/config" "$backend"; fi
@@ -805,42 +1089,31 @@ install_project() {
   done
   binary=$(cat "$work/clashtui.source")
   install_binary "$binary" "$directory/bin/clashtui" "$scope"
-  install_user_config "$contrib" "$scope" "$backend" "$work"
-  if [ "$scope" = system ]; then
-    if [ ! -e /usr/local/bin/clashtui ] && [ ! -L /usr/local/bin/clashtui ]; then
-      as_scope system mkdir -p /usr/local/bin
-      as_scope system ln -s "$directory/bin/clashtui" /usr/local/bin/clashtui
-    fi
-  fi
+  install_user_config "$contrib" "$scope" "$backend" "$work" "$reset_config"
+  ensure_cli_link "$scope" "$directory/bin/clashtui"
   reload_services "$scope" "$backend"
-  log_info "Installed: $directory/bin/clashtui"
-  log_info "Config: $(user_config_dir)"
-  log_info 'Open CoreSrvCtl in ClashTui to start one core and enable autostart.'
-  if [ "$scope" = system ] && [ "$backend" != launchd ]; then
-    log_warn 'Log out and back in to apply core group permissions (recommended).'
-    log_warn 'Alternatively, run: su - "$(id -un)" (updates groups in the new shell only).'
-  fi
+  print_install_summary "$directory" "$scope" "$backend" "$selection" "$group_added"
 }
 
 remove_owned_link() {
   local link="$1" target="$2" scope="$3"
-  if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then
+  if as_scope "$scope" test -L "$link" && [ "$(as_scope "$scope" readlink "$link")" = "$target" ]; then
     as_scope "$scope" rm -f "$link"
   fi
 }
 
 uninstall_project() {
-  local selection="$1" scope="$2" backend="$3" contrib_override="${4:-}" directory core
+  local directory core
   directory=$(installation_dir "$scope" "$backend")
   for core in $(selected_cores "$selection"); do
-    remove_service "$backend" "$core" "$scope" "$(service_dir "$scope" "$backend")" "$contrib_override"
+    remove_service "$backend" "$core" "$scope" "$(service_dir "$scope" "$backend")" "$contrib_path"
   done
   for core in $(selected_cores "$selection"); do
     # Preserve core configs and backups so uninstall does not discard profiles.
     as_scope "$scope" rm -f "$directory/$core/$core"
   done
   if [ "$selection" = all ] || { [ ! -f "$directory/mihomo/mihomo" ] && [ ! -f "$directory/sing-box/sing-box" ]; }; then
-    if [ "$scope" = system ]; then remove_owned_link /usr/local/bin/clashtui "$directory/bin/clashtui" system; fi
+    remove_owned_link "$(cli_link_path "$scope")" "$directory/bin/clashtui" "$scope"
     as_scope "$scope" rm -f "$directory/bin/clashtui"
     as_scope "$scope" rmdir "$directory/bin" "$directory" 2>/dev/null || true
     reload_services "$scope" "$backend"
@@ -857,23 +1130,26 @@ main() (
   # failure must also terminate the substitution, before its result is published.
   trap 'die "Installer failed at line $LINENO"' ERR
   export LC_ALL=C
+  umask 022
+  ensure_sbin_path
   local action=install scope=system selection=all backend=auto-detect
-  local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes no_prompt=false upgrade=false prerelease=false
+  local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes
+  local no_prompt=false upgrade=false no_core_upgrade=false reset_config=false prerelease=false
   local contrib_path=
   local scope_set=false core_set=false templates_set=false rules_set=false work
   parse_options "$@"
-  resolve_choices
   backend=$(resolve_backend "$backend")
-  readonly action scope selection backend repo version templates rules_dat no_prompt upgrade prerelease contrib_path
+  resolve_choices
+  readonly action scope selection backend repo version templates rules_dat no_prompt upgrade no_core_upgrade reset_config prerelease contrib_path
   preflight "$scope" "$backend" "$no_prompt" "$action"
   if [ "$action" = uninstall ]; then
-    uninstall_project "$selection" "$scope" "$backend" "$contrib_path"
+    uninstall_project
   else
     work=$(mktemp -d "${TMPDIR:-/tmp}/clashtui-install.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    install_project "$selection" "$scope" "$backend" "$repo" "$version" "$templates" "$rules_dat" "$work" "$contrib_path" "$upgrade" "$prerelease"
+    install_project "$work"
   fi
 )
 
