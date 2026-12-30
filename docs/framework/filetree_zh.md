@@ -62,6 +62,10 @@ src/
 ├── cli/
 │   ├── handler.rs                   # profile / service (start|stop|restart|reload|status) / mode 同步子命令分派
 │   └── utils.rs                     # 版本号常量与 Shell 补全生成
+├── installer_tests.rs               # #[cfg(test)] installs/ 独立安装器测试入口
+├── installer_tests/
+│   ├── unix.rs                      # Unix installs/install 安装、升级、配置重置、双目录卸载与 sbin 账户测试
+│   └── windows.rs                   # Windows installs/install.ps1 运行中服务升级文件锁、配置重置与卸载测试
 ├── test_support.rs                  # #[cfg(test)] 共享临时目录守卫、Fixture 读取、退出码与单线程 block_on 辅助
 ├── tui.rs                           # tui::run() 前置配置校验入口与测试辅助
 └── tui/

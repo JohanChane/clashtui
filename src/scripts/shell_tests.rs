@@ -16,21 +16,21 @@ use crate::{
     test_support::{TempDir, exit_status},
 };
 
-pub(super) struct ShellHarness {
-    pub(super) dir: TempDir,
+struct ShellHarness {
+    dir: TempDir,
     manifest_scripts: PathBuf,
-    pub(super) path_env: String,
-    pub(super) cancel: AtomicBool,
+    path_env: String,
+    cancel: AtomicBool,
 }
 
-pub(super) fn write_executable(path: impl AsRef<Path>, body: &str) {
+fn write_executable(path: impl AsRef<Path>, body: &str) {
     let path = path.as_ref();
     std::fs::write(path, body).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 impl ShellHarness {
-    pub(super) fn new(prefix: &str) -> Self {
+    fn new(prefix: &str) -> Self {
         let dir = TempDir::new(prefix);
         let stubs = dir.join("stubs");
         std::fs::create_dir_all(&stubs).unwrap();
@@ -277,7 +277,7 @@ exit 0
     }
 }
 
-pub(super) fn capture_mode() -> ProcessOutputMode {
+fn capture_mode() -> ProcessOutputMode {
     ProcessOutputMode::Capture {
         stdout_limit: 64 * 1024,
         stderr_limit: 64 * 1024,

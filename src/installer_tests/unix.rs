@@ -1,14 +1,33 @@
 use std::{
     ffi::OsString,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
     time::Duration,
 };
 
-use super::shell_tests::{ShellHarness, capture_mode, write_executable};
-use crate::command::{CommandSpec, Input, ProcessOutput};
+use crate::{
+    command::{CommandSpec, Input, ProcessOutput, ProcessOutputMode},
+    test_support::TempDir,
+};
+
+fn write_executable(path: impl AsRef<Path>, body: &str) {
+    let path = path.as_ref();
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn capture_mode() -> ProcessOutputMode {
+    ProcessOutputMode::Capture {
+        stdout_limit: 64 * 1024,
+        stderr_limit: 64 * 1024,
+        fail_on_stdout_overflow: false,
+    }
+}
 
 struct UnixInstallerHarness {
-    shell: ShellHarness,
+    dir: TempDir,
+    cancel: AtomicBool,
     contrib: PathBuf,
     home: PathBuf,
     xdg_cfg: PathBuf,
@@ -19,38 +38,50 @@ struct UnixInstallerHarness {
     sys_bin_dir: PathBuf,
     curl_log: PathBuf,
     wrapper: PathBuf,
+    stubs: PathBuf,
+    path_env: String,
     path_with_prebins: String,
 }
 
 impl UnixInstallerHarness {
     fn new(prefix: &str) -> Self {
-        let shell = ShellHarness::new(prefix);
-        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let installer = manifest_dir.join("installs/install");
-        let contrib = manifest_dir.join("contrib");
-
-        let home = shell.dir.join("home");
-        let xdg_cfg = home.join(".config");
-        let cfg_dir = xdg_cfg.join("clashtui");
-        let user_install = home.join(".local/clashtui");
-        let sys_install = shell.dir.join("mock-opt-clashtui");
-        let sys_service_dir = shell.dir.join("mock-systemd-system");
-        let sys_bin_dir = shell.dir.join("mock-usr-local-bin");
-        let preinstalled_bins = shell.dir.join("prebins");
-        let curl_log = shell.dir.join("curl.log");
-
-        for dir in [&preinstalled_bins, &xdg_cfg, &sys_service_dir, &sys_bin_dir] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        for (name, ver) in [("clashtui", "v1"), ("sing-box", "v1"), ("mihomo", "v1")] {
-            write_executable(
-                preinstalled_bins.join(name),
-                &format!("#!/bin/sh\nprintf '{name}-{ver}\\n'\n"),
-            );
-        }
+        let dir = TempDir::new(prefix);
+        let stubs = dir.join("stubs");
+        std::fs::create_dir_all(&stubs).unwrap();
 
         write_executable(
-            shell.dir.join("stubs/curl"),
+            stubs.join("id"),
+            "#!/bin/sh\nif [ \"${1:-}\" = -u ]; then printf '1000\\n'; else exec /usr/bin/id \"$@\"; fi\n",
+        );
+        write_executable(
+            stubs.join("sudo"),
+            r#"#!/bin/sh
+if [ "${1:-}" != "-n" ] || [ "${2:-}" != "--" ]; then
+    printf 'unexpected sudo args: %s\n' "$*" >&2
+    exit 99
+fi
+shift 2
+exec "$@"
+"#,
+        );
+        write_executable(
+            stubs.join("systemctl"),
+            r#"#!/bin/sh
+for arg do
+    if [ "$arg" = show ]; then
+        printf 'LoadState=loaded\nActiveState=active\n'
+        exit 0
+    fi
+done
+exit 0
+"#,
+        );
+        write_executable(
+            stubs.join("uname"),
+            "#!/bin/sh\nif [ \"${1:-}\" = \"-m\" ]; then printf 'x86_64\\n'; else printf 'Linux\\n'; fi\n",
+        );
+        write_executable(
+            stubs.join("curl"),
             r#"#!/bin/sh
 set -eu
 out=""
@@ -91,7 +122,31 @@ esac
 "#,
         );
 
-        let wrapper = shell.dir.join("run_installer.sh");
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let installer = manifest_dir.join("installs/install");
+        let contrib = manifest_dir.join("contrib");
+
+        let home = dir.join("home");
+        let xdg_cfg = home.join(".config");
+        let cfg_dir = xdg_cfg.join("clashtui");
+        let user_install = home.join(".local/clashtui");
+        let sys_install = dir.join("mock-opt-clashtui");
+        let sys_service_dir = dir.join("mock-systemd-system");
+        let sys_bin_dir = dir.join("mock-usr-local-bin");
+        let preinstalled_bins = dir.join("prebins");
+        let curl_log = dir.join("curl.log");
+
+        for p in [&preinstalled_bins, &xdg_cfg, &sys_service_dir, &sys_bin_dir] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        for (name, ver) in [("clashtui", "v1"), ("sing-box", "v1"), ("mihomo", "v1")] {
+            write_executable(
+                preinstalled_bins.join(name),
+                &format!("#!/bin/sh\nprintf '{name}-{ver}\\n'\n"),
+            );
+        }
+
+        let wrapper = dir.join("run_installer.sh");
         write_executable(
             &wrapper,
             &format!(
@@ -134,9 +189,16 @@ main "$@"
             ),
         );
 
-        let path_with_prebins = format!("{}:{}", preinstalled_bins.display(), shell.path_env);
+        let path_env = format!(
+            "{}:{}",
+            stubs.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let path_with_prebins = format!("{}:{path_env}", preinstalled_bins.display());
+
         Self {
-            shell,
+            dir,
+            cancel: AtomicBool::new(false),
             contrib,
             home,
             xdg_cfg,
@@ -147,6 +209,8 @@ main "$@"
             sys_bin_dir,
             curl_log,
             wrapper,
+            stubs,
+            path_env,
             path_with_prebins,
         }
     }
@@ -174,7 +238,7 @@ main "$@"
             CommandSpec {
                 program: "bash".into(),
                 args: cmd_args,
-                cwd: Some(self.shell.dir.to_path_buf()),
+                cwd: Some(self.dir.to_path_buf()),
                 envs: vec![
                     ("PATH".into(), self.path_with_prebins.clone().into()),
                     ("HOME".into(), self.home.as_os_str().to_os_string()),
@@ -205,7 +269,7 @@ main "$@"
                 timeout: Some(Duration::from_secs(15)),
                 keep_children_on_success: false,
             },
-            &self.shell.cancel,
+            &self.cancel,
         )
         .unwrap()
     }
@@ -608,18 +672,18 @@ fn unix_installer_handles_dual_scope_detection_and_partial_or_full_uninstall() {
 
 #[test]
 fn unix_installer_resolves_sbin_account_tools_and_group_relogin() {
-    let shell = ShellHarness::new("installer-sbin");
+    let h = UnixInstallerHarness::new("installer-sbin");
     let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("installs/install");
 
-    let isolated_bin = shell.dir.join("isolated-bin");
-    let debian_sbin = shell.dir.join("debian-sbin");
-    let alpine_sbin = shell.dir.join("alpine-sbin");
-    let acct_log = shell.dir.join("acct.log");
+    let isolated_bin = h.dir.join("isolated-bin");
+    let debian_sbin = h.dir.join("debian-sbin");
+    let alpine_sbin = h.dir.join("alpine-sbin");
+    let acct_log = h.dir.join("acct.log");
     for dir in [&isolated_bin, &debian_sbin, &alpine_sbin] {
         std::fs::create_dir_all(dir).unwrap();
     }
 
-    std::os::unix::fs::symlink(shell.dir.join("stubs/sudo"), isolated_bin.join("sudo")).unwrap();
+    std::os::unix::fs::symlink(h.stubs.join("sudo"), isolated_bin.join("sudo")).unwrap();
     write_executable(
         isolated_bin.join("id"),
         r#"#!/bin/sh
@@ -656,14 +720,13 @@ fi
 
     let run_acct_snippet = |snippet: &str, envs: &[(&str, &str)]| -> ProcessOutput {
         let mut full_envs = vec![
-            ("PATH".into(), shell.path_env.clone().into()),
+            ("PATH".into(), h.path_env.clone().into()),
             (
                 "MOCK_ISOLATED_BIN".into(),
                 isolated_bin.as_os_str().to_os_string(),
             ),
             ("USER".into(), "johan".into()),
             ("SUDO_USER".into(), "".into()),
-            ("MOCK_SUDO_MODE".into(), "ok".into()),
             ("MOCK_ACCT_LOG".into(), acct_log.as_os_str().to_os_string()),
         ];
         for (k, v) in envs {
@@ -680,14 +743,14 @@ fi
                     )
                     .into(),
                 ],
-                cwd: Some(shell.dir.to_path_buf()),
+                cwd: Some(h.dir.to_path_buf()),
                 envs: full_envs,
                 stdin: Input::Closed,
                 output: capture_mode(),
                 timeout: Some(Duration::from_secs(15)),
                 keep_children_on_success: false,
             },
-            &shell.cancel,
+            &h.cancel,
         )
         .unwrap()
     };
