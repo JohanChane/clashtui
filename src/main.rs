@@ -1,3 +1,6 @@
+#[macro_use]
+mod stdio;
+
 mod api;
 mod cli;
 mod command;
@@ -106,46 +109,39 @@ fn init_logger(cli_mode: bool, verbose: u8) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn main() {
+fn run() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+
     #[cfg(unix)]
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o002));
 
-    let cmd = match cli::from_env().handle_early_exit() {
-        Ok(Some(cmd)) => cmd,
-        Ok(None) => return,
-        Err(e) => {
-            eprintln!("Error: {}", command::format_error(&e));
-            std::process::exit(1);
-        }
+    let Some(cmd) = cli::from_env().handle_early_exit()? else {
+        return Ok(());
     };
 
-    if let Err(e) = config::init(cmd.config_dir.clone()) {
-        eprintln!(
-            "Error: Failed to load config: {}",
-            command::format_error(&e)
-        );
-        std::process::exit(1);
-    }
-
-    if let Err(e) = init_logger(cmd.command.is_some(), cmd.verbose) {
-        eprintln!("Error: {}", command::format_error(&e));
-        std::process::exit(1);
-    }
+    config::init(cmd.config_dir.clone()).context("Failed to load config")?;
+    init_logger(cmd.command.is_some(), cmd.verbose)?;
 
     // Handle CLI subcommands (profile, service, mode)
     if cmd.command.is_some() {
-        if let Err(e) = cli::handle_cli(cmd) {
-            eprintln!("Error: {}", command::format_error(&e));
-            std::process::exit(1);
-        }
-        return;
+        return cli::handle_cli(cmd);
     }
 
     perms::check_startup_perms();
 
-    if let Err(e) = tui::run() {
-        eprintln!("Error: {}", command::format_error(&e));
-        std::process::exit(1);
+    tui::run().inspect_err(|e| {
+        log::error!("TUI exited with error: {}", command::format_error(e));
+    })
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) if stdio::is_broken_pipe(&e) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            let _ = errln!("Error: {}", command::format_error(&e));
+            std::process::ExitCode::FAILURE
+        }
     }
 }
 

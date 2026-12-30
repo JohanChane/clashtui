@@ -20,7 +20,7 @@ fn confirm_repair(input: &str) -> bool {
 
 #[cfg(unix)]
 pub fn check_startup_perms() {
-    use std::io::{IsTerminal, Write};
+    use std::io::IsTerminal;
 
     if !std::io::stdin().is_terminal() {
         return;
@@ -32,13 +32,19 @@ pub fn check_startup_perms() {
             continue;
         }
 
-        print!(
+        if out!(
             "File permissions in '{}' need repair. Fix now? [Y/n] ",
             dir.display()
-        );
-        let _ = std::io::stdout().flush();
+        )
+        .is_err()
+        {
+            return;
+        }
         let mut input = String::new();
-        let _ = std::io::stdin().read_line(&mut input);
+        match std::io::stdin().read_line(&mut input) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
 
         if !confirm_repair(&input) {
             continue;
@@ -53,9 +59,10 @@ pub fn check_startup_perms() {
             let _signals = crate::command::signal_scope(cancel.clone())?;
             repair_file_permissions(dir, &group, &cancel)
         })() {
-            eprintln!("Error: {}", crate::command::format_error(&e));
-            print!("Press Enter to continue...");
-            let _ = std::io::stdout().flush();
+            let _ = errln!("Error: {}", crate::command::format_error(&e));
+            if out!("Press Enter to continue...").is_err() {
+                return;
+            }
             let _ = std::io::stdin().read_line(&mut String::new());
         }
     }
@@ -207,7 +214,7 @@ fn repair_file_permissions(
 ) -> Result<()> {
     for args in repair_sudo_commands(dir, group_name) {
         let status = crate::command::inherit(std::ffi::OsStr::new("sudo"), &args, cancel)?;
-        println!("Command exited: {status}");
+        let _ = outln!("Command exited: {status}");
         anyhow::ensure!(status.success(), "sudo failed: {status}");
     }
     Ok(())

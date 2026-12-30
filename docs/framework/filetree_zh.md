@@ -6,14 +6,15 @@
 
 模块依赖严格自底向上，禁止反向引用（`tui/` 内部同样严格保持 DAG 拓扑无环）：
 
-`command` → `config` → `scripts` → (`api` | `http` | `core_check` | `profile` | `service`) → (`cli` | `tui` | `perms` | `darwin_dns`) → `main`
+(`stdio` | `command`) → `config` → `scripts` → (`api` | `http` | `core_check` | `profile` | `service`) → (`cli` | `tui` | `perms` | `darwin_dns`) → `main`
 
+- **`stdio`**：无策略标准流写入宏（`out!` / `outln!` / `errln!`，返回 `io::Result` 替代会 panic 的标准打印宏）与 `BrokenPipe` 判定；零内部依赖。
 - **`command`**：纯跨平台同步进程执行与进程组/Job 原语；不感知配置、核心、脚本或 UI。
 - **`config`**：双核对称配置模型（`"mihomo"` / `"sing-box"`）、路径一次归一化（`CONFIG_ROOT` 相对解析、`\\?\` 剥离）与持久化（`clashtui.db`）；不执行外部命令、不读写交互终端、不引用 `tui`。
 - **`scripts`**：`scripts.json` 必填契约校验（双核 `status_core`、`ExecMode` / `OutputMode` / `refresh_core`）、变量模板展开与动作协议，无全局静态状态。
 - **`api` / `http` / `core_check` / `profile` / `service`**：纯同步无 UI 业务领域层（本地 Clash REST API 客户端、外部 HTTP 2xx 下载与线程池并发、双核配置语法校验、Profile/Template 渲染与订阅流量解析、`switch_core` 与按需重载状态机），不依赖 `tokio`。
 - **`cli` / `tui` / `perms` / `darwin_dns`**：同步命令行子命令、单线程事件驱动 TUI 运行时及平台权限/守护包装器（单线程 `current_thread` `tokio` 严格收敛在 `tui/` 内）。
-- **`main`**：启动编排（CLI 解析 → Config 初始化 → CLI 分派或权限自检 → `tui::run()` 前置校验 `scripts.json` / `keymap.yaml` / `theme.yaml` → 退出持久化）。
+- **`main`**：启动编排（CLI 解析 → Config 初始化 → 日志初始化 → CLI 分派或权限自检 → `tui::run()` 前置校验 `scripts.json` / `keymap.yaml` / `theme.yaml`）与统一 `ExitCode` / `BrokenPipe` 出口兜底。
 
 ## `src/` 目录树
 
@@ -21,7 +22,8 @@
 
 ```text
 src/
-├── main.rs                          # 启动编排、零外部依赖 UTC 日志时间戳、umask 与权限自检
+├── main.rs                          # 启动编排、单一 ExitCode 出口、零外部依赖 UTC 日志时间戳与 umask
+├── stdio.rs                         # 非 panic 标准流写入宏（out! / outln! / errln!）与 BrokenPipe 判定
 ├── command.rs                       # 同步进程执行引擎（CommandSpec / run / capture / inherit / signal_scope / format_error）
 ├── command/
 │   ├── unix.rs                      # POSIX 进程组、tcsetpgrp 前台交接、唤醒管道、信号与非阻塞管道
@@ -81,7 +83,7 @@ src/
     │   ├── input.rs                 # 文本输入弹窗（CJK 游标与修饰键拦截）
     │   ├── select.rs                # 标准模态列表选择弹窗（SelectPopup）
     │   └── fzf.rs                   # 内置模糊搜索列表弹窗
-    ├── term.rs                      # SyncTerminal（?2026h/?2026l 原子刷屏）、终端租约协调器与 50ms 轮询等待
+    ├── term.rs                      # SyncTerminal（?2026h/?2026l 原子刷屏与安全析构）、终端断连判定与租约协调器
     ├── signals.rs                   # OS 信号回调直投 UiTx::signal 与 Unix SIGTSTP/SIGCONT 同步挂起恢复
     ├── monitor.rs                   # CoreMonitor 后台探测、MonitorView 只读快照与离线真 0Hz 策略
     ├── commands.rs                  # 单任务槽后台调度器（状态轮询抢占与事件唤醒退出）
@@ -129,6 +131,6 @@ contrib/
 └── templates/                       # Mihomo（generic_tpl*.yaml）与 sing-box 1.14+（tun_*_tpl.json）配置模板
 
 installs/                            # Unix（install）与 Windows（install.ps1）安装/升级/卸载脚本
-tests/                               # 独立安装器集成测试（installer.rs + installer/）及模板、Profile、API 测试夹具
+tests/                               # 安装器（installer.rs + installer/）、终端挂断与管道关闭（pty_hangup.rs）集成测试及模板/Profile/API 夹具
 docs/                                # 用户文档、功能设计与 framework/ 架构图集
 ```

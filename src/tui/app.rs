@@ -110,125 +110,14 @@ impl App {
         let mut events = input::InputReader::start();
         let mut terminal = term::SyncTerminal::new()?;
 
-        let result = async {
-            let mut dirty = true;
-            while !app.quit && !crate::command::shutdown_requested() {
-                if dirty {
-                    app.sync();
-                    terminal.draw(|f| app.render(f))?;
-                    dirty = false;
-                }
-
-                enum LoopWake {
-                    Input(Option<std::io::Result<crossterm::event::Event>>),
-                    Msg(UiMsg),
-                    Tick,
-                }
-
-                let next_wake = app.next_wakeup(Instant::now());
-                let wake = {
-                    use std::future::Future;
-                    use std::task::Poll;
-
-                    let mut ev_fut = std::pin::pin!(events.next_event());
-                    let mut msg_fut = std::pin::pin!(rx.recv());
-                    let mut sleep_fut = std::pin::pin!(async move {
-                        match next_wake {
-                            Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
-                            None => std::future::pending().await,
-                        }
-                    });
-                    std::future::poll_fn(|cx| {
-                        if let Poll::Ready(ev) = ev_fut.as_mut().poll(cx) {
-                            return Poll::Ready(LoopWake::Input(ev));
-                        }
-                        if let Poll::Ready(Some(msg)) = msg_fut.as_mut().poll(cx) {
-                            return Poll::Ready(LoopWake::Msg(msg));
-                        }
-                        if sleep_fut.as_mut().poll(cx).is_ready() || app.poll_tasks(cx).is_ready() {
-                            return Poll::Ready(LoopWake::Tick);
-                        }
-                        Poll::Pending
-                    })
-                    .await
-                };
-
-                match wake {
-                    LoopWake::Input(ev) => match ev {
-                        Some(ev) => {
-                            let mut current = ev?;
-                            let mut resized = false;
-                            for _ in 0..MAX_INPUT_BATCH {
-                                let keep_draining =
-                                    app.handle_terminal_event(current, &mut resized, &mut dirty);
-                                if !keep_draining
-                                    || app.quit
-                                    || crate::command::shutdown_requested()
-                                {
-                                    break;
-                                }
-                                match events.try_next_event() {
-                                    Some(next) => current = next?,
-                                    None => break,
-                                }
-                            }
-                            if resized {
-                                terminal.autoresize()?;
-                            }
-                        }
-                        None => anyhow::bail!("Terminal input reader stopped"),
-                    },
-                    LoopWake::Msg(msg) => {
-                        #[cfg(unix)]
-                        let mut full_redraw = false;
-                        #[cfg(unix)]
-                        let mut suspend_req = false;
-                        let mut lease_req = None;
-                        let mut next_msg = Some(msg);
-                        while let Some(current) = next_msg {
-                            match app.handle_ui_msg(current) {
-                                MsgOutcome::None => {}
-                                #[cfg(unix)]
-                                MsgOutcome::FullRedraw => full_redraw = true,
-                                #[cfg(unix)]
-                                MsgOutcome::Suspend => {
-                                    suspend_req = true;
-                                    break;
-                                }
-                                MsgOutcome::Lease(request) => {
-                                    lease_req = Some(request);
-                                    break;
-                                }
-                            }
-                            next_msg = rx.try_recv();
-                        }
-                        if let Some(request) = lease_req {
-                            coordinator.handoff(request, &mut events, &cancel).await?;
-                            terminal.autoresize()?;
-                            terminal.clear()?;
-                        } else {
-                            #[cfg(unix)]
-                            if suspend_req {
-                                if let Err(error) = coordinator.suspend(&mut events).await {
-                                    log::warn!("Could not suspend terminal: {error:#}");
-                                }
-                                terminal.autoresize()?;
-                                terminal.clear()?;
-                            } else if full_redraw {
-                                terminal.autoresize()?;
-                                terminal.clear()?;
-                            }
-                        }
-                        dirty = true;
-                    }
-                    LoopWake::Tick => {
-                        dirty = true;
-                    }
-                }
-            }
-
-            Ok::<(), anyhow::Error>(())
-        }
+        let result = Self::run_event_loop(
+            &mut app,
+            &mut rx,
+            &mut coordinator,
+            &cancel,
+            &mut events,
+            &mut terminal,
+        )
         .await;
 
         events.begin_shutdown();
@@ -240,8 +129,182 @@ impl App {
         drop(terminal);
         let restore_res = session.restore();
         log::trace!("App Exit");
-        result?;
-        restore_res
+        let terminal_disconnected = result?;
+        if let Err(err) = restore_res {
+            if terminal_disconnected
+                || term::is_terminal_disconnected(&err)
+                || crate::command::shutdown_requested()
+            {
+                log::debug!("Ignored terminal restore error on disconnected terminal: {err:#}");
+            } else {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// Run the main TUI event loop; returns `Ok(true)` when exiting due to terminal disconnect.
+    async fn run_event_loop<S: term::FrameSink>(
+        app: &mut Self,
+        rx: &mut event::UiRx,
+        coordinator: &mut term::Coordinator,
+        cancel: &term::CancelToken,
+        events: &mut input::InputReader,
+        terminal: &mut term::SyncTerminal<S>,
+    ) -> anyhow::Result<bool> {
+        match Self::drive_event_loop(app, rx, coordinator, cancel, events, terminal).await {
+            Ok(()) => Ok(false),
+            Err(err)
+                if term::is_terminal_disconnected(&err) || crate::command::shutdown_requested() =>
+            {
+                log::info!("Terminal disconnected, exiting TUI: {err:#}");
+                Ok(true)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn drive_event_loop<S: term::FrameSink>(
+        app: &mut Self,
+        rx: &mut event::UiRx,
+        coordinator: &mut term::Coordinator,
+        cancel: &term::CancelToken,
+        events: &mut input::InputReader,
+        terminal: &mut term::SyncTerminal<S>,
+    ) -> anyhow::Result<()> {
+        let mut dirty = true;
+        while !app.quit && !crate::command::shutdown_requested() {
+            if dirty {
+                app.sync();
+                terminal.draw(|f| app.render(f))?;
+                dirty = false;
+            }
+
+            enum LoopWake {
+                Input(Option<std::io::Result<crossterm::event::Event>>),
+                Msg(UiMsg),
+                Tick,
+            }
+
+            let next_wake = app.next_wakeup(Instant::now());
+            let wake = {
+                use std::future::Future;
+                use std::task::Poll;
+
+                let mut ev_fut = std::pin::pin!(events.next_event());
+                let mut msg_fut = std::pin::pin!(rx.recv());
+                let mut sleep_fut = std::pin::pin!(async move {
+                    match next_wake {
+                        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                        None => std::future::pending().await,
+                    }
+                });
+                std::future::poll_fn(|cx| {
+                    if let Poll::Ready(ev) = ev_fut.as_mut().poll(cx) {
+                        return Poll::Ready(LoopWake::Input(ev));
+                    }
+                    if let Poll::Ready(Some(msg)) = msg_fut.as_mut().poll(cx) {
+                        return Poll::Ready(LoopWake::Msg(msg));
+                    }
+                    if sleep_fut.as_mut().poll(cx).is_ready() || app.poll_tasks(cx).is_ready() {
+                        return Poll::Ready(LoopWake::Tick);
+                    }
+                    Poll::Pending
+                })
+                .await
+            };
+
+            match wake {
+                LoopWake::Input(ev) => match ev {
+                    Some(ev) => {
+                        let mut current = ev?;
+                        let mut resized = false;
+                        for _ in 0..MAX_INPUT_BATCH {
+                            let keep_draining =
+                                app.handle_terminal_event(current, &mut resized, &mut dirty);
+                            if !keep_draining || app.quit || crate::command::shutdown_requested() {
+                                break;
+                            }
+                            match events.try_next_event() {
+                                Some(next) => current = next?,
+                                None => break,
+                            }
+                        }
+                        if resized && !app.quit && !crate::command::shutdown_requested() {
+                            terminal.autoresize()?;
+                        }
+                    }
+                    None => {
+                        let err = events.take_terminal_error().unwrap_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "Terminal input reader stopped",
+                            )
+                        });
+                        return Err(err.into());
+                    }
+                },
+                LoopWake::Msg(msg) => {
+                    #[cfg(unix)]
+                    let mut full_redraw = false;
+                    #[cfg(unix)]
+                    let mut suspend_req = false;
+                    let mut lease_req = None;
+                    let mut next_msg = Some(msg);
+                    while let Some(current) = next_msg {
+                        match app.handle_ui_msg(current) {
+                            MsgOutcome::None => {}
+                            #[cfg(unix)]
+                            MsgOutcome::FullRedraw => full_redraw = true,
+                            #[cfg(unix)]
+                            MsgOutcome::Suspend => {
+                                suspend_req = true;
+                                break;
+                            }
+                            MsgOutcome::Lease(request) => {
+                                lease_req = Some(request);
+                                break;
+                            }
+                        }
+                        next_msg = rx.try_recv();
+                    }
+                    if app.quit || crate::command::shutdown_requested() {
+                        if let Some(request) = lease_req {
+                            request.cancel();
+                        }
+                        break;
+                    }
+                    if let Some(request) = lease_req {
+                        coordinator.handoff(request, events, cancel).await?;
+                        terminal.autoresize()?;
+                        terminal.clear()?;
+                    } else {
+                        #[cfg(unix)]
+                        if suspend_req {
+                            if let Err(error) = coordinator.suspend(events).await {
+                                if term::is_terminal_disconnected(&error)
+                                    || crate::command::shutdown_requested()
+                                {
+                                    return Err(error);
+                                }
+                                log::warn!("Could not suspend terminal: {error:#}");
+                            }
+                            terminal.autoresize()?;
+                            terminal.clear()?;
+                        } else if full_redraw {
+                            terminal.autoresize()?;
+                            terminal.clear()?;
+                        }
+                    }
+                    dirty = true;
+                }
+                LoopWake::Tick => {
+                    dirty = true;
+                }
+            }
+        }
+
+        Ok(())
     }
 
     fn start_tabs(&mut self) {

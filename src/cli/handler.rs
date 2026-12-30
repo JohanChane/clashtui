@@ -57,9 +57,9 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
 
             if profiles.is_empty() {
                 if type_filter.is_some() {
-                    println!("No profiles match the given type filter.");
+                    outln!("No profiles match the given type filter.")?;
                 } else if all {
-                    println!("No profiles in database.");
+                    outln!("No profiles in database.")?;
                 }
                 return Ok(());
             }
@@ -76,16 +76,16 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 let pf_name = pf.name.clone();
                 let is_active = current_name.as_deref() == Some(pf_name.as_str());
                 let no_pp_override = (without_proxyprovider && is_active).then_some(true);
-                println!("Updating profile: {pf_name}");
+                outln!("Updating profile: {pf_name}")?;
                 match crate::profile::update_profile_files(&pf, with_proxy) {
                     Ok(net_updates) => {
                         let failed_resources: Vec<_> =
                             net_updates.iter().filter(|u| !u.ok).collect();
-                        println!("  Updated: {pf_name} ({} resources)", net_updates.len());
+                        outln!("  Updated: {pf_name} ({} resources)", net_updates.len())?;
                         if !failed_resources.is_empty() {
                             let details =
                                 crate::profile::net_resource::format_net_updates(&net_updates);
-                            eprintln!("{details}");
+                            let _ = errln!("{details}");
                             failures.push(format!(
                                 "{pf_name}: {} resource(s) failed",
                                 failed_resources.len()
@@ -95,12 +95,12 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                             && let Err(sel_err) =
                                 crate::profile::select_profile_with_override(pf, no_pp_override)
                         {
-                            eprintln!("  Apply error: {sel_err:#}");
+                            let _ = errln!("  Apply error: {sel_err:#}");
                             failures.push(format!("{pf_name}: apply failed: {sel_err:#}"));
                         }
                     }
                     Err(e) => {
-                        eprintln!("  Error: {e:#}");
+                        let _ = errln!("  Error: {e:#}");
                         failures.push(format!("{pf_name}: {e:#}"));
                     }
                 }
@@ -108,7 +108,7 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
             if !failures.is_empty() {
                 bail!("Profile update failed:\n{}", failures.join("\n"));
             }
-            println!("Done.");
+            outln!("Done.")?;
             Ok(())
         }
         ProfileCommand::Select { name } => {
@@ -119,16 +119,16 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 let outcome = crate::profile::select_profile(pf)?;
                 match outcome {
                     crate::profile::SelectionOutcome::Reloaded => {
-                        println!("Profile selected: {name}");
+                        outln!("Profile selected: {name}")?;
                     }
                     crate::profile::SelectionOutcome::Saved => {
-                        println!("Profile selected: {name} (saved; service is not running)");
+                        outln!("Profile selected: {name} (saved; service is not running)")?;
                     }
                 }
             } else {
                 match CONFIG.current_profile_for_core() {
-                    Some(current) => println!("Current Profile: {}", current.name),
-                    None => println!("Current Profile: None"),
+                    Some(current) => outln!("Current Profile: {}", current.name)?,
+                    None => outln!("Current Profile: None")?,
                 }
             }
             Ok(())
@@ -148,21 +148,21 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
             pfs.sort_by(|a, b| a.name.cmp(&b.name));
             if pfs.is_empty() {
                 if type_filter.is_some() {
-                    println!("No profiles match the given type filter.");
+                    outln!("No profiles match the given type filter.")?;
                 } else {
-                    println!("No profiles found.");
+                    outln!("No profiles found.")?;
                 }
                 return Ok(());
             }
             for pf in &pfs {
                 if name_only {
-                    println!("{}", pf.name);
+                    outln!("{}", pf.name)?;
                 } else {
-                    println!(
+                    outln!(
                         "{}: {}",
                         pf.name,
                         pf.kind.get_domain().as_deref().unwrap_or("Unknown")
-                    );
+                    )?;
                 }
             }
             Ok(())
@@ -177,12 +177,12 @@ fn handle_service(command: ServiceCommand) -> Result<()> {
     match command {
         ServiceCommand::Start => {
             let output = crate::service::execute_current(crate::scripts::id::START_CORE)?;
-            println!("{output}");
+            outln!("{output}")?;
             Ok(())
         }
         ServiceCommand::Stop => {
             let output = crate::service::execute_current(crate::scripts::id::STOP_CORE)?;
-            println!("{output}");
+            outln!("{output}")?;
             Ok(())
         }
         ServiceCommand::Restart { soft } => {
@@ -193,22 +193,22 @@ fn handle_service(command: ServiceCommand) -> Result<()> {
                 );
                 crate::api::core_detect::ensure_core_matches(CoreType::Mihomo)?;
                 crate::api::control::restart().context("Soft restart failed")?;
-                println!("Core restarted (soft).");
+                outln!("Core restarted (soft).")?;
             } else {
                 let output = crate::service::execute_current(crate::scripts::id::RESTART_CORE)?;
-                println!("{output}");
+                outln!("{output}")?;
             }
             Ok(())
         }
         ServiceCommand::Reload => {
             let output = crate::service::execute_current(crate::scripts::id::RELOAD_CORE)?;
-            println!("{output}");
+            outln!("{output}")?;
             Ok(())
         }
         ServiceCommand::Status => {
             let core = CONFIG.current_core();
             let report = crate::service::status_current()?;
-            println!("{core}: {}", report.state.as_str());
+            outln!("{core}: {}", report.state.as_str())?;
             Ok(())
         }
     }
@@ -221,7 +221,7 @@ fn handle_mode(mode: Option<String>) -> Result<()> {
     match mode {
         None => {
             let config = crate::api::config::fetch().context("Failed to fetch config")?;
-            println!("{}", config.mode);
+            outln!("{}", config.mode)?;
             Ok(())
         }
         Some(mode_str) => {
@@ -229,7 +229,7 @@ fn handle_mode(mode: Option<String>) -> Result<()> {
             ensure!(!mode_str.is_empty(), "Mode must not be empty");
             let payload = serde_json::json!({"mode": mode_str}).to_string();
             crate::api::config::patch(payload).context("Failed to set mode")?;
-            println!("Mode set to: {mode_str}");
+            outln!("Mode set to: {mode_str}")?;
             Ok(())
         }
     }

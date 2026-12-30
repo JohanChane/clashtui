@@ -72,14 +72,12 @@ pub fn run_with_banners(
     match phase {
         ExecPhase::Background => command::run(spec, cancel),
         ExecPhase::Interactive { escalated } => {
-            println!("{core}: {id}");
-            let _ = std::io::stdout().flush();
+            let _ = outln!("{core}: {id}");
             let result = command::run(spec, cancel);
             if let Ok(output) = &result
                 && (!escalated || !output.status.success())
             {
-                println!("Command exited: {}", output.status);
-                let _ = std::io::stdout().flush();
+                let _ = outln!("Command exited: {}", output.status);
             }
             result
         }
@@ -312,10 +310,13 @@ fn present_cli_result(core: CoreType, id: &str, result: ActionResult) -> Result<
         if !presented.diagnostic.is_empty() {
             match presented.display {
                 OutputMode::Show => {
-                    print!("{}", presented.diagnostic);
-                    std::io::stdout().flush()?;
+                    crate::stdio::write_stdout(presented.diagnostic.as_bytes())?;
                 }
-                OutputMode::RawStdout => eprint!("{}", presented.diagnostic),
+                OutputMode::RawStdout => {
+                    let mut err = std::io::stderr().lock();
+                    let _ = err.write_all(presented.diagnostic.as_bytes());
+                    let _ = err.flush();
+                }
                 OutputMode::Silent | OutputMode::ErrorOnly => (),
             }
         }

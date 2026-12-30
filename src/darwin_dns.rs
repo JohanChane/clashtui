@@ -46,7 +46,7 @@ mod runtime {
     /// Entry point invoked by `/Library/LaunchDaemons/clashtui_singbox.plist`.
     pub(crate) fn run(config_path: &Path, command_args: &[String]) -> i32 {
         let Some((program, args)) = command_args.split_first() else {
-            eprintln!("[clashtui] missing sing-box command to execute");
+            let _ = errln!("[clashtui] missing sing-box command to execute");
             return 2;
         };
 
@@ -60,7 +60,7 @@ mod runtime {
         let (wake_read, wake_write) = match crate::command::new_wake_pipe() {
             Ok(pair) => pair,
             Err(err) => {
-                eprintln!("[clashtui] failed to create signal wake pipe: {err}");
+                let _ = errln!("[clashtui] failed to create signal wake pipe: {err}");
                 return 1;
             }
         };
@@ -78,7 +78,7 @@ mod runtime {
         let mut child = match Command::new(program).args(args).spawn() {
             Ok(child) => child,
             Err(err) => {
-                eprintln!("[clashtui] failed to spawn {program}: {err}");
+                let _ = errln!("[clashtui] failed to spawn {program}: {err}");
                 return 1;
             }
         };
@@ -113,7 +113,7 @@ mod runtime {
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    eprintln!("[clashtui] failed to wait on child process: {err}");
+                    let _ = errln!("[clashtui] failed to wait on child process: {err}");
                     clear_dns(&mut registration, &mut active_spec);
                     return 1;
                 }
@@ -129,7 +129,8 @@ mod runtime {
                                 flush_dns_cache();
                             }
                             Err(err) => {
-                                eprintln!("[clashtui] macOS TUN DNS registration failed: {err}");
+                                let _ =
+                                    errln!("[clashtui] macOS TUN DNS registration failed: {err}");
                                 failed_spec = Some(spec.clone());
                             }
                         }
@@ -222,7 +223,7 @@ mod runtime {
         let bytes = match std::fs::read(config_path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                eprintln!(
+                let _ = errln!(
                     "[clashtui] macOS TUN DNS skipped: cannot read {}: {err}",
                     config_path.display()
                 );
@@ -232,7 +233,7 @@ mod runtime {
         let outcome = match parse_tun_dns_spec_slice(&bytes) {
             Ok(outcome) => outcome,
             Err(err) => {
-                eprintln!(
+                let _ = errln!(
                     "[clashtui] macOS TUN DNS skipped: invalid JSON in {}: {err}",
                     config_path.display()
                 );
@@ -244,7 +245,7 @@ mod runtime {
             ParseOutcome::Enabled(spec) => Some(spec),
             ParseOutcome::Disabled => None,
             ParseOutcome::MissingUpstreamDns => {
-                eprintln!(
+                let _ = errln!(
                     "[clashtui] macOS TUN DNS skipped: no non-local dns.servers configured in {}",
                     config_path.display()
                 );

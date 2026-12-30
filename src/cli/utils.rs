@@ -6,12 +6,12 @@ pub fn gen_complete(shell: Option<clap_complete::Shell>) -> anyhow::Result<()> {
     use clap::CommandFactory;
     let shell = match shell {
         Some(target) => {
-            eprintln!("Target Shell is {target}");
+            let _ = errln!("Target Shell is {target}");
             target
         }
         None => match clap_complete::Shell::from_env() {
             Some(detected) => {
-                eprintln!("Detected Shell is {detected}");
+                let _ = errln!("Detected Shell is {detected}");
                 detected
             }
             None => anyhow::bail!(
@@ -21,11 +21,8 @@ pub fn gen_complete(shell: Option<clap_complete::Shell>) -> anyhow::Result<()> {
             ),
         },
     };
-    clap_complete::generate(
-        shell,
-        &mut super::Cmds::command(),
-        PKG_NAME,
-        &mut std::io::stdout(),
-    );
+    let mut buf = Vec::new();
+    clap_complete::generate(shell, &mut super::Cmds::command(), PKG_NAME, &mut buf);
+    crate::stdio::write_stdout(&buf)?;
     Ok(())
 }

@@ -152,8 +152,6 @@ pub fn forward_completed_output(
     display: OutputMode,
     process: CommandResult<ProcessOutput>,
 ) -> Result<PresentedOutput> {
-    use std::io::Write;
-
     let output = check_process_output(display, process)?;
     let (stdout_forwarded, diagnostic) = match display {
         OutputMode::Silent | OutputMode::ErrorOnly => (false, String::new()),
@@ -165,9 +163,7 @@ pub fn forward_completed_output(
             );
             let forwarded = !output.captured.stdout.is_empty();
             if forwarded {
-                let mut stdout = std::io::stdout().lock();
-                stdout.write_all(&output.captured.stdout)?;
-                stdout.flush()?;
+                crate::stdio::write_stdout(&output.captured.stdout)?;
             }
             let mut text = crate::command::display_output(&output.captured.stderr);
             if output.captured.stderr_truncated {
