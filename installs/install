@@ -221,7 +221,7 @@ resolve_choices() {
   $core_set || selection=$(ask_choice 'Cores' "$selection" all/mihomo/sing-box)
   if [ "$action" = uninstall ]; then
     [ "$(ask_choice "Uninstall $selection in $scope mode?" no yes/no)" = yes ] || exit 0
-  else
+  elif ! is_maintenance_mode; then
     $templates_set || templates=$(ask_choice 'Install templates' "$templates" yes/no)
     if [ "$selection" != sing-box ]; then
       $rules_set || rules_dat=$(ask_choice 'Download mihomo rules-dat' "$rules_dat" yes/no)
@@ -287,6 +287,9 @@ as_scope() {
 
 preflight() {
   local scope="$1" backend="$2" no_prompt="$3" action="$4" tool value
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -z "${CLASHTUI_CONFIG_DIR:-}" ]; then
+    die "Do not run with sudo directly; run as $SUDO_USER instead (e.g., sudo -v && bash installs/install ...)"
+  fi
   for value in "$HOME" "$(user_config_dir)" "${XDG_CONFIG_HOME:-$HOME/.config}"; do
     case "$value" in /*) ;; *) die "Expected an absolute path: $value" ;; esac
     case "$value" in *$'\n'*|*$'\r'*) die 'Paths must not contain newlines' ;; esac
@@ -320,9 +323,23 @@ preflight() {
 
 # Filesystem writes are confined to these helpers and the install/uninstall steps.
 # Copy to a sibling first, then rename, so an interrupted copy keeps the old file.
+ensure_dir() {
+  local dir="$1" scope="$2" parent
+  if as_scope "$scope" test -d "$dir"; then return 0; fi
+  if [ "$scope" = system ]; then
+    parent=$(dirname "$dir")
+    if [ "$parent" != "$dir" ] && ! as_scope system test -d "$parent"; then
+      ensure_dir "$parent" system
+    fi
+    as_scope system install -d -m 755 "$dir"
+  else
+    mkdir -p "$dir"
+  fi
+}
+
 publish_file() {
   local source="$1" destination="$2" mode="$3" scope="$4" backup="${5:-false}" backup_path index=1 temporary
-  as_scope "$scope" mkdir -p "$(dirname "$destination")"
+  ensure_dir "$(dirname "$destination")" "$scope"
   if as_scope "$scope" test -e "$destination" || as_scope "$scope" test -L "$destination"; then
     if as_scope "$scope" test -d "$destination" && ! as_scope "$scope" test -L "$destination"; then
       die "Refusing to replace directory: $destination"
@@ -947,11 +964,10 @@ cli_link_path() {
 }
 
 ensure_cli_link() {
-  local scope="$1" target="$2" link link_dir
+  local scope="$1" target="$2" link
   link=$(cli_link_path "$scope")
-  link_dir=$(dirname "$link")
-  if [ ! -e "$link" ] && [ ! -L "$link" ]; then
-    as_scope "$scope" mkdir -p "$link_dir"
+  if ! as_scope "$scope" test -e "$link" && ! as_scope "$scope" test -L "$link"; then
+    ensure_dir "$(dirname "$link")" "$scope"
     as_scope "$scope" ln -s "$target" "$link"
     log_info "Symlink: $link -> $target"
   fi
@@ -998,7 +1014,9 @@ install_project() {
   fi
 
   # Phase 2: publish prepared assets, configs, and service units.
+  ensure_dir "$directory/bin" "$scope"
   for core in $(selected_cores "$selection"); do
+    ensure_dir "$directory/$core/config" "$scope"
     if [ "$scope" = system ] && [ "$backend" != launchd ]; then
       if [ "$login_user" != root ] && ! user_in_group "$login_user" "$core"; then group_added=true; fi
       create_system_account "$core"
@@ -1029,7 +1047,7 @@ install_project() {
 
 remove_owned_link() {
   local link="$1" target="$2" scope="$3"
-  if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then
+  if as_scope "$scope" test -L "$link" && [ "$(as_scope "$scope" readlink "$link")" = "$target" ]; then
     as_scope "$scope" rm -f "$link"
   fi
 }
@@ -1062,6 +1080,7 @@ main() (
   # failure must also terminate the substitution, before its result is published.
   trap 'die "Installer failed at line $LINENO"' ERR
   export LC_ALL=C
+  umask 022
   ensure_sbin_path
   local action=install scope=system selection=all backend=auto-detect
   local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes

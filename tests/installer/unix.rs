@@ -39,7 +39,7 @@ impl UnixInstallerHarness {
 
         write_executable(
             stubs.join("id"),
-            "#!/bin/sh\nif [ \"${1:-}\" = -u ]; then printf '1000\\n'; else exec /usr/bin/id \"$@\"; fi\n",
+            "#!/bin/sh\nif [ \"${1:-}\" = -u ]; then printf '%s\\n' \"${MOCK_EUID:-1000}\"; else exec /usr/bin/id \"$@\"; fi\n",
         );
         write_executable(
             stubs.join("sudo"),
@@ -49,6 +49,7 @@ if [ "${1:-}" != "-n" ] || [ "${2:-}" != "--" ]; then
     exit 99
 fi
 shift 2
+umask 077
 exec "$@"
 "#,
         );
@@ -119,13 +120,13 @@ esac
         let xdg_cfg = home.join(".config");
         let cfg_dir = xdg_cfg.join("clashtui");
         let user_install = home.join(".local/clashtui");
-        let sys_install = dir.join("mock-opt-clashtui");
-        let sys_service_dir = dir.join("mock-systemd-system");
-        let sys_bin_dir = dir.join("mock-usr-local-bin");
+        let sys_install = dir.join("mock-opt/clashtui");
+        let sys_service_dir = dir.join("mock-systemd/system");
+        let sys_bin_dir = dir.join("mock-usr-local/bin");
         let preinstalled_bins = dir.join("prebins");
         let curl_log = dir.join("curl.log");
 
-        for p in [&preinstalled_bins, &xdg_cfg, &sys_service_dir, &sys_bin_dir] {
+        for p in [&preinstalled_bins, &xdg_cfg] {
             std::fs::create_dir_all(p).unwrap();
         }
         for (name, ver) in [("clashtui", "v1"), ("sing-box", "v1"), ("mihomo", "v1")] {
@@ -177,7 +178,7 @@ esac
         let _ = std::fs::remove_file(&self.curl_log);
     }
 
-    fn run(&self, args: &[&str], dl_ver: &str) -> Output {
+    fn run_with_envs(&self, args: &[&str], dl_ver: &str, extra_envs: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new("bash");
         cmd.arg(&self.harness)
             .arg(&self.installer)
@@ -190,8 +191,16 @@ esac
             .env("MOCK_SYS_SERVICE_DIR", &self.sys_service_dir)
             .env("MOCK_SYS_BIN_DIR", &self.sys_bin_dir)
             .env("MOCK_CURL_LOG", &self.curl_log)
-            .env("MOCK_DL_VER", dl_ver);
+            .env("MOCK_DL_VER", dl_ver)
+            .env("SUDO_USER", "");
+        for (k, v) in extra_envs {
+            cmd.env(k, v);
+        }
         run_command(&mut cmd, Duration::from_secs(15))
+    }
+
+    fn run(&self, args: &[&str], dl_ver: &str) -> Output {
+        self.run_with_envs(args, dl_ver, &[])
     }
 
     fn assert_ok(&self, args: &[&str], dl_ver: &str) -> String {
@@ -245,6 +254,18 @@ fn unix_installer_rejects_invalid_and_conflicting_options() {
     ] {
         h.assert_err(args, expected);
     }
+
+    // Running directly under `sudo` from a non-root account is rejected before polluting ~$SUDO_USER/.config
+    let sudo_direct = h.run_with_envs(
+        &["--service-controller", "systemd", "--no-prompt"],
+        "v2",
+        &[("MOCK_EUID", "0"), ("SUDO_USER", "johan")],
+    );
+    assert_ne!(sudo_direct.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&sudo_direct.stderr)
+            .contains("Do not run with sudo directly; run as johan instead")
+    );
 }
 
 #[test]
@@ -449,7 +470,8 @@ fn unix_installer_reset_config_backs_up_and_restores_defaults_without_redownload
     std::fs::write(&user_profile, "{\"my_profile\": true}\n").unwrap();
     std::fs::remove_file(h.user_cli_link()).unwrap();
 
-    // Standalone --reset-config performs zero downloads, backs up all 4 configs, and preserves templates/profiles
+    // Standalone --reset-config (even without --no-prompt) skips templates/rules-dat prompts,
+    // performs zero downloads, backs up all 4 configs, and preserves templates/profiles.
     h.clear_curl_log();
     h.assert_ok(
         &[
@@ -458,7 +480,6 @@ fn unix_installer_reset_config_backs_up_and_restores_defaults_without_redownload
             "systemd",
             "--contrib-dir",
             h.contrib_arg(),
-            "--no-prompt",
         ],
         "v4",
     );
@@ -507,7 +528,7 @@ fn unix_installer_reset_config_backs_up_and_restores_defaults_without_redownload
 fn unix_installer_handles_dual_scope_detection_and_partial_or_full_uninstall() {
     let h = UnixInstallerHarness::new("installer-uninstall");
 
-    // Install both system (all cores) and user (sing-box) trees
+    // Install both system (all cores, under simulated sudo `umask 077`) and user (sing-box) trees
     h.assert_ok(
         &[
             "--service-controller",
@@ -518,6 +539,20 @@ fn unix_installer_handles_dual_scope_detection_and_partial_or_full_uninstall() {
         ],
         "v2",
     );
+    for sys_dir in [
+        h.sys_install.parent().unwrap().to_path_buf(),
+        h.sys_install.clone(),
+        h.sys_install.join("bin"),
+        h.sys_install.join("sing-box"),
+        h.sys_install.join("sing-box/config"),
+        h.sys_service_dir.parent().unwrap().to_path_buf(),
+        h.sys_service_dir.clone(),
+        h.sys_bin_dir.parent().unwrap().to_path_buf(),
+        h.sys_bin_dir.clone(),
+    ] {
+        let mode = std::fs::metadata(&sys_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "expected 0755 on {}", sys_dir.display());
+    }
     h.assert_ok(
         &[
             "--is-user",

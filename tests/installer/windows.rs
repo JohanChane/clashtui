@@ -267,7 +267,8 @@ fn windows_installer_validates_flags_preserves_configs_and_resets_with_backups()
     );
 
     // 4. Once the conflicting directory has no installation (stale/broken config.yaml),
-    //    -Upgrade still blocks, while -ResetConfig backs up all 4 configs and rewrites defaults without downloading.
+    //    -Upgrade still blocks, while -ResetConfig rejects directory collisions on target files
+    //    and otherwise backs up all 4 configs and rewrites defaults without prompts or downloads.
     std::fs::remove_dir_all(&other_active).unwrap();
     h.assert_err(
         &["-Upgrade", "-ContribDir", h.contrib_arg(), "-y"],
@@ -275,9 +276,19 @@ fn windows_installer_validates_flags_preserves_configs_and_resets_with_backups()
         "Pass -InstallDir <PATH> explicitly",
     );
 
+    std::fs::remove_file(&scripts_json).unwrap();
+    std::fs::create_dir(&scripts_json).unwrap();
+    h.assert_err(
+        &["-ResetConfig", "-ContribDir", h.contrib_arg()],
+        &[("MOCK_DL_VER", "v3")],
+        "Refusing to replace directory",
+    );
+    std::fs::remove_dir(&scripts_json).unwrap();
+    std::fs::write(&scripts_json, custom_scripts).unwrap();
+
     h.clear_events();
     h.assert_ok(
-        &["-ResetConfig", "-ContribDir", h.contrib_arg(), "-y"],
+        &["-ResetConfig", "-ContribDir", h.contrib_arg()],
         &[("MOCK_DL_VER", "v3")],
     );
     assert!(

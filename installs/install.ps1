@@ -341,9 +341,11 @@ function Resolve-Choices([pscustomobject]$Opts) {
     if ($Opts.Action -eq "uninstall") {
         return ((Read-Choice "Uninstall $($Opts.Core) in $($Opts.InstallDir)?" "no" @("yes", "no")) -eq "yes")
     }
-    if (-not $Opts.TemplatesSet) { $Opts.Templates = Read-Choice "Install templates" $Opts.Templates @("yes", "no") }
-    if ($Opts.Core -ne "sing-box" -and -not $Opts.RulesDatSet) {
-        $Opts.RulesDat = Read-Choice "Download mihomo rules-dat" $Opts.RulesDat @("yes", "no")
+    if (-not (Test-IsMaintenanceMode $Opts)) {
+        if (-not $Opts.TemplatesSet) { $Opts.Templates = Read-Choice "Install templates" $Opts.Templates @("yes", "no") }
+        if ($Opts.Core -ne "sing-box" -and -not $Opts.RulesDatSet) {
+            $Opts.RulesDat = Read-Choice "Download mihomo rules-dat" $Opts.RulesDat @("yes", "no")
+        }
     }
     return $true
 }
@@ -775,6 +777,9 @@ function Publish-File {
     $destPath = Resolve-NormalizedPath $Destination
     $destDir = Split-Path -Path $destPath -Parent
     $destName = Split-Path -Path $destPath -Leaf
+    if (Test-Path -LiteralPath $destPath -PathType Container) {
+        throw "Refusing to replace directory: $destPath"
+    }
     if ($destDir -and -not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
     if (Test-FilesIdentical $srcPath $destPath) { return }
     if ($Backup -and (Test-Path -LiteralPath $destPath -PathType Leaf)) {
@@ -817,7 +822,7 @@ function Publish-ConfigFile {
 }
 
 function Seed-File([string]$Source, [string]$Destination) {
-    if (-not (Test-Path -LiteralPath $Destination -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $Destination)) {
         Publish-File -Source $Source -Destination $Destination
     }
 }
