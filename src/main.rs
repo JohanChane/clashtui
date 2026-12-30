@@ -134,12 +134,27 @@ fn run() -> anyhow::Result<()> {
     })
 }
 
+const RELEASES_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+
+fn format_exit_error(error: &anyhow::Error) -> String {
+    let detail = command::format_error(error);
+    if config::is_config_error(error) {
+        format!(
+            "Error: {detail}\n\n\
+             Hint: If this occurred after upgrading ClashTui, your local config files or clashtui.db may need updating for breaking changes.\n  \
+             See release notes at: {RELEASES_URL}"
+        )
+    } else {
+        format!("Error: {detail}")
+    }
+}
+
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) if stdio::is_broken_pipe(&e) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            let _ = errln!("Error: {}", command::format_error(&e));
+            let _ = errln!("{}", format_exit_error(&e));
             std::process::ExitCode::FAILURE
         }
     }
@@ -147,7 +162,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::utc_parts_from_epoch;
+    use super::{RELEASES_URL, format_exit_error, utc_parts_from_epoch};
 
     #[test]
     fn utc_parts_formats_epoch_and_leap_day() {
@@ -157,5 +172,40 @@ mod tests {
             utc_parts_from_epoch(1_709_251_199),
             (2024, 2, 29, 23, 59, 59)
         );
+    }
+
+    #[test]
+    fn config_load_errors_append_breaking_change_releases_hint() {
+        let dir = crate::test_support::TempDir::new("clashtui-legacy-cfg-hint");
+        std::fs::write(dir.path().join("config.yaml"), "singbox:\n  core: {}\n").unwrap();
+        std::fs::write(dir.path().join("clashtui.db"), "core_type: singbox\n").unwrap();
+
+        let err = crate::config::Config::load_for_test(dir.path().to_path_buf())
+            .err()
+            .expect("legacy config must fail")
+            .context("Failed to load config");
+        let rendered = format_exit_error(&err);
+        assert!(
+            rendered.starts_with("Error: Failed to load config: Failed to parse "),
+            "unexpected error header: {rendered}"
+        );
+        assert!(rendered.contains("breaking changes"), "{rendered}");
+        assert!(rendered.contains(RELEASES_URL), "{rendered}");
+
+        let script_err =
+            crate::scripts::config::load(dir.path()).expect_err("missing scripts.json must fail");
+        let rendered_script = format_exit_error(&script_err);
+        assert!(rendered_script.contains(RELEASES_URL), "{rendered_script}");
+    }
+
+    #[test]
+    fn runtime_errors_do_not_append_config_migration_hint() {
+        let err = anyhow::anyhow!("Core API request failed").context("connection refused");
+        let rendered = format_exit_error(&err);
+        assert_eq!(
+            rendered,
+            "Error: connection refused: Core API request failed"
+        );
+        assert!(!rendered.contains("Hint:"));
     }
 }

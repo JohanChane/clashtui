@@ -321,7 +321,8 @@ impl Theme {
             return Ok(());
         }
         let theme = load_theme(&path)
-            .with_context(|| format!("failed to load theme at {}", path.display()))?;
+            .with_context(|| format!("failed to load theme at {}", path.display()))
+            .map_err(crate::config::mark_config_error)?;
         let _ = GLOBAL_THEME.set(theme);
         Ok(())
     }

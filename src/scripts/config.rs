@@ -87,6 +87,10 @@ where
 }
 
 pub fn load(config_root: &Path) -> Result<ScriptConfig> {
+    load_inner(config_root).map_err(crate::config::mark_config_error)
+}
+
+fn load_inner(config_root: &Path) -> Result<ScriptConfig> {
     let path = config_root.join(FILE_NAME);
     let text = std::fs::read_to_string(&path).with_context(|| {
         format!(
