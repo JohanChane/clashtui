@@ -29,7 +29,7 @@
   - 未显式传参时，交互模式按默认值提示用户选择安装位置、核心（`all` / `mihomo` / `sing-box`）、模板与 `rules-dat`；免询问模式（`--no-prompt` / `-NoPrompt`）直接使用默认值（Unix 为 `system` 模式，Windows 为 `%LOCALAPPDATA%\ClashTui` 或显式传入的 `-InstallDir`）。
 - **升级（`--upgrade` / `-Upgrade`）、重置配置（`--reset-config` / `-ResetConfig`）与卸载（`--uninstall` / `-Uninstall`）**：
   - **Unix 安装位置探测**：未传 `--is-user` 时直接检查系统目录与 `~/.local/clashtui` 两个固定路径。仅一处存在已装二进制（`bin/clashtui`、`mihomo/mihomo` 或 `sing-box/sing-box`）时自动沿用；两处同时存在时，交互模式询问 `system/user`，`--no-prompt` 默认选 `system` 并打印告警提示用 `--is-user` 指定用户目录。
-  - **Windows 安装位置定位**：未传 `-InstallDir` 时检查默认目录 `%LOCALAPPDATA%\ClashTui`——若已存在安装且不与现有 `config.yaml` 冲突则免询问直接沿用；若检测到 `$CLASHTUI_CONFIG_DIR\config.yaml` 已存在且指向其他目录，预检阶段（Preflight）直接报错退出并提示显式传入 `-InstallDir <PATH>`（交互模式下可在目录提示中输入该自定义目录）。
+  - **Windows 安装位置定位**：未传 `-InstallDir` 时检查默认目录 `%LOCALAPPDATA%\ClashTui`——若已存在安装且不与现有 `config.yaml` 冲突（或传入 `-ResetConfig` 且 `config.yaml` 指向的路径并无其他已安装实例）则免询问直接沿用；否则若检测到 `$CLASHTUI_CONFIG_DIR\config.yaml` 指向其他目录，预检阶段（Preflight）直接报错退出并提示显式传入 `-InstallDir <PATH>`（交互模式下可在目录提示中输入该自定义目录）。
   - **已装核心自动收窄（双端一致）**：未显式传 `--core` / `-Core` 时，检查目标 `<install_dir>` 下已有的核心二进制。若仅安装了单个核心（如只有 `sing-box`），自动只处理该核心；若两个核心均已安装，升级与重置配置免询问按 `all` 处理（交互式卸载仍保留 `all/mihomo/sing-box` 提问以便仅卸载单个核心）；若均未安装则按 `all` 处理。
 
 ## 二进制与 `contrib` 资源获取策略

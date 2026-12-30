@@ -149,7 +149,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 重装或升级会同步更新内置脚本 `scripts/*`（及 Unix 服务单元），默认保留现有的 `config.yaml`、`scripts.json`、运行中的核心配置、`core_override_config.*`、`template_proxy_providers.yaml` 及 `templates/*`。
 
-传入 `--reset-config`（Windows 为 `-ResetConfig`）可将 `config.yaml`、`scripts.json`、核心配置与 `core_override_config.*` 重置为安装默认值：
+传入 `--reset-config`（Windows 为 `-ResetConfig`；单独运行可保留现有二进制仅恢复默认配置，也可与 `--upgrade` / `-Upgrade` 组合使用）可将 `config.yaml`、`scripts.json`、核心配置与 `core_override_config.*` 重置为安装默认值：
 
 ```sh
 # Linux / macOS（用户模式无需 sudo -v）

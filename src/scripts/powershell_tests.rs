@@ -591,4 +591,46 @@ try {
         std::fs::read_to_string(default_install.join("mihomo/mihomo.exe")).unwrap(),
         "mihomo-v5"
     );
+
+    // 11. Stale/mismatched config.yaml pointing to a non-existent directory blocks -Upgrade without
+    //     -InstallDir, while -ResetConfig reuses the existing default install and rewrites config.yaml.
+    let stale_dir = dir.join("RemovedOldInstall");
+    let stale_cfg = format!(
+        "mihomo:\n  core:\n    config_dir: '{}'\n    bin_path: '{}'\n    config_path: '{}'\n  core_service:\n    service_name: clashtui_mihomo\ntimeout: 9\n",
+        stale_dir.join("mihomo/config").display(),
+        stale_dir.join("mihomo/mihomo.exe").display(),
+        stale_dir.join("mihomo/config/config.yaml").display(),
+    );
+    std::fs::write(cfg_dir.join("config.yaml"), &stale_cfg).unwrap();
+    let upg_conflict = run_ps(
+        &["-Upgrade", "-ContribDir", contrib_str, "-NoPrompt"],
+        &[("MOCK_DL_VER", "v5")],
+    );
+    assert_ne!(upg_conflict.status.code(), Some(0));
+    assert!(combined_out(&upg_conflict).contains("Pass -InstallDir <PATH> explicitly"));
+
+    let _ = std::fs::remove_file(&event_log);
+    let reset_stale = run_ps(
+        &["-ResetConfig", "-ContribDir", contrib_str, "-NoPrompt"],
+        &[("MOCK_DL_VER", "v6")],
+    );
+    assert_eq!(
+        reset_stale.status.code(),
+        Some(0),
+        "reset stale config failed: {}",
+        combined_out(&reset_stale)
+    );
+    assert!(
+        !event_log.exists(),
+        "-ResetConfig must not re-download binaries"
+    );
+    assert_eq!(
+        std::fs::read_to_string(default_install.join("mihomo/mihomo.exe")).unwrap(),
+        "mihomo-v5"
+    );
+    assert!(
+        std::fs::read_to_string(cfg_dir.join("config.yaml"))
+            .unwrap()
+            .contains(&default_install.display().to_string())
+    );
 }

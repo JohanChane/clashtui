@@ -149,7 +149,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 Reinstalling or upgrading updates bundled `scripts/*` (and Unix service units) while preserving existing `config.yaml`, `scripts.json`, active core configs, `core_override_config.*`, `template_proxy_providers.yaml`, and `templates/*`.
 
-Pass `--reset-config` (`-ResetConfig` on Windows) to reset `config.yaml`, `scripts.json`, active core configs, and `core_override_config.*` to installer defaults:
+Pass `--reset-config` (`-ResetConfig` on Windows; run standalone to restore defaults without re-downloading binaries, or combine with `--upgrade` / `-Upgrade`) to reset `config.yaml`, `scripts.json`, active core configs, and `core_override_config.*` to installer defaults:
 
 ```sh
 # Linux / macOS (omit `sudo -v` for user installs)

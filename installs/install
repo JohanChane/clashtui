@@ -610,7 +610,9 @@ install_user_config() {
   publish_config "$work/config.yaml" "$config/config.yaml" 644 user "$reset_config"
   if [ "$reset_config" != true ] && [ -f "$config/config.yaml" ] &&
      ! grep -Fq "${directory//\'/\'\'}" "$config/config.yaml" 2>/dev/null; then
-    log_warn "Kept existing $config/config.yaml (pass --reset-config to rewrite paths for $directory)"
+    local reset_hint='--reset-config'
+    if [ "$scope" = user ]; then reset_hint='--is-user --reset-config'; fi
+    log_warn "Kept existing $config/config.yaml (pass $reset_hint to rewrite paths for $directory)"
   fi
 }
 

@@ -111,11 +111,15 @@ function Test-DirInPath([string]$Dir) {
 
 function Test-ExistingInstallAt([string]$Dir) {
     if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
-    return (
-        (Test-Path -LiteralPath (Join-Path $Dir "bin\clashtui.exe") -PathType Leaf) -or
-        (Test-Path -LiteralPath (Join-Path $Dir "mihomo\mihomo.exe") -PathType Leaf) -or
-        (Test-Path -LiteralPath (Join-Path $Dir "sing-box\sing-box.exe") -PathType Leaf)
-    )
+    try {
+        return (
+            (Test-Path -LiteralPath (Join-Path $Dir "bin\clashtui.exe") -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $Dir "mihomo\mihomo.exe") -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $Dir "sing-box\sing-box.exe") -PathType Leaf)
+        )
+    } catch {
+        return $false
+    }
 }
 
 function Get-InstalledCoresAt([string]$Dir) {
@@ -287,10 +291,20 @@ function Read-InstallDir([string]$Default) {
     }
 }
 
+function Test-CanReuseDefaultInstallDir([pscustomobject]$Opts, [pscustomobject]$CfgCheck) {
+    if ($CfgCheck.Matches) { return $true }
+    if ($Opts.ResetConfig -and (Test-ExistingInstallAt $Opts.InstallDir) -and -not (Test-ExistingInstallAt $CfgCheck.ConflictPath)) {
+        return $true
+    }
+    return $false
+}
+
 function Resolve-ExistingInstallDir([pscustomobject]$Opts, [hashtable]$BoundParams) {
     if ($BoundParams.ContainsKey('InstallDir')) { return }
     $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
-    if ($isMaintenance -and (Test-ExistingInstallAt $Opts.InstallDir) -and (Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir).Matches) {
+    if (-not $isMaintenance -or -not (Test-ExistingInstallAt $Opts.InstallDir)) { return }
+    $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
+    if (Test-CanReuseDefaultInstallDir $Opts $cfgCheck) {
         $BoundParams['InstallDir'] = $Opts.InstallDir
     }
 }
@@ -547,7 +561,7 @@ function Invoke-Preflight([pscustomobject]$Opts) {
     $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
     if ($isMaintenance -and -not [bool]$Opts.InstallDirBound) {
         $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
-        if ($cfgCheck.Exists -and -not $cfgCheck.Matches) {
+        if ($cfgCheck.Exists -and -not (Test-CanReuseDefaultInstallDir $Opts $cfgCheck)) {
             $configYamlPath = Join-Path $Opts.ConfigDir "config.yaml"
             throw "Existing config '$configYamlPath' points to '$($cfgCheck.ConflictPath)', not '$($Opts.InstallDir)'. Pass -InstallDir <PATH> explicitly."
         }
@@ -959,7 +973,13 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
     if (-not $Opts.ResetConfig -and (Test-Path -LiteralPath $configYamlDest -PathType Leaf)) {
         $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
         if (-not $cfgCheck.Matches) {
-            Write-Warn "Kept existing $configYamlDest (pass -ResetConfig to rewrite paths for $($Opts.InstallDir))"
+            $escapedDir = $Opts.InstallDir -replace "'", "''"
+            $resetHint = if ($Opts.InstallDirBound -or (Test-ExistingInstallAt $cfgCheck.ConflictPath)) {
+                "-InstallDir '$escapedDir' -ResetConfig"
+            } else {
+                "-ResetConfig"
+            }
+            Write-Warn "Kept existing $configYamlDest (pass $resetHint to rewrite paths for $($Opts.InstallDir))"
         }
     }
     Write-Info "Installed: $clashtuiDest"

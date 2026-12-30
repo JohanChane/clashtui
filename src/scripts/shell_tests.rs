@@ -1109,7 +1109,7 @@ main "$@"
     assert_eq!(upg.status.code(), Some(0), "upgrade stderr: {upg_stderr}");
     assert!(upg_stderr.contains("Detected existing user installation"));
     assert!(upg_stderr.contains("Detected installed core: sing-box"));
-    assert!(upg_stderr.contains("pass --reset-config to rewrite paths"));
+    assert!(upg_stderr.contains("pass --is-user --reset-config to rewrite paths"));
 
     let downloads = std::fs::read_to_string(&curl_log).unwrap();
     assert!(downloads.contains("clashtui-"));
