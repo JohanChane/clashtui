@@ -492,9 +492,45 @@ existing_binary() {
   fi
 }
 
+parse_core_version_output() {
+  local core="$1" output="$2" t0 t1 t2 _
+  printf '%s\n' "$output" | while IFS=$' \t\r' read -r t0 t1 t2 _; do
+    [ -n "${t0:-}" ] || continue
+    case "$core" in
+      mihomo)
+        if [ "$t0" = Mihomo ] && [ -n "${t2:-}" ]; then printf '%s' "$t2"; fi
+        ;;
+      sing-box)
+        if [ "$t0" = sing-box ] && [ "${t1:-}" = version ] && [ -n "${t2:-}" ]; then printf '%s' "$t2"; fi
+        ;;
+    esac
+    break
+  done || true
+}
+
+installed_core_version() {
+  local core="$1" exe="$2" flag output
+  [ -f "$exe" ] && [ -x "$exe" ] || return 0
+  case "$core" in
+    mihomo) flag=-v ;;
+    sing-box) flag=version ;;
+    *) return 0 ;;
+  esac
+  output=$("$exe" "$flag" 2>/dev/null || true)
+  [ -n "$output" ] || return 0
+  parse_core_version_output "$core" "$output"
+}
+
+version_matches_tag() {
+  local installed="${1:-}" tag="${2:-}"
+  installed="${installed#[vV]}"
+  tag="${tag#[vV]}"
+  [ -n "$installed" ] && [ -n "$tag" ] && [ "$installed" = "$tag" ]
+}
+
 prepare_binary() {
   local name="$1" destination="$2" repo="$3" version="$4" work="$5" upgrade="${6:-false}" prerelease="${7:-false}"
-  local existing os arch tag asset upstream output platform
+  local existing os arch tag asset upstream output platform installed_ver
   if [ "$upgrade" != true ] && { [ "$name" != clashtui ] || { [ "$version" = latest ] && [ "$prerelease" != true ]; }; }; then
     existing=$(existing_binary "$name" "$destination")
     if [ -n "$existing" ]; then printf '%s' "$existing"; return; fi
@@ -511,6 +547,18 @@ prepare_binary() {
     case "$arch" in amd64|arm64) ;; *) die "Unsupported macOS architecture: $arch" ;; esac
   fi
   tag=$(release_tag "$upstream" "$version" "$work" "$prerelease")
+  if [ "$upgrade" = true ]; then
+    case "$name" in
+      mihomo|sing-box)
+        installed_ver=$(installed_core_version "$name" "$destination")
+        if version_matches_tag "$installed_ver" "$tag"; then
+          log_info "Core $name is already up to date ($tag): $destination"
+          printf '%s' "$destination"
+          return 0
+        fi
+        ;;
+    esac
+  fi
   output="$work/$name"
   if [ "$name" = sing-box ]; then
     asset="sing-box-${tag#v}-$os-$arch"
@@ -528,9 +576,11 @@ prepare_binary() {
 }
 
 install_binary() {
-  local source="$1" destination="$2" scope="$3"
+  local source="$1" destination="$2" scope="$3" quiet_keep="${4:-false}"
   if [ "$source" = "$destination" ]; then
-    log_info "Keep binary: $destination"
+    if [ "$quiet_keep" != true ]; then
+      log_info "Keep binary: $destination"
+    fi
   else
     # Copy PATH binaries instead of linking back through the install directory.
     publish_file "$source" "$destination" 755 "$scope"
@@ -1022,7 +1072,7 @@ install_project() {
       create_system_account "$core"
     fi
     binary=$(cat "$work/$core.source")
-    install_binary "$binary" "$directory/$core/$core" "$scope"
+    install_binary "$binary" "$directory/$core/$core" "$scope" "$upgrade_core"
     install_core_config "$core" "$scope" "$backend" "$contrib" "$reset_config"
     if [ "$templates" = yes ]; then install_templates "$core" "$contrib"; fi
     if [ "$core" = mihomo ] && [ "$rules_dat" = yes ]; then

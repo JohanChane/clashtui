@@ -431,6 +431,32 @@ fn unix_installer_copies_binaries_manages_cli_links_and_preserves_configs_on_upg
         std::fs::read_to_string(&user_cli_link).unwrap(),
         "foreign-clashtui"
     );
+
+    // 5. --upgrade skips downloading cores whose -v / version output already matches release tag v1.0.0
+    write_executable(
+        h.user_install.join("sing-box/sing-box"),
+        "#!/bin/sh\nif [ \"${1:-}\" = version ]; then printf 'sing-box version 1.0.0\\n'; fi\n",
+    );
+    h.clear_curl_log();
+    let up_to_date_stderr = h.assert_ok(
+        &[
+            "--upgrade",
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            h.contrib_arg(),
+            "--no-prompt",
+        ],
+        "v4",
+    );
+    assert!(up_to_date_stderr.contains("Core sing-box is already up to date (v1.0.0)"));
+    assert!(!up_to_date_stderr.contains("Keep binary:"));
+    let skip_downloads = std::fs::read_to_string(&h.curl_log).unwrap();
+    assert!(skip_downloads.contains("clashtui-"));
+    assert!(
+        !skip_downloads.contains("sing-box-1.0.0-"),
+        "sing-box archive should not be downloaded when already at v1.0.0: {skip_downloads}"
+    );
 }
 
 #[test]

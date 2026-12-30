@@ -598,8 +598,9 @@ function Invoke-Preflight([pscustomobject]$Opts) {
 
     try {
         New-Item -ItemType Directory -Path $Opts.InstallDir -Force -ErrorAction Stop | Out-Null
-        $probe = Join-Path $Opts.InstallDir (".clashtui_write_test." + [guid]::NewGuid().ToString("N"))
-        [System.IO.File]::WriteAllText($probe, "ok")
+        $probe = Join-Path $Opts.InstallDir ".clashtui_write_test"
+        $probeStream = [System.IO.File]::Open($probe, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
+        $probeStream.Dispose()
         Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
     } catch {
         throw "Cannot write to $($Opts.InstallDir). Run as Administrator or choose a different directory."
@@ -697,14 +698,96 @@ function Prepare-Contrib([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
     return $contribDir
 }
 
-function Expand-ZipArchive([string]$ZipPath, [string]$DestinationDir) {
+function Expand-BinaryFromZip([string]$ZipPath, [string]$Name, [string]$DestinationPath, [string]$AssetLabel = "") {
     $src = Resolve-NormalizedPath $ZipPath
-    $dst = Resolve-NormalizedPath $DestinationDir
-    if (Test-Path -LiteralPath $dst) {
-        Remove-Item -LiteralPath $dst -Recurse -Force
+    $dst = Resolve-NormalizedPath $DestinationPath
+    $label = if (-not [string]::IsNullOrWhiteSpace($AssetLabel)) { $AssetLabel } else { Split-Path -Path $src -Leaf }
+    $dstDir = Split-Path -Path $dst -Parent
+    if ($dstDir -and -not (Test-Path -LiteralPath $dstDir)) {
+        New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
     }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($src, $dst)
+    if (Test-Path -LiteralPath $dst) {
+        Remove-Item -LiteralPath $dst -Force
+    }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($src)
+    try {
+        $entry = $archive.Entries | Where-Object {
+            $_.Length -gt 0 -and
+            $_.FullName -notmatch '[\\/]$' -and
+            ([System.IO.Path]::GetFileName($_.FullName) -like "${Name}*.exe")
+        } | Select-Object -First 1
+        if (-not $entry) {
+            throw "Could not find ${Name}.exe in $label"
+        }
+        $inStream = $entry.Open()
+        try {
+            $outStream = [System.IO.File]::Open($dst, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                $inStream.CopyTo($outStream)
+            } finally {
+                $outStream.Dispose()
+            }
+        } finally {
+            $inStream.Dispose()
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
+
+function Parse-CoreVersionOutput([string]$CoreName, [string]$Output) {
+    if ([string]::IsNullOrWhiteSpace($Output)) { return $null }
+    $firstLine = ($Output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($firstLine)) { return $null }
+    $tokens = @($firstLine.Trim() -split '\s+')
+    if ($CoreName -eq "mihomo") {
+        if ($tokens.Count -ge 3 -and $tokens[0] -eq "Mihomo") { return $tokens[2] }
+    } elseif ($CoreName -eq "sing-box") {
+        if ($tokens.Count -ge 3 -and $tokens[0] -eq "sing-box" -and $tokens[1] -eq "version") { return $tokens[2] }
+    }
+    return $null
+}
+
+function Get-InstalledCoreVersion([string]$CoreName, [string]$ExePath) {
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return $null }
+    $arg = if ($CoreName -eq "mihomo") { "-v" } elseif ($CoreName -eq "sing-box") { "version" } else { return $null }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExePath
+    $psi.Arguments = $arg
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+    } catch {
+        return $null
+    }
+    try {
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(5000)) {
+            try { $proc.Kill() } catch { }
+            return $null
+        }
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { return $null }
+        $null = $errTask.Result
+        return Parse-CoreVersionOutput $CoreName $outTask.Result
+    } catch {
+        return $null
+    } finally {
+        $proc.Dispose()
+    }
+}
+
+function Test-VersionTagMatch([string]$InstalledVersion, [string]$ReleaseTag) {
+    if ([string]::IsNullOrWhiteSpace($InstalledVersion) -or [string]::IsNullOrWhiteSpace($ReleaseTag)) { return $false }
+    $a = $InstalledVersion.Trim().TrimStart('v', 'V')
+    $b = $ReleaseTag.Trim().TrimStart('v', 'V')
+    if ([string]::IsNullOrWhiteSpace($a) -or [string]::IsNullOrWhiteSpace($b)) { return $false }
+    return [string]::Equals($a, $b, [StringComparison]::Ordinal)
 }
 
 function Prepare-Binary([string]$Name, [string]$DestExe, [pscustomobject]$Opts, [string]$Arch, [string]$WorkDir, [hashtable]$TagCache) {
@@ -732,16 +815,19 @@ function Prepare-Binary([string]$Name, [string]$DestExe, [pscustomobject]$Opts, 
         }
         default { throw "Unsupported binary: $Name" }
     }
+    if ($Name -in @("mihomo", "sing-box") -and (Test-Path -LiteralPath $DestExe -PathType Leaf)) {
+        $installedVer = Get-InstalledCoreVersion $Name $DestExe
+        if (Test-VersionTagMatch $installedVer $tag) {
+            Write-Info "Core $Name is already up to date ($tag): $DestExe"
+            return $DestExe
+        }
+    }
     $stageDir = Join-Path $WorkDir "stage_$Name"
-    $zipPath = Join-Path $stageDir $asset
-    $extractDir = Join-Path $stageDir "extract"
+    $zipPath = Join-Path $stageDir "${Name}.zip"
+    $staged = Join-Path $WorkDir "${Name}.exe"
     New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
     Invoke-Download "https://github.com/${upstream}/releases/download/${tag}/${asset}" $zipPath
-    Expand-ZipArchive $zipPath $extractDir
-    $exe = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter "${Name}*.exe" | Select-Object -First 1
-    if (-not $exe -or $exe.Length -le 0) { throw "Could not find ${Name}.exe in $asset" }
-    $staged = Join-Path $WorkDir "${Name}.exe"
-    Copy-Item -LiteralPath $exe.FullName -Destination $staged -Force
+    Expand-BinaryFromZip $zipPath $Name $staged $asset
     return $staged
 }
 
@@ -787,7 +873,7 @@ function Publish-File {
         Copy-Item -LiteralPath $destPath -Destination "${destPath}.bak.$i" -Force
         Write-Info "Backed up: $destPath -> ${destPath}.bak.$i"
     }
-    $tempPath = Join-Path $destDir (".{0}.tmp.{1}" -f $destName, [guid]::NewGuid().ToString("N"))
+    $tempPath = Join-Path $destDir ".${destName}.tmp"
     try {
         Copy-Item -LiteralPath $srcPath -Destination $tempPath -Force
         for ($attempt = 1; ; $attempt++) {
@@ -801,6 +887,53 @@ function Publish-File {
         }
     } finally {
         if (Test-Path -LiteralPath $tempPath) { Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Try-ReplaceCoreBinaryPreStop([string]$Source, [string]$Destination, [string]$DisplacedPath) {
+    $srcPath = Resolve-NormalizedPath $Source
+    $destPath = Resolve-NormalizedPath $Destination
+    $oldPath = Resolve-NormalizedPath $DisplacedPath
+    $destDir = Split-Path -Path $destPath -Parent
+    $destName = Split-Path -Path $destPath -Leaf
+    if (Test-Path -LiteralPath $oldPath) {
+        if (Test-Path -LiteralPath $oldPath -PathType Container) { return $false }
+        try { Remove-Item -LiteralPath $oldPath -Force -ErrorAction Stop }
+        catch { return $false }
+    }
+    $tempPath = Join-Path $destDir ".${destName}.tmp"
+    try {
+        Copy-Item -LiteralPath $srcPath -Destination $tempPath -Force -ErrorAction Stop
+        try {
+            Move-Item -LiteralPath $destPath -Destination $oldPath -Force -ErrorAction Stop
+        } catch {
+            return $false
+        }
+        try {
+            Move-Item -LiteralPath $tempPath -Destination $destPath -Force -ErrorAction Stop
+            return $true
+        } catch {
+            try { Move-Item -LiteralPath $oldPath -Destination $destPath -Force -ErrorAction Stop } catch { }
+            return $false
+        }
+    } catch {
+        return $false
+    } finally {
+        if (Test-Path -LiteralPath $tempPath) {
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Restore-DisplacedBinary([string]$TargetPath, [string]$DisplacedPath) {
+    if (-not (Test-Path -LiteralPath $DisplacedPath -PathType Leaf)) { return }
+    try {
+        if (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
+            Remove-Item -LiteralPath $TargetPath -Force -ErrorAction Stop
+        }
+        Move-Item -LiteralPath $DisplacedPath -Destination $TargetPath -Force -ErrorAction Stop
+    } catch {
+        Write-Warn "Failed to roll back displaced binary ${DisplacedPath} -> ${TargetPath}: $($_.Exception.Message)"
     }
 }
 
@@ -827,9 +960,9 @@ function Seed-File([string]$Source, [string]$Destination) {
     }
 }
 
-function Install-Binary([string]$Source, [string]$Destination, [switch]$LogInstalled) {
+function Install-Binary([string]$Source, [string]$Destination, [switch]$LogInstalled, [switch]$SuppressKeepLog) {
     if ([string]::Equals($Source, $Destination, [StringComparison]::OrdinalIgnoreCase)) {
-        Write-Info "Keep binary: $Destination"
+        if (-not $SuppressKeepLog) { Write-Info "Keep binary: $Destination" }
     } else {
         Publish-File -Source $Source -Destination $Destination
         if ($LogInstalled) { Write-Info "Installed: $Destination" }
@@ -894,15 +1027,14 @@ function Install-CoreConfig([string]$CoreName, [string]$ContribDir, [pscustomobj
 }
 
 function Install-CoreRuntime([string]$CoreName, [string]$StagedBin, [string]$WorkDir, [string]$ServiceScript, [pscustomobject]$Opts) {
-    $coreDest = Join-Path $Opts.InstallDir "$CoreName\${CoreName}.exe"
+    $coreDest = Resolve-NormalizedPath (Join-Path $Opts.InstallDir "$CoreName\${CoreName}.exe")
+    $coreOld = "${coreDest}.old"
     $coreCfgDir = Join-Path $Opts.InstallDir "$CoreName\config"
-    $keepCoreBin = [string]::Equals($StagedBin, $coreDest, [StringComparison]::OrdinalIgnoreCase)
+    $keepCoreBin = [string]::Equals((Resolve-NormalizedPath $StagedBin), $coreDest, [StringComparison]::OrdinalIgnoreCase)
+    $coreExists = Test-Path -LiteralPath $coreDest -PathType Leaf
+    $coreChanged = (-not $keepCoreBin) -and ((-not $coreExists) -or (-not (Test-FilesIdentical $StagedBin $coreDest)))
 
-    $lockedTargets = @()
-    if (-not $keepCoreBin -and (Test-Path -LiteralPath $coreDest -PathType Leaf) -and -not (Test-FilesIdentical $StagedBin $coreDest)) {
-        $lockedTargets += $coreDest
-    }
-
+    $lockedRuleTargets = @()
     $ruleWrites = @()
     $keptRules = @()
     if ($CoreName -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
@@ -912,7 +1044,7 @@ function Install-CoreRuntime([string]$CoreName, [string]$StagedBin, [string]$Wor
             if (Test-Path -LiteralPath $stagedRule -PathType Leaf) {
                 $ruleWrites += [pscustomobject]@{ Staged = $stagedRule; Dest = $destRule }
                 if ((Test-Path -LiteralPath $destRule -PathType Leaf) -and -not (Test-FilesIdentical $stagedRule $destRule)) {
-                    $lockedTargets += $destRule
+                    $lockedRuleTargets += $destRule
                 }
             } else {
                 $keptRules += $destRule
@@ -920,27 +1052,48 @@ function Install-CoreRuntime([string]$CoreName, [string]$StagedBin, [string]$Wor
         }
     }
 
+    $needsServiceBounce = ($coreChanged -and $coreExists) -or ($lockedRuleTargets.Count -gt 0)
     $serviceName = Get-ServiceName $CoreName
-    $svcStatus = if ($lockedTargets.Count -gt 0) { Get-CoreServiceStatus $serviceName } else { "missing" }
+    $svcStatus = if ($needsServiceBounce) { Get-CoreServiceStatus $serviceName } else { "missing" }
     $shouldStop = $svcStatus -notin @("missing", "Stopped")
     $shouldRestart = $svcStatus -notin @("missing", "Stopped", "StopPending")
     $serviceStopped = $false
+    $displacedPreStop = $false
     $publishFailed = $false
     try {
+        if ($coreChanged -and $coreExists) {
+            $displacedPreStop = Try-ReplaceCoreBinaryPreStop $StagedBin $coreDest $coreOld
+        }
         if ($shouldStop) {
             Write-Info "Stopping service: $serviceName"
             Invoke-CoreServiceOperation -Operation "stop" -ServiceName $serviceName -ServiceScript $ServiceScript -NoPrompt ([bool]$Opts.NoPrompt)
             $serviceStopped = $true
-            foreach ($lockedPath in $lockedTargets) {
+            if ($displacedPreStop) {
+                Wait-FileWritable $coreOld $serviceName
+            } elseif ($coreChanged -and $coreExists) {
+                Wait-FileWritable $coreDest $serviceName
+            }
+            foreach ($lockedPath in $lockedRuleTargets) {
                 Wait-FileWritable $lockedPath $serviceName
             }
         }
-        Install-Binary $StagedBin $coreDest -LogInstalled
+        if ($displacedPreStop) {
+            Write-Info "Installed: $coreDest"
+        } else {
+            $alreadyLoggedUpToDate = $keepCoreBin -and $Opts.Upgrade -and (-not $Opts.NoCoreUpgrade)
+            Install-Binary $StagedBin $coreDest -LogInstalled -SuppressKeepLog:$alreadyLoggedUpToDate
+        }
         foreach ($rw in $ruleWrites) {
             Publish-File -Source $rw.Staged -Destination $rw.Dest
         }
+        if ($displacedPreStop -and (Test-Path -LiteralPath $coreOld -PathType Leaf)) {
+            Remove-Item -LiteralPath $coreOld -Force -ErrorAction SilentlyContinue
+        }
     } catch {
         $publishFailed = $true
+        if ($displacedPreStop) {
+            Restore-DisplacedBinary $coreDest $coreOld
+        }
         throw
     } finally {
         if ($serviceStopped -and $shouldRestart) {
@@ -1070,6 +1223,10 @@ function Uninstall-Project([pscustomobject]$Opts) {
             Remove-Item -LiteralPath $coreExe -Force
             Write-Info "Removed: $coreExe"
         }
+        $coreOld = "${coreExe}.old"
+        if (Test-Path -LiteralPath $coreOld -PathType Leaf) {
+            Remove-Item -LiteralPath $coreOld -Force -ErrorAction SilentlyContinue
+        }
     }
     $mihomoLeft = Test-Path -LiteralPath (Join-Path $Opts.InstallDir "mihomo\mihomo.exe") -PathType Leaf
     $singboxLeft = Test-Path -LiteralPath (Join-Path $Opts.InstallDir "sing-box\sing-box.exe") -PathType Leaf
@@ -1079,8 +1236,57 @@ function Uninstall-Project([pscustomobject]$Opts) {
             Remove-Item -LiteralPath $clashtuiExe -Force
             Write-Info "Removed: $clashtuiExe"
         }
+        foreach ($stagingRel in @(".staging", ".staging.lock")) {
+            $stagingPath = Join-Path $Opts.InstallDir $stagingRel
+            if (Test-Path -LiteralPath $stagingPath) {
+                Remove-Item -LiteralPath $stagingPath -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
     Write-Info "Uninstalled $($Opts.Core) in $($Opts.InstallDir); configs, backups, and logs are preserved."
+}
+
+function Enter-InstallStaging([string]$InstallDir) {
+    $lockPath = Join-Path $InstallDir ".staging.lock"
+    $workDir = Join-Path $InstallDir ".staging"
+    try {
+        $lockStream = [System.IO.File]::Open(
+            $lockPath,
+            [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite,
+            [System.IO.FileShare]::None
+        )
+    } catch {
+        throw "Another ClashTui install or upgrade is currently running in $InstallDir (could not lock $lockPath)."
+    }
+    try {
+        if (Test-Path -LiteralPath $workDir) {
+            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction Stop
+        }
+        New-Item -ItemType Directory -Path $workDir -Force -ErrorAction Stop | Out-Null
+    } catch {
+        $lockStream.Dispose()
+        Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    return [pscustomobject]@{
+        WorkDir    = $workDir
+        LockPath   = $lockPath
+        LockStream = $lockStream
+    }
+}
+
+function Exit-InstallStaging([pscustomobject]$Staging) {
+    if ($null -eq $Staging) { return }
+    if ($Staging.WorkDir -and (Test-Path -LiteralPath $Staging.WorkDir)) {
+        Remove-Item -LiteralPath $Staging.WorkDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $Staging.LockStream) {
+        try { $Staging.LockStream.Dispose() } catch { }
+    }
+    if ($Staging.LockPath -and (Test-Path -LiteralPath $Staging.LockPath)) {
+        Remove-Item -LiteralPath $Staging.LockPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # --- Entrypoint ---
@@ -1157,10 +1363,9 @@ function Invoke-Installer {
             Uninstall-Project $opts
             return
         }
-        $workDir = Join-Path $env:TEMP ("clashtui_install_" + [guid]::NewGuid().ToString("N"))
-        New-Item -ItemType Directory -Path $workDir -Force | Out-Null
-        try { Install-Project $opts $preflight $workDir }
-        finally { if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue } }
+        $staging = Enter-InstallStaging $opts.InstallDir
+        try { Install-Project $opts $preflight $staging.WorkDir }
+        finally { Exit-InstallStaging $staging }
     } catch {
         Write-ErrorLog $_.Exception.Message
         exit 1

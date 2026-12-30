@@ -42,7 +42,7 @@
   3. 从 GitHub Releases 下载至临时目录后安装：`clashtui` 从 `--repo`（默认 `JohanChane/clashtui`，仅 `amd64` / `arm64`）下载；`mihomo` 与 `sing-box` 分别从 `MetaCubeX/mihomo`、`SagerNet/sing-box` 下载最新正式版（`latest`）。
   - **指定版本例外**：普通安装时若显式传入非 `latest` 的 `--version <TAG>`（`-Version <TAG>`）或 `--prerelease`（`-Prerelease`），`clashtui` 会跳过前两步本地复用、直接下载对应版本覆盖 `<install_dir>/bin/clashtui`；核心二进制仍走上述三级复用逻辑。
 - **升级（`--upgrade` / `-Upgrade`）**：
-  - 跳过 `<install_dir>` 与 `PATH` 复用，直接从 GitHub Releases 下载并覆盖 `<install_dir>` 下的 `clashtui` 与目标核心二进制。
+  - 跳过 `<install_dir>` 与 `PATH` 复用，从 GitHub Releases 下载并覆盖 `<install_dir>` 下的 `clashtui` 与目标核心二进制（若本地已装 `mihomo` / `sing-box` 通过 `-v` / `version` 报告的版本已与上游最新正式版标签一致，则双端均直接保留并跳过该核心的下载与解压）。
   - 附加 `--no-core-upgrade` / `-NoCoreUpgrade`（仅限与升级参数配合）时，仅强制下载覆盖 `clashtui`，核心二进制退回普通安装的保留/复用逻辑。
 
 ### 2. `contrib` 资源选择顺序（双端一致）
@@ -56,15 +56,15 @@
 
 ### 1. 两阶段准备与进程锁预检
 
-脚本先在临时目录 `$work` 中完成全部外部依赖准备（解压并校验 `contrib`、下载二进制、按需下载 Mihomo `geoip.metadb` / `GeoSite.dat`、在内存中渲染 `config.yaml`），全部成功后才开始写入 `<install_dir>` 与配置目录，避免网络或校验失败留下半成品目录。
+脚本先在暂存目录中完成全部外部依赖准备（Unix 使用系统临时目录 `$work`，Windows 使用 `<install_dir>\.staging` 并以 `.staging.lock` 互斥并在退出时清理；包括解压并校验 `contrib`、下载并直接流式提取二进制、按需下载 Mihomo `geoip.metadb` / `GeoSite.dat`、渲染 `config.yaml`），全部成功后才开始写入 `<install_dir>` 与配置目录，避免网络或校验失败留下半成品目录。
 
-Windows 下运行中的 `.exe`（及核心内存映射的 `geoip.metadb` 等数据文件）持有文件锁无法原地覆盖，而下载阶段又往往依赖运行中的核心服务提供代理网络访问，因此 `install.ps1` 将锁检查与服务重启分阶段处理：
+Windows 下运行中的 `.exe`（及核心内存映射的 `geoip.metadb` 等数据文件）持有文件锁无法原地覆写，而下载阶段又往往依赖运行中的核心服务提供代理网络访问，因此 `install.ps1` 将锁检查、重命名替换与服务重启分阶段处理：
 - **预检阶段（Preflight）**：若本次需要覆盖 `clashtui.exe` 且文件被占用则立即报错提示先退出 `clashtui.exe`；对于核心二进制与 Mihomo `rules-dat`，仅在对应 Windows 服务（`clashtui_mihomo` / `clashtui_singbox`）未安装或已停止（`Stopped`）时检查文件锁以拦截外部手动启动的独立进程。运行中的核心服务在第一阶段下载期间保持运行（传入 `-NoPrompt` 时预检会校验当前用户是否具备该服务的启停权限，避免第二阶段弹出交互式 UAC）。
-- **落盘阶段（Phase 2）**：全部资源下载至本地临时目录后，仅当所选核心的二进制或 `rules-dat` 实际发生变更且对应服务正在运行时，脚本才自动停止该服务、等待文件锁释放并完成替换，随后在 `finally` 中自动重新启动该服务（原本未运行的服务保持停止状态）。
+- **落盘阶段（Phase 2）**：全部资源准备就绪后，若所选核心的二进制发生变更，`install.ps1` 优先利用 Windows 允许重命名运行中 `.exe` 的特性，先将旧 `<core>.exe` 挪为 `<core>.exe.old` 并移入同目录暂存的新 `.exe`；若核心二进制或 `rules-dat` 实际发生变更且对应服务正在运行，脚本自动停止该服务、等待旧进程与数据文件句柄释放、写入更新后的 `rules-dat` 并清理 `.old`（中途失败则由 `.old` 回滚），随后在 `finally` 中自动重新启动该服务（原本未运行的服务保持停止状态）。
 
 ### 2. 同目录临时文件原子替换
 
-写文件统一采用“写入同目录临时文件（`.tmp.*`）→ 设置权限 → `mv -f` / `Move-Item -Force` 原子重命名”的方式（内容相同时直接跳过）：
+写文件统一采用“写入同目录临时文件（Unix 为 `.tmp.XXXXXX`，Windows 为 `.<name>.tmp`）→ 设置权限 → `mv -f` / `Move-Item -Force` 原子重命名”的方式（内容相同时直接跳过）：
 - 在 Linux / macOS 上，不能直接 `cp` 原地覆写正在运行的二进制，否则内核会返回 `Text file busy`（`ETXTBSY`）。通过同目录 `mv -f` 替换目录项指向的新 inode，即使核心或 `clashtui` 正在运行也能安全完成二进制替换（核心更新后需重启对应服务以加载新二进制）。
 
 ### 3. 重装与升级的文件覆盖边界
@@ -73,7 +73,7 @@ Windows 下运行中的 `.exe`（及核心内存映射的 `geoip.metadb` 等数�
 
 | 文件类别 | 普通安装 / 重装（`install`） | 升级（`--upgrade` / `-Upgrade`） | 附加 `--reset-config` / `-ResetConfig` | `.bak.N` 备份 |
 |---|---|---|---|---|
-| `<install_dir>` 二进制 | 已有则保留（`clashtui` 指定版本/预发布版除外） | 强制覆盖更新（`--no-core-upgrade` 保留核心） | 随是否为升级模式决定 | 不备份 |
+| `<install_dir>` 二进制 | 已有则保留（`clashtui` 指定版本/预发布版除外） | 更新至目标版本（版本/内容一致或 `--no-core-upgrade` 的核心保留） | 随是否为升级模式决定 | 不备份 |
 | 内置脚本（`$CONFIG_DIR/scripts/*`） | 同步覆盖更新 | 同步覆盖更新 | 同步覆盖更新 | 内容变化时备份 |
 | Unix 服务单元 | 同步覆盖更新 | 同步覆盖更新 | 同步覆盖更新 | 不备份 |
 | Mihomo `rules-dat`（启用时） | 已有则保留，缺失才下载 | 重新下载并覆盖更新 | 随是否为升级模式决定 | 不备份 |

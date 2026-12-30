@@ -42,7 +42,7 @@ The config directory (`$CLASHTUI_CONFIG_DIR`, defaulting to `${XDG_CONFIG_HOME:-
   3. Download from GitHub Releases into the temp workspace and install: `clashtui` from `--repo` (default `JohanChane/clashtui`, `amd64` / `arm64`), and `mihomo` / `sing-box` from the latest stable releases (`latest`) of `MetaCubeX/mihomo` and `SagerNet/sing-box`.
   - **Explicit version exception**: Passing a non-`latest` `--version <TAG>` (`-Version <TAG>`) or `--prerelease` (`-Prerelease`) during normal install skips local/`PATH` reuse for `clashtui` and downloads the requested release directly, while core binaries still follow three-tier reuse.
 - **Upgrade (`--upgrade` / `-Upgrade`)**:
-  - Skips `<install_dir>` and `PATH` reuse, downloading fresh binaries from GitHub Releases to overwrite `<install_dir>/bin/clashtui` and selected cores.
+  - Skips `<install_dir>` and `PATH` reuse, downloading fresh binaries from GitHub Releases to overwrite `<install_dir>/bin/clashtui` and selected cores (if an existing `mihomo` or `sing-box` binary already reports a version via `-v` / `version` matching the resolved upstream release tag, both installers keep it in place and skip downloading/extracting that core).
   - Adding `--no-core-upgrade` / `-NoCoreUpgrade` (valid only with upgrade) force-upgrades `clashtui` alone while keeping existing core binaries (or falling back to normal install resolution if missing).
 
 ### 2. `contrib` Resolution Order (Both Platforms)
@@ -56,15 +56,15 @@ Bundled resources (`scripts/`, `default_configs/`, `templates/`) resolve in orde
 
 ### 1. Two-Phase Staging and File-Lock Preflight
 
-All external inputs (`contrib` archive extraction and validation, binary downloads, optional Mihomo `geoip.metadb` / `GeoSite.dat` downloads, and rendered `config.yaml`) are staged inside a temporary `$work` directory before mutating `<install_dir>` or `$CONFIG_DIR`, so network or validation failures leave existing installations intact.
+All external inputs (`contrib` archive extraction and validation, binary downloads and stream-extracted executables, optional Mihomo `geoip.metadb` / `GeoSite.dat` downloads, and rendered `config.yaml`) are staged inside a temporary workspace (`$work` under the system temp dir on Unix, or `<install_dir>\.staging` guarded by `.staging.lock` on Windows and cleaned up on exit) before mutating `<install_dir>` or `$CONFIG_DIR`, so network or validation failures leave existing installations intact.
 
-Because Windows locks running `.exe` files (and memory-mapped core data files such as `geoip.metadb`) against replacement while the proxy core service itself is often needed to reach GitHub during downloads, `install.ps1` splits lock handling across the two phases:
+Because Windows locks running `.exe` files (and memory-mapped core data files such as `geoip.metadb`) against in-place overwrite while the proxy core service itself is often needed to reach GitHub during downloads, `install.ps1` splits lock handling, rename-aside replacement, and service restarts across the two phases:
 - **Preflight**: Checks immediately that `clashtui.exe` is not held open when slated for overwrite, and checks core binaries / Mihomo `rules-dat` files only when the corresponding Windows service (`clashtui_mihomo` / `clashtui_singbox`) is absent or `Stopped` (catching standalone unmanaged core processes early). Active core services stay running throughout Phase 1 downloads (under `-NoPrompt`, preflight also verifies the caller has `SERVICE_START | SERVICE_STOP` access so Phase 2 will not block on UAC).
-- **Publish (Phase 2)**: After all downloads complete locally, if a selected core has actual binary or `rules-dat` changes and its Windows service is running, `install.ps1` stops the service, waits for file locks to release, publishes the updated files, and restarts the service in a `finally` block (services that were not running remain stopped).
+- **Publish (Phase 2)**: After staging completes, when replacing an existing core binary, `install.ps1` first renames the active `<core>.exe` aside to `<core>.exe.old` and moves the sibling temp file into `<core>.exe`. If a selected core has actual binary or `rules-dat` changes and its Windows service is running, `install.ps1` stops the service, waits for handles on `.old` and data files to release, publishes updated `rules-dat` files, removes `.old` (rolling back `.old` -> `<core>.exe` on error), and restarts the service in a `finally` block (services that were not running remain stopped).
 
 ### 2. Sibling Temp-File Atomic Replacement
 
-Every file write stages a sibling temporary file (`.tmp.*`) in the destination directory, applies permissions, and atomically renames it into place via `mv -f` / `Move-Item -Force` (skipping writes when contents are identical):
+Every file write stages a sibling temporary file in the destination directory (`.tmp.XXXXXX` on Unix, `.<name>.tmp` on Windows), applies permissions, and atomically renames it into place via `mv -f` / `Move-Item -Force` (skipping writes when contents are identical):
 - On Linux and macOS, overwriting an executing binary in place with `cp` fails with `Text file busy` (`ETXTBSY`). Atomic `mv -f` swaps the directory entry to a new inode so upgrades succeed even while `clashtui` or a core is running (running core services still require a restart afterward to pick up the new binary).
 
 ### 3. File Overwrite vs Config Preservation Boundaries
@@ -73,7 +73,7 @@ Reinstalls and upgrades **refresh binaries and bundled scripts while preserving 
 
 | File Category | Normal Install / Reinstall (`install`) | Upgrade (`--upgrade` / `-Upgrade`) | With `--reset-config` / `-ResetConfig` | `.bak.N` Backup |
 |---|---|---|---|---|
-| Binaries under `<install_dir>` | Kept if present (except `clashtui` with explicit `--version` / `--prerelease`) | Overwritten (`--no-core-upgrade` keeps cores) | Follows install vs upgrade mode | Never |
+| Binaries under `<install_dir>` | Kept if present (except `clashtui` with explicit `--version` / `--prerelease`) | Updated to target release (kept when version/content matches, or cores under `--no-core-upgrade`) | Follows install vs upgrade mode | Never |
 | Bundled scripts (`$CONFIG_DIR/scripts/*`) | Updated in place | Updated in place | Updated in place | Backed up when content differs |
 | Unix service units | Updated in place | Updated in place | Updated in place | Never |
 | Mihomo `rules-dat` (when enabled) | Kept if present; downloaded if missing | Re-downloaded and overwritten | Follows install vs upgrade mode | Never |

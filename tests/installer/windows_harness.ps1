@@ -19,9 +19,14 @@ function Write-MockEvent([string]$Entry) {
     [System.IO.File]::AppendAllText($script:EventLog, "$Entry`n", (New-Object System.Text.UTF8Encoding $false))
 }
 
-function Open-SimulatedRuntimeLock([string]$Path) {
-    # Matches Windows image / Go os.Open lock: readable for hashing, locked against overwrite/delete.
-    [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+function Open-SimulatedRuntimeLock([string]$Path, [bool]$AllowRename = $false) {
+    # Matches Windows image lock (FILE_SHARE_READ | FILE_SHARE_DELETE) vs Go os.Open data lock (FILE_SHARE_READ).
+    $share = if ($AllowRename -and $env:MOCK_NO_DELETE_SHARE -ne "1") {
+        [System.IO.FileShare]::Read -bor [System.IO.FileShare]::Delete
+    } else {
+        [System.IO.FileShare]::Read
+    }
+    [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
 }
 
 function Set-MockServiceLock([bool]$Locked) {
@@ -30,11 +35,13 @@ function Set-MockServiceLock([bool]$Locked) {
     }
     $script:ServiceLocks = @()
     if ($Locked) {
-        foreach ($rel in @("mihomo\mihomo.exe", "mihomo\config\geoip.metadb")) {
-            $p = Join-Path $script:MockInstallDir $rel
-            if (Test-Path -LiteralPath $p -PathType Leaf) {
-                $script:ServiceLocks += (Open-SimulatedRuntimeLock $p)
-            }
+        $exePath = Join-Path $script:MockInstallDir "mihomo\mihomo.exe"
+        if (Test-Path -LiteralPath $exePath -PathType Leaf) {
+            $script:ServiceLocks += (Open-SimulatedRuntimeLock $exePath $true)
+        }
+        $rulePath = Join-Path $script:MockInstallDir "mihomo\config\geoip.metadb"
+        if (Test-Path -LiteralPath $rulePath -PathType Leaf) {
+            $script:ServiceLocks += (Open-SimulatedRuntimeLock $rulePath $false)
         }
     }
 }
@@ -81,6 +88,15 @@ function Invoke-CoreServiceOperation(
     [string]$ServiceScript = "",
     [bool]$NoPrompt = $false
 ) {
+    if ($Operation -eq "stop" -and $ServiceName -eq "clashtui_mihomo") {
+        if ($env:MOCK_LOG_DISPLACED -eq "1") {
+            $oldExists = Test-Path -LiteralPath (Join-Path $script:MockInstallDir "mihomo\mihomo.exe.old") -PathType Leaf
+            Write-MockEvent "displaced_before_stop:$oldExists"
+        }
+        if ($env:MOCK_FAIL_STOP -eq "1") {
+            throw "Simulated service stop failure for $ServiceName"
+        }
+    }
     Write-MockEvent "svc:${Operation}:${ServiceName}"
     if ($ServiceName -ne "clashtui_mihomo") { return }
     if ($Operation -eq "stop") {
@@ -98,15 +114,47 @@ function Resolve-ReleaseTag([string]$RepoName, [string]$TargetVersion, [bool]$In
         throw "Proxy service clashtui_mihomo is not running during Resolve-ReleaseTag"
     }
     if ($TargetVersion -ne "latest") { return $TargetVersion }
+    if (-not [string]::IsNullOrWhiteSpace($env:MOCK_RELEASE_TAG)) { return $env:MOCK_RELEASE_TAG }
     return "v1.0.0"
 }
 
-function New-MockZip([string]$ZipPath, [string]$EntryName, [string]$Payload) {
+function New-MockCoreExe([string]$ExePath, [string]$CoreName, [string]$Version) {
+    $line = if ($CoreName -eq "mihomo") {
+        "Mihomo Meta $Version windows amd64 with go1.26"
+    } else {
+        "sing-box version $($Version.TrimStart('v', 'V'))"
+    }
+    $flag = if ($CoreName -eq "mihomo") { "-v" } else { "version" }
+    $src = @"
+using System;
+public static class MockCoreProgram {
+    public static int Main(string[] args) {
+        if (args.Length > 0 && args[0] == "$flag") {
+            Console.WriteLine("$line");
+            return 0;
+        }
+        return 1;
+    }
+}
+"@
+    Add-Type -TypeDefinition $src -OutputAssembly $ExePath -OutputType ConsoleApplication | Out-Null
+}
+
+function New-MockZip([string]$ZipPath, [string]$EntryName, [string]$Payload, [string]$RealCoreName = "", [string]$RealCoreVer = "") {
     if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
     $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("mock_zip_" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
     try {
-        [System.IO.File]::WriteAllText((Join-Path $tmpDir $EntryName), $Payload, (New-Object System.Text.UTF8Encoding $false))
+        $entryPath = Join-Path $tmpDir $EntryName
+        $entryParent = Split-Path -Path $entryPath -Parent
+        if ($entryParent -and -not (Test-Path -LiteralPath $entryParent)) {
+            New-Item -ItemType Directory -Path $entryParent -Force | Out-Null
+        }
+        if (-not [string]::IsNullOrEmpty($RealCoreName)) {
+            New-MockCoreExe $entryPath $RealCoreName $RealCoreVer
+        } else {
+            [System.IO.File]::WriteAllText($entryPath, $Payload, (New-Object System.Text.UTF8Encoding $false))
+        }
         [System.IO.Compression.ZipFile]::CreateFromDirectory($tmpDir, $ZipPath)
     } finally {
         Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -115,6 +163,9 @@ function New-MockZip([string]$ZipPath, [string]$EntryName, [string]$Payload) {
 
 function Invoke-Download([string]$Uri, [string]$Destination) {
     Write-MockEvent "download:${Uri}|svc=$($script:SvcStatus)"
+    if ($env:MOCK_LOG_DEST -eq "1") {
+        Write-MockEvent "dest:${Destination}"
+    }
     if ($env:MOCK_REQUIRE_PROXY -eq "1" -and $script:SvcStatus -ne "Running") {
         throw "Proxy service clashtui_mihomo is not running during download: $Uri"
     }
@@ -123,12 +174,13 @@ function Invoke-Download([string]$Uri, [string]$Destination) {
     }
     $ver = if ($env:MOCK_DL_VER) { $env:MOCK_DL_VER } else { "v1" }
     $rulesVer = if ($env:MOCK_RULES_VER) { $env:MOCK_RULES_VER } else { $ver }
+    $realCore = ($env:MOCK_REAL_CORE_EXE -eq "1")
     if ($Uri -match "clashtui-windows-.*\.zip$") {
         New-MockZip $Destination "clashtui.exe" "clashtui-$ver"
     } elseif ($Uri -match "mihomo-windows-.*\.zip$") {
-        New-MockZip $Destination "mihomo-windows-amd64.exe" "mihomo-$ver"
+        New-MockZip $Destination "mihomo-windows-amd64.exe" "mihomo-$ver" ($(if ($realCore) { "mihomo" } else { "" })) $ver
     } elseif ($Uri -match "sing-box-.*\.zip$") {
-        New-MockZip $Destination "sing-box.exe" "sing-box-$ver"
+        New-MockZip $Destination "sing-box-pkg\sing-box.exe" "sing-box-$ver" ($(if ($realCore) { "sing-box" } else { "" })) $ver
     } else {
         [System.IO.File]::WriteAllText($Destination, "rules-$rulesVer", (New-Object System.Text.UTF8Encoding $false))
     }
