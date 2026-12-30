@@ -2,7 +2,7 @@
     [Parameter(Mandatory = $true)][string]$InstallerPath
 )
 
-$ForwardArgs = if ([string]::IsNullOrEmpty($env:MOCK_FORWARD_ARGS)) { @() } else { @($env:MOCK_FORWARD_ARGS -split "`n") }
+[string[]]$ForwardArgs = @(if (-not [string]::IsNullOrEmpty($env:MOCK_FORWARD_ARGS)) { $env:MOCK_FORWARD_ARGS -split "`n" })
 
 $ErrorActionPreference = "Stop"
 . $InstallerPath
