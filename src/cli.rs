@@ -46,7 +46,7 @@ impl Cmds {
     pub fn handle_early_exit(self) -> anyhow::Result<Option<Self>> {
         if let Some(generate_shell_completion) = self.generate_shell_completion {
             utils::gen_complete(generate_shell_completion)?;
-            eprintln!("generate completion success");
+            let _ = errln!("generate completion success");
             return Ok(None);
         }
 

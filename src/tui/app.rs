@@ -110,7 +110,6 @@ impl App {
         let mut events = input::InputReader::start();
         let mut terminal = term::SyncTerminal::new()?;
 
-        let mut terminal_disconnected = false;
         let result = Self::run_event_loop(
             &mut app,
             &mut rx,
@@ -118,7 +117,6 @@ impl App {
             &cancel,
             &mut events,
             &mut terminal,
-            &mut terminal_disconnected,
         )
         .await;
 
@@ -131,7 +129,7 @@ impl App {
         drop(terminal);
         let restore_res = session.restore();
         log::trace!("App Exit");
-        result?;
+        let terminal_disconnected = result?;
         if let Err(err) = restore_res {
             if terminal_disconnected
                 || term::is_terminal_disconnected(&err)
@@ -145,6 +143,7 @@ impl App {
         Ok(())
     }
 
+    /// Run the main TUI event loop; returns `Ok(true)` when exiting due to terminal disconnect.
     async fn run_event_loop<S: term::FrameSink>(
         app: &mut Self,
         rx: &mut event::UiRx,
@@ -152,32 +151,32 @@ impl App {
         cancel: &term::CancelToken,
         events: &mut input::InputReader,
         terminal: &mut term::SyncTerminal<S>,
-        terminal_disconnected: &mut bool,
-    ) -> anyhow::Result<()> {
-        macro_rules! term_io {
-            ($expr:expr, $break_label:tt) => {
-                match $expr {
-                    Ok(val) => val,
-                    Err(err) => {
-                        let err = anyhow::Error::from(err);
-                        if term::is_terminal_disconnected(&err)
-                            || crate::command::shutdown_requested()
-                        {
-                            log::info!("Terminal disconnected, exiting TUI: {err:#}");
-                            *terminal_disconnected = true;
-                            break $break_label;
-                        }
-                        return Err(err);
-                    }
-                }
-            };
+    ) -> anyhow::Result<bool> {
+        match Self::drive_event_loop(app, rx, coordinator, cancel, events, terminal).await {
+            Ok(()) => Ok(false),
+            Err(err)
+                if term::is_terminal_disconnected(&err) || crate::command::shutdown_requested() =>
+            {
+                log::info!("Terminal disconnected, exiting TUI: {err:#}");
+                Ok(true)
+            }
+            Err(err) => Err(err),
         }
+    }
 
+    async fn drive_event_loop<S: term::FrameSink>(
+        app: &mut Self,
+        rx: &mut event::UiRx,
+        coordinator: &mut term::Coordinator,
+        cancel: &term::CancelToken,
+        events: &mut input::InputReader,
+        terminal: &mut term::SyncTerminal<S>,
+    ) -> anyhow::Result<()> {
         let mut dirty = true;
-        'main_loop: while !app.quit && !crate::command::shutdown_requested() {
+        while !app.quit && !crate::command::shutdown_requested() {
             if dirty {
                 app.sync();
-                term_io!(terminal.draw(|f| app.render(f)), 'main_loop);
+                terminal.draw(|f| app.render(f))?;
                 dirty = false;
             }
 
@@ -218,7 +217,7 @@ impl App {
             match wake {
                 LoopWake::Input(ev) => match ev {
                     Some(ev) => {
-                        let mut current = term_io!(ev, 'main_loop);
+                        let mut current = ev?;
                         let mut resized = false;
                         for _ in 0..MAX_INPUT_BATCH {
                             let keep_draining =
@@ -227,12 +226,12 @@ impl App {
                                 break;
                             }
                             match events.try_next_event() {
-                                Some(next) => current = term_io!(next, 'main_loop),
+                                Some(next) => current = next?,
                                 None => break,
                             }
                         }
                         if resized && !app.quit && !crate::command::shutdown_requested() {
-                            term_io!(terminal.autoresize(), 'main_loop);
+                            terminal.autoresize()?;
                         }
                     }
                     None => {
@@ -242,7 +241,7 @@ impl App {
                                 "Terminal input reader stopped",
                             )
                         });
-                        term_io!(Err::<(), _>(err), 'main_loop);
+                        return Err(err.into());
                     }
                 },
                 LoopWake::Msg(msg) => {
@@ -273,15 +272,12 @@ impl App {
                         if let Some(request) = lease_req {
                             request.cancel();
                         }
-                        break 'main_loop;
+                        break;
                     }
                     if let Some(request) = lease_req {
-                        term_io!(
-                            coordinator.handoff(request, events, cancel).await,
-                            'main_loop
-                        );
-                        term_io!(terminal.autoresize(), 'main_loop);
-                        term_io!(terminal.clear(), 'main_loop);
+                        coordinator.handoff(request, events, cancel).await?;
+                        terminal.autoresize()?;
+                        terminal.clear()?;
                     } else {
                         #[cfg(unix)]
                         if suspend_req {
@@ -289,19 +285,15 @@ impl App {
                                 if term::is_terminal_disconnected(&error)
                                     || crate::command::shutdown_requested()
                                 {
-                                    log::info!(
-                                        "Terminal disconnected during suspend, exiting TUI: {error:#}"
-                                    );
-                                    *terminal_disconnected = true;
-                                    break 'main_loop;
+                                    return Err(error);
                                 }
                                 log::warn!("Could not suspend terminal: {error:#}");
                             }
-                            term_io!(terminal.autoresize(), 'main_loop);
-                            term_io!(terminal.clear(), 'main_loop);
+                            terminal.autoresize()?;
+                            terminal.clear()?;
                         } else if full_redraw {
-                            term_io!(terminal.autoresize(), 'main_loop);
-                            term_io!(terminal.clear(), 'main_loop);
+                            terminal.autoresize()?;
+                            terminal.clear()?;
                         }
                     }
                     dirty = true;

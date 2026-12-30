@@ -72,18 +72,12 @@ pub fn run_with_banners(
     match phase {
         ExecPhase::Background => command::run(spec, cancel),
         ExecPhase::Interactive { escalated } => {
-            {
-                let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "{core}: {id}");
-                let _ = out.flush();
-            }
+            let _ = outln!("{core}: {id}");
             let result = command::run(spec, cancel);
             if let Ok(output) = &result
                 && (!escalated || !output.status.success())
             {
-                let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "Command exited: {}", output.status);
-                let _ = out.flush();
+                let _ = outln!("Command exited: {}", output.status);
             }
             result
         }

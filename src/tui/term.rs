@@ -108,6 +108,7 @@ mod raw_mode {
             let original_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |panic| {
                 let _ = restore();
+                log::error!("TUI panicked: {panic}");
                 original_hook(panic);
             }));
         });
@@ -510,7 +511,7 @@ impl TerminalClient {
             });
         }
         if let Err(error) = &result {
-            let _ = writeln!(std::io::stderr().lock(), "{error}");
+            let _ = errln!("{error}");
         }
         if should_pause(
             &result,
@@ -518,11 +519,7 @@ impl TerminalClient {
             cancel.is_cancelled(),
             crate::command::shutdown_requested(),
         ) {
-            {
-                let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "Press Enter to return to clashtui...");
-                let _ = out.flush();
-            }
+            let _ = outln!("Press Enter to return to clashtui...");
             if let Err(error) = wait_for_enter(cancel) {
                 return Err(match result {
                     Err(original) => original.with_cleanup(error),

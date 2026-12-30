@@ -461,7 +461,6 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
             Err(disconnect_io_error())
         });
 
-        let mut disconnected = false;
         let res = App::run_event_loop(
             &mut app,
             &mut rx,
@@ -469,11 +468,12 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
             &cancel,
             &mut events,
             &mut terminal,
-            &mut disconnected,
         )
         .await;
-        assert!(res.is_ok(), "hangup should exit cleanly: {res:?}");
-        assert!(disconnected);
+        assert!(
+            matches!(res, Ok(true)),
+            "hangup should exit cleanly: {res:?}"
+        );
         let writes_before_drop = sink.writes.load(Ordering::SeqCst);
         drop(terminal);
         assert_eq!(sink.writes.load(Ordering::SeqCst), writes_before_drop);
@@ -530,7 +530,6 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
             let _ = ready_tx.send(());
         });
 
-        let mut disconnected = false;
         let res = App::run_event_loop(
             &mut app,
             &mut rx,
@@ -538,11 +537,10 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
             &cancel,
             &mut events,
             &mut terminal,
-            &mut disconnected,
         )
         .await;
         assert!(
-            res.is_ok(),
+            matches!(res, Ok(false)),
             "Continue+Shutdown batch must exit cleanly: {res:?}"
         );
         assert!(app.quit);
@@ -591,7 +589,6 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
             std::thread::sleep(timeout.min(Duration::from_millis(5)));
             Ok(None)
         });
-        let mut disconnected = false;
         let res = App::run_event_loop(
             &mut app,
             &mut rx,
@@ -599,11 +596,9 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
             &cancel,
             &mut events,
             &mut terminal,
-            &mut disconnected,
         )
         .await;
-        assert!(res.is_ok());
-        assert!(disconnected);
+        assert!(matches!(res, Ok(true)));
         events.shutdown();
     });
 
@@ -634,7 +629,6 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
             std::thread::sleep(timeout.min(Duration::from_millis(5)));
             Ok(None)
         });
-        let mut disconnected = false;
         let res = App::run_event_loop(
             &mut app,
             &mut rx,
@@ -642,14 +636,12 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
             &cancel,
             &mut events,
             &mut terminal,
-            &mut disconnected,
         )
         .await;
         assert!(
             res.is_err(),
             "non-disconnect I/O error must not be swallowed"
         );
-        assert!(!disconnected);
         events.shutdown();
     });
 }
