@@ -26,6 +26,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$script:InstallerRoot = $PSScriptRoot
 
 # --- Logging & Help ---
 function Write-Info([string]$Message) { Write-Host "[INFO] $Message" -ForegroundColor Green }
@@ -96,14 +97,23 @@ function Get-ConfigDir {
     Join-Path $base "clashtui"
 }
 
+function Resolve-NormalizedPath([string]$Path) {
+    $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($resolved) { return $resolved.ProviderPath }
+    try { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) } catch { return $Path }
+}
+
+function Format-NormalizedWinPath([string]$Path) {
+    ((Resolve-NormalizedPath $Path) -replace '/', '\').TrimEnd('\')
+}
+
 function Test-DirInPath([string]$Dir) {
     if ([string]::IsNullOrWhiteSpace($Dir) -or [string]::IsNullOrWhiteSpace($env:Path)) { return $false }
-    $target = (Resolve-NormalizedPath $Dir).TrimEnd('\', '/')
+    $target = Format-NormalizedWinPath $Dir
     foreach ($raw in ($env:Path -split ';')) {
         $trimmed = $raw.Trim().Trim('"')
         if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
-        $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
-        $candidate = (Resolve-NormalizedPath $expanded).TrimEnd('\', '/')
+        $candidate = Format-NormalizedWinPath ([Environment]::ExpandEnvironmentVariables($trimmed))
         if ($candidate.Equals($target, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
     return $false
@@ -166,18 +176,12 @@ function ConvertFrom-YamlScalar([string]$RawValue) {
     return ($val -replace '\s+#.*$', '').Trim()
 }
 
-function Resolve-NormalizedPath([string]$Path) {
-    $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
-    if ($resolved) { return $resolved.ProviderPath }
-    try { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) } catch { return $Path }
-}
-
 function Test-ConfigYamlInstallDir([string]$ConfigDir, [string]$InstallDir) {
     $configYamlPath = Join-Path $ConfigDir "config.yaml"
     if (-not (Test-Path -LiteralPath $configYamlPath -PathType Leaf)) {
         return [pscustomobject]@{ Exists = $false; Matches = $true; ConflictPath = $null }
     }
-    $target = ((Resolve-NormalizedPath $InstallDir) -replace '/', '\').TrimEnd('\')
+    $target = Format-NormalizedWinPath $InstallDir
     $rawCfg = [System.IO.File]::ReadAllText($configYamlPath)
     $configuredPaths = @()
     $hasMatch = $false
@@ -191,7 +195,7 @@ function Test-ConfigYamlInstallDir([string]$ConfigDir, [string]$InstallDir) {
             $isRooted = [IO.Path]::IsPathRooted($pathStr)
             if ($key -eq 'bin_path' -and -not $isRooted -and $pathStr -notmatch '[\\/]') { continue }
             $full = if ($isRooted) { $pathStr } else { Join-Path $ConfigDir $pathStr }
-            $norm = ((Resolve-NormalizedPath $full) -replace '/', '\').TrimEnd('\')
+            $norm = Format-NormalizedWinPath $full
         } catch {
             $norm = ($pathStr -replace '/', '\').TrimEnd('\')
         }
@@ -202,7 +206,7 @@ function Test-ConfigYamlInstallDir([string]$ConfigDir, [string]$InstallDir) {
         }
     }
     if ($configuredPaths.Count -eq 0) {
-        $defaultTarget = ((Resolve-NormalizedPath (Get-DefaultInstallDir)) -replace '/', '\').TrimEnd('\')
+        $defaultTarget = Format-NormalizedWinPath (Get-DefaultInstallDir)
         $matchesDefault = $target.Equals($defaultTarget, [StringComparison]::OrdinalIgnoreCase)
         $conflict = if ($matchesDefault) { $null } else { $defaultTarget }
         return [pscustomobject]@{ Exists = $true; Matches = $matchesDefault; ConflictPath = $conflict }
@@ -291,6 +295,10 @@ function Read-InstallDir([string]$Default) {
     }
 }
 
+function Test-IsMaintenanceMode([pscustomobject]$Opts) {
+    ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
+}
+
 function Test-CanReuseDefaultInstallDir([pscustomobject]$Opts, [pscustomobject]$CfgCheck) {
     if ($CfgCheck.Matches) { return $true }
     if ($Opts.ResetConfig -and (Test-ExistingInstallAt $Opts.InstallDir) -and -not (Test-ExistingInstallAt $CfgCheck.ConflictPath)) {
@@ -299,46 +307,41 @@ function Test-CanReuseDefaultInstallDir([pscustomobject]$Opts, [pscustomobject]$
     return $false
 }
 
-function Resolve-ExistingInstallDir([pscustomobject]$Opts, [hashtable]$BoundParams) {
-    if ($BoundParams.ContainsKey('InstallDir')) { return }
-    $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
-    if (-not $isMaintenance -or -not (Test-ExistingInstallAt $Opts.InstallDir)) { return }
+function Resolve-ExistingInstallDir([pscustomobject]$Opts) {
+    if ($Opts.InstallDirSet -or -not (Test-IsMaintenanceMode $Opts) -or -not (Test-ExistingInstallAt $Opts.InstallDir)) { return }
     $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
     if (Test-CanReuseDefaultInstallDir $Opts $cfgCheck) {
-        $BoundParams['InstallDir'] = $Opts.InstallDir
+        $Opts.InstallDirSet = $true
     }
 }
 
-function Resolve-ExistingCores([pscustomobject]$Opts, [hashtable]$BoundParams) {
-    if ($BoundParams.ContainsKey('Core')) { return }
-    $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
-    if (-not $isMaintenance) { return }
+function Resolve-ExistingCores([pscustomobject]$Opts) {
+    if ($Opts.CoreSet -or -not (Test-IsMaintenanceMode $Opts)) { return }
     $detected = Get-InstalledCoresAt $Opts.InstallDir
-    if ($detected) {
-        if ($detected -ne "all") {
-            $Opts.Core = $detected
-            $BoundParams['Core'] = $detected
-            Write-Info "Detected installed core: $detected"
-        } elseif ($Opts.Action -ne "uninstall") {
-            $Opts.Core = "all"
-            $BoundParams['Core'] = "all"
-        }
+    if (-not $detected) { return }
+    if ($detected -ne "all") {
+        $Opts.Core = $detected
+        $Opts.CoreSet = $true
+        Write-Info "Detected installed core: $detected"
+    } elseif ($Opts.Action -ne "uninstall") {
+        $Opts.Core = "all"
+        $Opts.CoreSet = $true
     }
 }
 
-function Resolve-Choices([pscustomobject]$Opts, [hashtable]$BoundParams) {
-    Resolve-ExistingInstallDir $Opts $BoundParams
-    if (-not $Opts.NoPrompt -and -not $BoundParams.ContainsKey('InstallDir')) {
+function Resolve-Choices([pscustomobject]$Opts) {
+    Resolve-ExistingInstallDir $Opts
+    if (-not $Opts.NoPrompt -and -not $Opts.InstallDirSet) {
         $Opts.InstallDir = Read-InstallDir $Opts.InstallDir
     }
-    Resolve-ExistingCores $Opts $BoundParams
+    Resolve-ExistingCores $Opts
     if ($Opts.NoPrompt) { return $true }
-    if (-not $BoundParams.ContainsKey('Core')) { $Opts.Core = Read-Choice "Cores" $Opts.Core @("all", "mihomo", "sing-box") }
+    if (-not $Opts.CoreSet) { $Opts.Core = Read-Choice "Cores" $Opts.Core @("all", "mihomo", "sing-box") }
     if ($Opts.Action -eq "uninstall") {
         return ((Read-Choice "Uninstall $($Opts.Core) in $($Opts.InstallDir)?" "no" @("yes", "no")) -eq "yes")
     }
-    if (-not $BoundParams.ContainsKey('Templates')) { $Opts.Templates = Read-Choice "Install templates" $Opts.Templates @("yes", "no") }
-    if ($Opts.Core -ne "sing-box" -and -not $BoundParams.ContainsKey('RulesDat')) {
+    if (-not $Opts.TemplatesSet) { $Opts.Templates = Read-Choice "Install templates" $Opts.Templates @("yes", "no") }
+    if ($Opts.Core -ne "sing-box" -and -not $Opts.RulesDatSet) {
         $Opts.RulesDat = Read-Choice "Download mihomo rules-dat" $Opts.RulesDat @("yes", "no")
     }
     return $true
@@ -512,15 +515,19 @@ function Invoke-CoreServiceOperation(
                 throw "Service $ServiceName requires Administrator privileges to $Operation; run PowerShell as Administrator to use -NoPrompt."
             }
             if ($ServiceScript -and (Test-Path -LiteralPath $ServiceScript -PathType Leaf)) {
-                $shell = Join-Path $PSHOME "powershell.exe"
-                if (-not (Test-Path -LiteralPath $shell)) { $shell = Join-Path $PSHOME "pwsh.exe" }
-                & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ServiceScript -Operation $Operation -ServiceName $ServiceName
-                if ($LASTEXITCODE -ne 0) { throw "Failed to $Operation service $ServiceName (exit code $LASTEXITCODE)." }
+                Invoke-ServiceScript $ServiceScript $Operation $ServiceName
                 return
             }
         }
         throw
     }
+}
+
+function Invoke-ServiceScript([string]$ScriptPath, [string]$Operation, [string]$ServiceName) {
+    $shell = Join-Path $PSHOME "powershell.exe"
+    if (-not (Test-Path -LiteralPath $shell)) { $shell = Join-Path $PSHOME "pwsh.exe" }
+    & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ScriptPath -Operation $Operation -ServiceName $ServiceName
+    if ($LASTEXITCODE -ne 0) { throw "Failed to $Operation service $ServiceName (exit code $LASTEXITCODE)." }
 }
 
 function Test-FileLockFree([string]$FilePath) {
@@ -550,6 +557,25 @@ function Wait-FileWritable([string]$FilePath, [string]$ServiceName) {
     throw "Target file is still in use after stopping service ${ServiceName}: $FilePath (close any standalone running process and retry)."
 }
 
+function Get-CoreUpgradeTargets([pscustomobject]$Opts, [string]$CoreName) {
+    $targets = @()
+    if (-not $Opts.NoCoreUpgrade) {
+        $coreExe = Join-Path $Opts.InstallDir "$CoreName\${CoreName}.exe"
+        if (Test-Path -LiteralPath $coreExe -PathType Leaf) {
+            $targets += [pscustomobject]@{ Path = $coreExe; Label = "Target binary" }
+        }
+    }
+    if ($CoreName -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
+        foreach ($ruleName in @("geoip.metadb", "GeoSite.dat")) {
+            $rulePath = Join-Path $Opts.InstallDir "mihomo\config\$ruleName"
+            if (Test-Path -LiteralPath $rulePath -PathType Leaf) {
+                $targets += [pscustomobject]@{ Path = $rulePath; Label = "Target file" }
+            }
+        }
+    }
+    return $targets
+}
+
 function Invoke-Preflight([pscustomobject]$Opts) {
     if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
         throw "This script is for Windows only. Use installs/install on Linux/macOS."
@@ -558,8 +584,7 @@ function Invoke-Preflight([pscustomobject]$Opts) {
     if ($arch -eq "unsupported") { throw "Unsupported Windows architecture (expected amd64 or arm64)." }
     $dirErr = Get-InstallDirError $Opts.InstallDir
     if ($dirErr) { throw $dirErr }
-    $isMaintenance = ($Opts.Action -eq "uninstall") -or [bool]$Opts.Upgrade -or [bool]$Opts.ResetConfig
-    if ($isMaintenance -and -not [bool]$Opts.InstallDirBound) {
+    if ((Test-IsMaintenanceMode $Opts) -and -not [bool]$Opts.InstallDirExplicit) {
         $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
         if ($cfgCheck.Exists -and -not (Test-CanReuseDefaultInstallDir $Opts $cfgCheck)) {
             $configYamlPath = Join-Path $Opts.ConfigDir "config.yaml"
@@ -577,7 +602,7 @@ function Invoke-Preflight([pscustomobject]$Opts) {
         throw "Cannot write to $($Opts.InstallDir). Run as Administrator or choose a different directory."
     }
 
-    $localContrib = Resolve-LocalContribDir $Opts.ContribDir $Opts.ContribDirBound $Opts.ScriptRoot $Opts.Version $Opts.Prerelease
+    $localContrib = Resolve-LocalContribDir $Opts.ContribDir $Opts.ContribDirSet $Opts.ScriptRoot $Opts.Version $Opts.Prerelease
     $tar = $null
     if (-not $localContrib) {
         $tar = Resolve-SystemTar
@@ -591,21 +616,7 @@ function Invoke-Preflight([pscustomobject]$Opts) {
     }
     if ($Opts.Upgrade) {
         foreach ($core in @(Get-SelectedCores $Opts.Core)) {
-            $targets = @()
-            if (-not $Opts.NoCoreUpgrade) {
-                $coreExe = Join-Path $Opts.InstallDir "$core\${core}.exe"
-                if (Test-Path -LiteralPath $coreExe -PathType Leaf) {
-                    $targets += [pscustomobject]@{ Path = $coreExe; Label = "Target binary" }
-                }
-            }
-            if ($core -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
-                foreach ($ruleName in @("geoip.metadb", "GeoSite.dat")) {
-                    $rulePath = Join-Path $Opts.InstallDir "mihomo\config\$ruleName"
-                    if (Test-Path -LiteralPath $rulePath -PathType Leaf) {
-                        $targets += [pscustomobject]@{ Path = $rulePath; Label = "Target file" }
-                    }
-                }
-            }
+            $targets = @(Get-CoreUpgradeTargets $Opts $core)
             if ($targets.Count -eq 0) { continue }
             $serviceName = Get-ServiceName $core
             $svcStatus = Get-CoreServiceStatus $serviceName
@@ -804,6 +815,21 @@ function Publish-ConfigFile {
     Publish-File -Source $Source -Destination $destPath -Backup
 }
 
+function Seed-File([string]$Source, [string]$Destination) {
+    if (-not (Test-Path -LiteralPath $Destination -PathType Leaf)) {
+        Publish-File -Source $Source -Destination $Destination
+    }
+}
+
+function Install-Binary([string]$Source, [string]$Destination, [switch]$LogInstalled) {
+    if ([string]::Equals($Source, $Destination, [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Info "Keep binary: $Destination"
+    } else {
+        Publish-File -Source $Source -Destination $Destination
+        if ($LogInstalled) { Write-Info "Installed: $Destination" }
+    }
+}
+
 function Render-ConfigYaml([string]$InstallDir) {
     $mihomoDir = Join-Path $InstallDir "mihomo"
     $mihomoCfg = Join-Path $mihomoDir "config"
@@ -829,6 +855,141 @@ function Render-ConfigYaml([string]$InstallDir) {
 }
 
 # --- Install & Uninstall ---
+function Install-UserConfig([string]$ContribDir, [string]$StagedConfig, [pscustomobject]$Opts) {
+    $builtinScripts = @(
+        "scripts/coresrvctrl/windows/service.ps1",
+        "scripts/coresrvctrl/windows/sysproxy.ps1",
+        "scripts/clipboard/copy.ps1",
+        "scripts/files/open.ps1"
+    )
+    foreach ($rel in $builtinScripts) {
+        Publish-File -Source (Join-Path $ContribDir $rel) -Destination (Join-Path $Opts.ConfigDir $rel) -Backup
+    }
+    Publish-ConfigFile -Source (Join-Path $ContribDir "scripts/windows.json") -Destination (Join-Path $Opts.ConfigDir "scripts.json") -ResetConfig ([bool]$Opts.ResetConfig)
+    Publish-ConfigFile -Source $StagedConfig -Destination (Join-Path $Opts.ConfigDir "config.yaml") -ResetConfig ([bool]$Opts.ResetConfig)
+}
+
+function Install-CoreConfig([string]$CoreName, [string]$ContribDir, [pscustomobject]$Opts) {
+    $ext = Get-CoreExtension $CoreName
+    $overrideSrc = Join-Path $ContribDir "default_configs/$CoreName/core_override_config.$ext"
+    $coreCfgDir = Join-Path $Opts.InstallDir "$CoreName\config"
+    $userCoreDir = Join-Path $Opts.ConfigDir $CoreName
+    New-Item -ItemType Directory -Path (Join-Path $userCoreDir "profiles") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $userCoreDir "templates") -Force | Out-Null
+
+    Publish-ConfigFile -Source $overrideSrc -Destination (Join-Path $coreCfgDir "config.$ext") -ResetConfig ([bool]$Opts.ResetConfig)
+    Publish-ConfigFile -Source $overrideSrc -Destination (Join-Path $userCoreDir "core_override_config.$ext") -ResetConfig ([bool]$Opts.ResetConfig)
+    Seed-File (Join-Path $ContribDir "default_configs/template_proxy_providers.yaml") (Join-Path $userCoreDir "template_proxy_providers.yaml")
+    if ($Opts.Templates -eq "yes") {
+        foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $ContribDir "templates/$CoreName") -File)) {
+            Seed-File $file.FullName (Join-Path $userCoreDir "templates\$($file.Name)")
+        }
+    }
+}
+
+function Install-CoreRuntime([string]$CoreName, [string]$StagedBin, [string]$WorkDir, [string]$ServiceScript, [pscustomobject]$Opts) {
+    $coreDest = Join-Path $Opts.InstallDir "$CoreName\${CoreName}.exe"
+    $coreCfgDir = Join-Path $Opts.InstallDir "$CoreName\config"
+    $keepCoreBin = [string]::Equals($StagedBin, $coreDest, [StringComparison]::OrdinalIgnoreCase)
+
+    $lockedTargets = @()
+    if (-not $keepCoreBin -and (Test-Path -LiteralPath $coreDest -PathType Leaf) -and -not (Test-FilesIdentical $StagedBin $coreDest)) {
+        $lockedTargets += $coreDest
+    }
+
+    $ruleWrites = @()
+    $keptRules = @()
+    if ($CoreName -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
+        foreach ($ruleFile in @("geoip.metadb", "GeoSite.dat")) {
+            $stagedRule = Join-Path $WorkDir $ruleFile
+            $destRule = Join-Path $coreCfgDir $ruleFile
+            if (Test-Path -LiteralPath $stagedRule -PathType Leaf) {
+                $ruleWrites += [pscustomobject]@{ Staged = $stagedRule; Dest = $destRule }
+                if ((Test-Path -LiteralPath $destRule -PathType Leaf) -and -not (Test-FilesIdentical $stagedRule $destRule)) {
+                    $lockedTargets += $destRule
+                }
+            } else {
+                $keptRules += $destRule
+            }
+        }
+    }
+
+    $serviceName = Get-ServiceName $CoreName
+    $svcStatus = if ($lockedTargets.Count -gt 0) { Get-CoreServiceStatus $serviceName } else { "missing" }
+    $shouldStop = $svcStatus -notin @("missing", "Stopped")
+    $shouldRestart = $svcStatus -notin @("missing", "Stopped", "StopPending")
+    $serviceStopped = $false
+    $publishFailed = $false
+    try {
+        if ($shouldStop) {
+            Write-Info "Stopping service: $serviceName"
+            Invoke-CoreServiceOperation -Operation "stop" -ServiceName $serviceName -ServiceScript $ServiceScript -NoPrompt ([bool]$Opts.NoPrompt)
+            $serviceStopped = $true
+            foreach ($lockedPath in $lockedTargets) {
+                Wait-FileWritable $lockedPath $serviceName
+            }
+        }
+        Install-Binary $StagedBin $coreDest -LogInstalled
+        foreach ($rw in $ruleWrites) {
+            Publish-File -Source $rw.Staged -Destination $rw.Dest
+        }
+    } catch {
+        $publishFailed = $true
+        throw
+    } finally {
+        if ($serviceStopped -and $shouldRestart) {
+            Write-Info "Starting service: $serviceName"
+            try {
+                Invoke-CoreServiceOperation -Operation "start" -ServiceName $serviceName -ServiceScript $ServiceScript -NoPrompt ([bool]$Opts.NoPrompt)
+            } catch {
+                if (-not $publishFailed) { throw }
+                Write-Warn "Failed to restart service $serviceName after error: $($_.Exception.Message)"
+            }
+        }
+    }
+    foreach ($keptRule in $keptRules) {
+        Write-Info "Keep rules-dat: $keptRule"
+    }
+}
+
+function Write-InstallSummary([string]$ClashtuiDest, [pscustomobject]$Opts) {
+    $configYamlDest = Join-Path $Opts.ConfigDir "config.yaml"
+    if (-not $Opts.ResetConfig -and (Test-Path -LiteralPath $configYamlDest -PathType Leaf)) {
+        $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
+        if (-not $cfgCheck.Matches) {
+            $escapedDir = $Opts.InstallDir -replace "'", "''"
+            $resetHint = if ($Opts.InstallDirExplicit -or (Test-ExistingInstallAt $cfgCheck.ConflictPath)) {
+                "-InstallDir '$escapedDir' -ResetConfig"
+            } else {
+                "-ResetConfig"
+            }
+            Write-Warn "Kept existing $configYamlDest (pass $resetHint to rewrite paths for $($Opts.InstallDir))"
+        }
+    }
+    Write-Info "Installed: $ClashtuiDest"
+    Write-Info "Config: $($Opts.ConfigDir)"
+    $binDir = Join-Path $Opts.InstallDir "bin"
+    if (-not (Test-DirInPath $binDir)) {
+        $escapedBin = $binDir -replace "'", "''"
+        Write-Info "Add '$binDir' to user PATH to run clashtui directly (run in PowerShell):"
+        Write-Info "  `$b = '$escapedBin'; `$p = [Environment]::GetEnvironmentVariable('Path', 'User'); if ((`$p -split ';') -notcontains `$b) { [Environment]::SetEnvironmentVariable('Path', `"`$(if (`$p) { `"`$(`$p.TrimEnd(';'));`" })`$b`", 'User') }; `$env:Path += `";`$b`""
+    }
+    $anyServiceInstalled = $false
+    $anyServiceRunning = $false
+    foreach ($c in @("mihomo", "sing-box")) {
+        try {
+            $st = Get-CoreServiceStatus (Get-ServiceName $c)
+            if ($st -ne "missing") { $anyServiceInstalled = $true }
+            if ($st -eq "Running") { $anyServiceRunning = $true }
+        } catch { }
+    }
+    if (-not $anyServiceInstalled) {
+        Write-Info "Open CoreSrvCtl in ClashTui to install and start one core service (via nssm)."
+    } elseif (-not $anyServiceRunning) {
+        Write-Info "Open CoreSrvCtl in ClashTui to start one core service."
+    }
+}
+
 function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [string]$WorkDir) {
     $tagCache = @{}
     $cores = @(Get-SelectedCores $Opts.Core)
@@ -854,156 +1015,14 @@ function Install-Project([pscustomobject]$Opts, [pscustomobject]$Preflight, [str
     [System.IO.File]::WriteAllText($stagedConfig, (Render-ConfigYaml $Opts.InstallDir) + "`n", (New-Object System.Text.UTF8Encoding $false))
 
     # Phase 2: publish prepared files into $InstallDir and $ConfigDir.
-    if ([string]::Equals($binaries["clashtui"], $clashtuiDest, [StringComparison]::OrdinalIgnoreCase)) { Write-Info "Keep binary: $clashtuiDest" }
-    else { Publish-File -Source $binaries["clashtui"] -Destination $clashtuiDest }
-
-    $builtinScripts = @(
-        "scripts/coresrvctrl/windows/service.ps1",
-        "scripts/coresrvctrl/windows/sysproxy.ps1",
-        "scripts/clipboard/copy.ps1",
-        "scripts/files/open.ps1"
-    )
-    foreach ($rel in $builtinScripts) {
-        Publish-File -Source (Join-Path $contribDir $rel) -Destination (Join-Path $Opts.ConfigDir $rel) -Backup
-    }
-    Publish-ConfigFile -Source (Join-Path $contribDir "scripts/windows.json") -Destination (Join-Path $Opts.ConfigDir "scripts.json") -ResetConfig ([bool]$Opts.ResetConfig)
-    $configYamlDest = Join-Path $Opts.ConfigDir "config.yaml"
-    Publish-ConfigFile -Source $stagedConfig -Destination $configYamlDest -ResetConfig ([bool]$Opts.ResetConfig)
-
+    Install-Binary $binaries["clashtui"] $clashtuiDest
+    Install-UserConfig $contribDir $stagedConfig $Opts
     $serviceScriptSrc = Join-Path $contribDir "scripts\coresrvctrl\windows\service.ps1"
     foreach ($core in $cores) {
-        $coreDest = Join-Path $Opts.InstallDir "$core\${core}.exe"
-        $ext = Get-CoreExtension $core
-        $overrideSrc = Join-Path $contribDir "default_configs/$core/core_override_config.$ext"
-        $coreCfgDir = Join-Path $Opts.InstallDir "$core\config"
-        $userCoreDir = Join-Path $Opts.ConfigDir $core
-        New-Item -ItemType Directory -Path (Join-Path $userCoreDir "profiles") -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $userCoreDir "templates") -Force | Out-Null
-
-        Publish-ConfigFile -Source $overrideSrc -Destination (Join-Path $coreCfgDir "config.$ext") -ResetConfig ([bool]$Opts.ResetConfig)
-        Publish-ConfigFile -Source $overrideSrc -Destination (Join-Path $userCoreDir "core_override_config.$ext") -ResetConfig ([bool]$Opts.ResetConfig)
-        $tppDest = Join-Path $userCoreDir "template_proxy_providers.yaml"
-        if (-not (Test-Path -LiteralPath $tppDest -PathType Leaf)) {
-            Publish-File -Source (Join-Path $contribDir "default_configs/template_proxy_providers.yaml") -Destination $tppDest
-        }
-        if ($Opts.Templates -eq "yes") {
-            foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $contribDir "templates/$core") -File)) {
-                $tplDest = Join-Path $userCoreDir "templates\$($file.Name)"
-                if (-not (Test-Path -LiteralPath $tplDest -PathType Leaf)) {
-                    Publish-File -Source $file.FullName -Destination $tplDest
-                }
-            }
-        }
-
-        $keepCoreBin = [string]::Equals($binaries[$core], $coreDest, [StringComparison]::OrdinalIgnoreCase)
-        $updateCoreBin = (-not $keepCoreBin) -and (-not (Test-FilesIdentical $binaries[$core] $coreDest))
-        $ruleWrites = @()
-        $keptRules = @()
-        if ($core -eq "mihomo" -and $Opts.RulesDat -eq "yes") {
-            foreach ($ruleFile in @("geoip.metadb", "GeoSite.dat")) {
-                $stagedRule = Join-Path $WorkDir $ruleFile
-                $destRule = Join-Path $coreCfgDir $ruleFile
-                if (Test-Path -LiteralPath $stagedRule -PathType Leaf) {
-                    $ruleWrites += [pscustomobject]@{
-                        Staged  = $stagedRule
-                        Dest    = $destRule
-                        Changed = (-not (Test-FilesIdentical $stagedRule $destRule))
-                    }
-                } else {
-                    $keptRules += $destRule
-                }
-            }
-        }
-
-        $lockedTargets = @()
-        if ($updateCoreBin -and (Test-Path -LiteralPath $coreDest -PathType Leaf)) {
-            $lockedTargets += $coreDest
-        }
-        foreach ($rw in $ruleWrites) {
-            if ($rw.Changed -and (Test-Path -LiteralPath $rw.Dest -PathType Leaf)) {
-                $lockedTargets += $rw.Dest
-            }
-        }
-
-        $serviceName = Get-ServiceName $core
-        $svcStatus = if ($lockedTargets.Count -gt 0) { Get-CoreServiceStatus $serviceName } else { "missing" }
-        $shouldStop = $svcStatus -notin @("missing", "Stopped")
-        $shouldRestart = $svcStatus -notin @("missing", "Stopped", "StopPending")
-        $serviceStopped = $false
-        $publishErr = $null
-        try {
-            if ($shouldStop) {
-                Write-Info "Stopping service: $serviceName"
-                Invoke-CoreServiceOperation -Operation "stop" -ServiceName $serviceName -ServiceScript $serviceScriptSrc -NoPrompt ([bool]$Opts.NoPrompt)
-                $serviceStopped = $true
-                foreach ($lockedPath in $lockedTargets) {
-                    Wait-FileWritable $lockedPath $serviceName
-                }
-            }
-            if ($keepCoreBin) {
-                Write-Info "Keep binary: $coreDest"
-            } else {
-                Publish-File -Source $binaries[$core] -Destination $coreDest
-                Write-Info "Installed: $coreDest"
-            }
-            foreach ($rw in $ruleWrites) {
-                Publish-File -Source $rw.Staged -Destination $rw.Dest
-            }
-        } catch {
-            $publishErr = $_
-            throw
-        } finally {
-            if ($serviceStopped -and $shouldRestart) {
-                Write-Info "Starting service: $serviceName"
-                if ($null -ne $publishErr) {
-                    try {
-                        Invoke-CoreServiceOperation -Operation "start" -ServiceName $serviceName -ServiceScript $serviceScriptSrc -NoPrompt ([bool]$Opts.NoPrompt)
-                    } catch {
-                        Write-Warn "Failed to restart service $serviceName after error: $($_.Exception.Message)"
-                    }
-                } else {
-                    Invoke-CoreServiceOperation -Operation "start" -ServiceName $serviceName -ServiceScript $serviceScriptSrc -NoPrompt ([bool]$Opts.NoPrompt)
-                }
-            }
-        }
-        foreach ($keptRule in $keptRules) {
-            Write-Info "Keep rules-dat: $keptRule"
-        }
+        Install-CoreConfig $core $contribDir $Opts
+        Install-CoreRuntime $core $binaries[$core] $WorkDir $serviceScriptSrc $Opts
     }
-    if (-not $Opts.ResetConfig -and (Test-Path -LiteralPath $configYamlDest -PathType Leaf)) {
-        $cfgCheck = Test-ConfigYamlInstallDir $Opts.ConfigDir $Opts.InstallDir
-        if (-not $cfgCheck.Matches) {
-            $escapedDir = $Opts.InstallDir -replace "'", "''"
-            $resetHint = if ($Opts.InstallDirBound -or (Test-ExistingInstallAt $cfgCheck.ConflictPath)) {
-                "-InstallDir '$escapedDir' -ResetConfig"
-            } else {
-                "-ResetConfig"
-            }
-            Write-Warn "Kept existing $configYamlDest (pass $resetHint to rewrite paths for $($Opts.InstallDir))"
-        }
-    }
-    Write-Info "Installed: $clashtuiDest"
-    Write-Info "Config: $($Opts.ConfigDir)"
-    $binDir = Join-Path $Opts.InstallDir "bin"
-    if (-not (Test-DirInPath $binDir)) {
-        $escapedBin = $binDir -replace "'", "''"
-        Write-Info "Add '$binDir' to user PATH to run clashtui directly (run in PowerShell):"
-        Write-Info "  `$b = '$escapedBin'; `$p = [Environment]::GetEnvironmentVariable('Path', 'User'); if ((`$p -split ';') -notcontains `$b) { [Environment]::SetEnvironmentVariable('Path', `"`$(if (`$p) { `"`$(`$p.TrimEnd(';'));`" })`$b`", 'User') }; `$env:Path += `";`$b`""
-    }
-    $anyServiceInstalled = $false
-    $anyServiceRunning = $false
-    foreach ($c in @("mihomo", "sing-box")) {
-        try {
-            $st = Get-CoreServiceStatus (Get-ServiceName $c)
-            if ($st -ne "missing") { $anyServiceInstalled = $true }
-            if ($st -eq "Running") { $anyServiceRunning = $true }
-        } catch { }
-    }
-    if (-not $anyServiceInstalled) {
-        Write-Info "Open CoreSrvCtl in ClashTui to install and start one core service (via nssm)."
-    } elseif (-not $anyServiceRunning) {
-        Write-Info "Open CoreSrvCtl in ClashTui to start one core service."
-    }
+    Write-InstallSummary $clashtuiDest $Opts
 }
 
 function Remove-CoreService([string]$ServiceName, [pscustomobject]$Opts) {
@@ -1015,11 +1034,8 @@ function Remove-CoreService([string]$ServiceName, [pscustomobject]$Opts) {
     }
     $serviceScript = Join-Path $Opts.ConfigDir "scripts\coresrvctrl\windows\service.ps1"
     if (Test-Path -LiteralPath $serviceScript -PathType Leaf) {
-        $shell = Join-Path $PSHOME "powershell.exe"
-        if (-not (Test-Path -LiteralPath $shell)) { $shell = Join-Path $PSHOME "pwsh.exe" }
         Write-Info "Removing service via service.ps1: $ServiceName"
-        & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $serviceScript -Operation uninstall -ServiceName $ServiceName
-        if ($LASTEXITCODE -ne 0) { throw "Failed to uninstall service $ServiceName (exit code $LASTEXITCODE)" }
+        Invoke-ServiceScript $serviceScript "uninstall" $ServiceName
         return
     }
     if (-not $isAdmin) {
@@ -1062,36 +1078,82 @@ function Uninstall-Project([pscustomobject]$Opts) {
 }
 
 # --- Entrypoint ---
-function Main([pscustomobject]$Opts, [hashtable]$BoundParams, [bool]$HelpFlag, [string[]]$ExtraArgs) {
-    if ($HelpFlag -or ($ExtraArgs -and ($ExtraArgs | Where-Object { $_ -in @("--help", "-h", "-help", "/?", "-?") }))) {
+function Assert-ValidOptions([pscustomobject]$Opts, [string[]]$ExtraArgs) {
+    if ($ExtraArgs -and $ExtraArgs.Count -gt 0) { throw "Unknown option: $($ExtraArgs[0]) (use -Help or --help for usage)" }
+    if ($Opts.Repo -notmatch '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$') { throw "Invalid -Repo: expected OWNER/REPO" }
+    if ($Opts.Version -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') { throw "Invalid -Version: expected a release tag or latest" }
+    if ($Opts.Prerelease -and $Opts.Version -ne "latest") { throw "Cannot combine -Prerelease with -Version" }
+    if ($Opts.NoCoreUpgrade -and -not $Opts.Upgrade) { throw "-NoCoreUpgrade requires -Upgrade" }
+    if ($Opts.ResetConfig -and $Opts.Action -eq "uninstall") { throw "Cannot combine -ResetConfig with -Uninstall" }
+    if ($Opts.InstallDirExplicit) {
+        $err = Get-InstallDirError $Opts.InstallDir
+        if ($err) { throw $err }
+    }
+    if ($Opts.Action -eq "install" -and $Opts.ContribDirSet) {
+        $null = Resolve-LocalContribDir $Opts.ContribDir $true $Opts.ScriptRoot $Opts.Version $Opts.Prerelease
+    }
+}
+
+function Invoke-Installer {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [string]$InstallDir = "",
+        [ValidateSet("mihomo", "sing-box", "all")][string]$Core = "all",
+        [ValidateSet("yes", "no")][string]$Templates = "yes",
+        [ValidateSet("yes", "no")][string]$RulesDat = "yes",
+        [string]$ContribDir = "",
+        [string]$Repo = "JohanChane/clashtui",
+        [string]$Version = "latest",
+        [switch]$Prerelease,
+        [switch]$Upgrade,
+        [switch]$NoCoreUpgrade,
+        [switch]$ResetConfig,
+        [Alias("u")][switch]$Uninstall,
+        [Alias("Yes", "y")][switch]$NoPrompt,
+        [Alias("h")][switch]$Help,
+        [Parameter(DontShow = $true, ValueFromRemainingArguments = $true)][string[]]$RemainingArgs
+    )
+
+    if ($Help.IsPresent -or ($RemainingArgs -and ($RemainingArgs | Where-Object { $_ -in @("--help", "-h", "-help", "/?", "-?") }))) {
         Show-Help
         return
     }
+    $opts = [pscustomobject]@{
+        Action             = if ($Uninstall.IsPresent) { "uninstall" } else { "install" }
+        InstallDir         = if ($PSBoundParameters.ContainsKey('InstallDir')) { $InstallDir } else { Get-DefaultInstallDir }
+        InstallDirExplicit = $PSBoundParameters.ContainsKey('InstallDir')
+        InstallDirSet      = $PSBoundParameters.ContainsKey('InstallDir')
+        ConfigDir          = Get-ConfigDir
+        Core               = $Core.ToLowerInvariant()
+        CoreSet            = $PSBoundParameters.ContainsKey('Core')
+        Templates          = $Templates.ToLowerInvariant()
+        TemplatesSet       = $PSBoundParameters.ContainsKey('Templates')
+        RulesDat           = $RulesDat.ToLowerInvariant()
+        RulesDatSet        = $PSBoundParameters.ContainsKey('RulesDat')
+        Repo               = $Repo
+        Version            = $Version
+        Prerelease         = $Prerelease.IsPresent
+        Upgrade            = $Upgrade.IsPresent
+        NoCoreUpgrade      = $NoCoreUpgrade.IsPresent
+        ResetConfig        = $ResetConfig.IsPresent
+        NoPrompt           = $NoPrompt.IsPresent
+        ContribDir         = $ContribDir
+        ContribDirSet      = $PSBoundParameters.ContainsKey('ContribDir')
+        ScriptRoot         = $script:InstallerRoot
+    }
     try {
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-        if ($ExtraArgs -and $ExtraArgs.Count -gt 0) { throw "Unknown option: $($ExtraArgs[0]) (use -Help or --help for usage)" }
-        if ($Opts.Repo -notmatch '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$') { throw "Invalid -Repo: expected OWNER/REPO" }
-        if ($Opts.Version -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') { throw "Invalid -Version: expected a release tag or latest" }
-        if ($Opts.Prerelease -and $Opts.Version -ne "latest") { throw "Cannot combine -Prerelease with -Version" }
-        if ($Opts.NoCoreUpgrade -and -not $Opts.Upgrade) { throw "-NoCoreUpgrade requires -Upgrade" }
-        if ($Opts.ResetConfig -and $Opts.Action -eq "uninstall") { throw "Cannot combine -ResetConfig with -Uninstall" }
-        if ($BoundParams.ContainsKey('InstallDir')) {
-            $err = Get-InstallDirError $Opts.InstallDir
-            if ($err) { throw $err }
-        }
-        if ($Opts.Action -eq "install" -and $Opts.ContribDirBound) {
-            $null = Resolve-LocalContribDir $Opts.ContribDir $true $Opts.ScriptRoot $Opts.Version $Opts.Prerelease
-        }
-        if (-not (Resolve-Choices $Opts $BoundParams)) { return }
-        $Opts.InstallDir = Resolve-NormalizedPath $Opts.InstallDir
-        $preflight = Invoke-Preflight $Opts
-        if ($Opts.Action -eq "uninstall") {
-            Uninstall-Project $Opts
+        Assert-ValidOptions $opts $RemainingArgs
+        if (-not (Resolve-Choices $opts)) { return }
+        $opts.InstallDir = Resolve-NormalizedPath $opts.InstallDir
+        $preflight = Invoke-Preflight $opts
+        if ($opts.Action -eq "uninstall") {
+            Uninstall-Project $opts
             return
         }
         $workDir = Join-Path $env:TEMP ("clashtui_install_" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $workDir -Force | Out-Null
-        try { Install-Project $Opts $preflight $workDir }
+        try { Install-Project $opts $preflight $workDir }
         finally { if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue } }
     } catch {
         Write-ErrorLog $_.Exception.Message
@@ -1100,23 +1162,5 @@ function Main([pscustomobject]$Opts, [hashtable]$BoundParams, [bool]$HelpFlag, [
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Main ([pscustomobject]@{
-        Action          = if ($Uninstall.IsPresent) { "uninstall" } else { "install" }
-        InstallDir      = if ($PSBoundParameters.ContainsKey('InstallDir')) { $InstallDir } else { Get-DefaultInstallDir }
-        InstallDirBound = $PSBoundParameters.ContainsKey('InstallDir')
-        ConfigDir       = Get-ConfigDir
-        Core            = $Core.ToLowerInvariant()
-        Templates       = $Templates.ToLowerInvariant()
-        RulesDat        = $RulesDat.ToLowerInvariant()
-        Repo            = $Repo
-        Version         = $Version
-        Prerelease      = $Prerelease.IsPresent
-        Upgrade         = $Upgrade.IsPresent
-        NoCoreUpgrade   = $NoCoreUpgrade.IsPresent
-        ResetConfig     = $ResetConfig.IsPresent
-        NoPrompt        = $NoPrompt.IsPresent
-        ContribDir      = $ContribDir
-        ContribDirBound = $PSBoundParameters.ContainsKey('ContribDir')
-        ScriptRoot      = $PSScriptRoot
-    }) (@{} + $PSBoundParameters) $Help.IsPresent $RemainingArgs
+    Invoke-Installer @PSBoundParameters
 }
