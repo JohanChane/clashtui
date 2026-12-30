@@ -303,10 +303,11 @@ fn windows_installer_validates_flags_preserves_configs_and_resets_with_backups()
             .unwrap(),
         custom_runtime
     );
+    let rewritten_cfg = std::fs::read_to_string(&config_yaml).unwrap();
     assert!(
-        std::fs::read_to_string(&config_yaml)
-            .unwrap()
-            .contains(&h.default_install.display().to_string())
+        rewritten_cfg.contains(r"LocalAppData\ClashTui\sing-box\sing-box.exe")
+            && !rewritten_cfg.contains("OtherActiveInstall"),
+        "unexpected rewritten config.yaml: {rewritten_cfg}"
     );
 }
 
