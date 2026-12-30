@@ -138,14 +138,14 @@ try {
     $commonParams = [System.Management.Automation.PSCmdlet]::CommonParameters
     $paramMap = @{}
     foreach ($p in (Get-Command Invoke-Installer).Parameters.Values) {
-        if ($p.Name -eq "RemainingArgs" -or ($commonParams -contains $p.Name)) { continue }
+        if ($p.Name -eq "UnboundArgs" -or ($commonParams -contains $p.Name)) { continue }
         $paramMap["-$($p.Name)"] = $p
         foreach ($alias in $p.Aliases) { $paramMap["-$alias"] = $p }
     }
     $splat = @{}
-    $remaining = @()
+    $remaining = New-Object System.Collections.Generic.List[string]
     for ($i = 0; $i -lt $ForwardArgs.Count; $i++) {
-        $tok = $ForwardArgs[$i]
+        $tok = [string]$ForwardArgs[$i]
         if ($paramMap.ContainsKey($tok)) {
             $meta = $paramMap[$tok]
             if ($meta.ParameterType -eq [switch]) {
@@ -153,13 +153,13 @@ try {
             } else {
                 if ($i + 1 -ge $ForwardArgs.Count) { throw "$tok requires a value" }
                 $i++
-                $splat[$meta.Name] = $ForwardArgs[$i]
+                $splat[$meta.Name] = [string]$ForwardArgs[$i]
             }
         } else {
-            $remaining += $tok
+            $remaining.Add($tok)
         }
     }
-    if ($remaining.Count -gt 0) { $splat["RemainingArgs"] = $remaining }
+    if ($remaining.Count -gt 0) { $splat["UnboundArgs"] = $remaining.ToArray() }
     Invoke-Installer @splat
 } catch {
     Write-ErrorLog $_.Exception.Message

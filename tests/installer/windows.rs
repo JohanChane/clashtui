@@ -156,6 +156,9 @@ impl PsInstallerHarness {
 fn windows_installer_validates_flags_preserves_configs_and_resets_with_backups() {
     let h = PsInstallerHarness::new("clashtui-ps-configs");
 
+    let help_out = h.assert_ok(&["--help"], &[]);
+    assert!(help_out.contains("Usage:"));
+
     for (args, expected) in [
         (
             &["-NoCoreUpgrade", "-y"][..],

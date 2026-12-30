@@ -1112,10 +1112,10 @@ function Invoke-Installer {
         [Alias("u")][switch]$Uninstall,
         [Alias("Yes", "y")][switch]$NoPrompt,
         [Alias("h")][switch]$Help,
-        [Parameter(DontShow = $true, ValueFromRemainingArguments = $true)][string[]]$RemainingArgs
+        [Parameter(DontShow = $true)][string[]]$UnboundArgs = @()
     )
 
-    if ($Help.IsPresent -or ($RemainingArgs -and ($RemainingArgs | Where-Object { $_ -in @("--help", "-h", "-help", "/?", "-?") }))) {
+    if ($Help.IsPresent -or ($UnboundArgs -and ($UnboundArgs | Where-Object { $_ -in @("--help", "-h", "-help", "/?", "-?") }))) {
         Show-Help
         return
     }
@@ -1144,7 +1144,7 @@ function Invoke-Installer {
     }
     try {
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-        Assert-ValidOptions $opts $RemainingArgs
+        Assert-ValidOptions $opts $UnboundArgs
         if (-not (Resolve-Choices $opts)) { return }
         $opts.InstallDir = Resolve-NormalizedPath $opts.InstallDir
         $preflight = Invoke-Preflight $opts
@@ -1163,5 +1163,10 @@ function Invoke-Installer {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Invoke-Installer @PSBoundParameters
+    $forward = @{} + $PSBoundParameters
+    [void]$forward.Remove('RemainingArgs')
+    if ($null -ne $RemainingArgs -and $RemainingArgs.Count -gt 0) {
+        $forward['UnboundArgs'] = [string[]]@($RemainingArgs)
+    }
+    Invoke-Installer @forward
 }
