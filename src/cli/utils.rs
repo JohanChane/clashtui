@@ -1,5 +1,4 @@
-pub const FULL_VERSION: &str = env!("CLASHTUI_VERSION");
-pub const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CLASHTUI_VERSION");
 pub const PKG_NAME: &str = env!("CARGO_PKG_NAME");
 
 pub fn gen_complete(shell: Option<clap_complete::Shell>) -> anyhow::Result<()> {
