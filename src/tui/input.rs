@@ -255,7 +255,13 @@ impl InputReader {
                         break;
                     }
                     if state.paused {
-                        pending = None;
+                        if let Some(Err(error)) = pending.take() {
+                            log::warn!("Pause terminal input: {error}");
+                            state.record_error(error);
+                            state.stop = true;
+                            state.pause_ack = None;
+                            break;
+                        }
                         // Crossterm may have parsed several events from one OS read.
                         // Discard that pre-handoff typeahead before acknowledging pause.
                         drop(state);
@@ -741,6 +747,51 @@ mod tests {
                 .await
                 .expect("pause must not hang after worker exited")
                 .unwrap_err();
+            assert!(crate::tui::term::is_terminal_disconnected(&err));
+        });
+    }
+
+    #[test]
+    fn pause_racing_with_pending_source_error_records_error_and_stops_worker() {
+        use std::sync::mpsc;
+
+        crate::test_support::block_on(async {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let mut first_call = true;
+            let mut input = InputReader::with_source(move |_| {
+                if first_call {
+                    first_call = false;
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "pty closed during poll",
+                    ));
+                }
+                Ok(None)
+            });
+
+            // Wait until the worker is inside `source(CONTROL_LATENCY)` without holding `state.lock()`.
+            entered_rx.recv().unwrap();
+            let mut pause_fut = std::pin::pin!(input.pause());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), &mut pause_fut)
+                    .await
+                    .is_err(),
+                "pause should wait while first source call is still in flight"
+            );
+
+            // Now let `source` return `Err` while `state.paused` is already true.
+            release_tx.send(()).unwrap();
+            let err = tokio::time::timeout(Duration::from_millis(500), pause_fut)
+                .await
+                .expect("pause must resolve once source returns Err")
+                .expect_err("pause must propagate the pending source error");
+            assert!(
+                err.to_string().contains("pty closed during poll"),
+                "expected preserved source error, got: {err:#}"
+            );
             assert!(crate::tui::term::is_terminal_disconnected(&err));
         });
     }

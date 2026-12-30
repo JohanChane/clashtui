@@ -21,11 +21,8 @@ pub fn gen_complete(shell: Option<clap_complete::Shell>) -> anyhow::Result<()> {
             ),
         },
     };
-    clap_complete::generate(
-        shell,
-        &mut super::Cmds::command(),
-        PKG_NAME,
-        &mut std::io::stdout(),
-    );
+    let mut buf = Vec::new();
+    clap_complete::generate(shell, &mut super::Cmds::command(), PKG_NAME, &mut buf);
+    crate::stdio::write_stdout(&buf)?;
     Ok(())
 }

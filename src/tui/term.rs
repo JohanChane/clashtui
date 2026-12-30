@@ -144,6 +144,11 @@ pub(in crate::tui) fn is_terminal_disconnected(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
             .downcast_ref::<std::io::Error>()
+            .or_else(|| {
+                cause
+                    .downcast_ref::<crate::stdio::StdoutError>()
+                    .map(|e| &e.0)
+            })
             .is_some_and(is_io_terminal_disconnected)
     })
 }

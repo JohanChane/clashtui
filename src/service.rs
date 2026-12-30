@@ -310,9 +310,7 @@ fn present_cli_result(core: CoreType, id: &str, result: ActionResult) -> Result<
         if !presented.diagnostic.is_empty() {
             match presented.display {
                 OutputMode::Show => {
-                    let mut out = std::io::stdout().lock();
-                    out.write_all(presented.diagnostic.as_bytes())?;
-                    out.flush()?;
+                    crate::stdio::write_stdout(presented.diagnostic.as_bytes())?;
                 }
                 OutputMode::RawStdout => {
                     let mut err = std::io::stderr().lock();

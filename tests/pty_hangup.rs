@@ -238,28 +238,30 @@ mod unix {
     #[test]
     fn cli_broken_pipe_exits_zero_without_sigabrt() {
         let cfg = TempDir::new("clashtui-cli-epipe");
-        let mut fds = [-1 as libc::c_int; 2];
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        let read_end = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let write_end = unsafe { OwnedFd::from_raw_fd(fds[1]) };
-        drop(read_end);
+        for args in [
+            &["profile", "list"][..],
+            &["--generate-shell-completion=bash"][..],
+        ] {
+            let (reader, writer) = std::io::pipe().expect("create pipe");
+            drop(reader);
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_clashtui"))
-            .arg("--config-dir")
-            .arg(cfg.path())
-            .args(["profile", "list"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(write_end))
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn clashtui profile list");
+            let mut child = Command::new(env!("CARGO_BIN_EXE_clashtui"))
+                .arg("--config-dir")
+                .arg(cfg.path())
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(writer))
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn clashtui CLI with closed stdout pipe");
 
-        let status = wait_with_timeout(&mut child, Duration::from_secs(5));
-        assert_eq!(
-            status.signal(),
-            None,
-            "CLI broken pipe must not panic/SIGABRT: {status:?}"
-        );
-        assert_eq!(status.code(), Some(0));
+            let status = wait_with_timeout(&mut child, Duration::from_secs(5));
+            assert_eq!(
+                status.signal(),
+                None,
+                "CLI broken pipe ({args:?}) must not panic/SIGABRT: {status:?}"
+            );
+            assert_eq!(status.code(), Some(0), "failed for args {args:?}");
+        }
     }
 }
