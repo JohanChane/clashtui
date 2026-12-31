@@ -12,8 +12,8 @@ Service operations run via `scripts/coresrvctrl/openrc/service.sh` (`start`, `st
 ## Install and Uninstall (`installs/install`)
 
 ```bash
-./install --service-controller openrc --core all          # System mode
-./install --service-controller openrc --is-user --core all # User mode
+bash installs/install --service-controller openrc --core all          # System mode
+bash installs/install --service-controller openrc --is-user --core all # User mode
 ```
 
 The installer generates `supervise-daemon` init scripts for foreground supervision and writes the literal `scope` into `scripts.json`:

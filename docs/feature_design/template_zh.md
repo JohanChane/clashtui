@@ -165,7 +165,6 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
         "tag": "geoip-cn",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       },
       {
@@ -173,7 +172,6 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
         "tag": "geosite-geolocation-cn",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-cn.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       },
       {
@@ -181,7 +179,6 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
         "tag": "geosite-category-ads-all",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       }
     ],
@@ -225,7 +222,7 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
 
 ## Mihomo 模板示例
 
-内置模板位于 `contrib/templates/mihomo/`（`generic_tpl.yaml` 与 `generic_tpl_with_filter.yaml`）。前置知识：[Mihomo 配置文档](https://wiki.metacubex.one/config/) 与 YAML 锚点语法。
+内置模板位于 `contrib/templates/mihomo/`（`generic_tpl.yaml`、`generic_tpl_with_filter.yaml`、`generic_tpl_with_all.yaml` 与 `generic_tpl_with_ruleset.yaml`）。前置知识：[Mihomo 配置文档](https://wiki.metacubex.one/config/) 与 YAML 锚点语法。
 
 ### 1. 声明 `proxy-providers` 模板
 

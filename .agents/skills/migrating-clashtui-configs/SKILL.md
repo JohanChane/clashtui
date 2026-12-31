@@ -32,7 +32,7 @@ Migrate an existing ClashTui setup across versions without losing user profiles,
 
 > [!IMPORTANT]
 > Core identifier spelling:
-> - **With hyphen (`sing-box`)**: `config.yaml` (`sing-box:`), `clashtui.db` (`core_type: sing-box` and section key `sing-box:`), `scripts.json` (`cores: ["sing-box"]`), CLI `--core sing-box`, subdirectory `CONFIG_ROOT/sing-box/`, core install directory `sing-box/`, and core-specific override sections in `keymap.yaml` and `theme.yaml`.
+> - **With hyphen (`sing-box`)**: `config.yaml` (`sing-box:`), `clashtui.db` (`core_type: sing-box` and section key `sing-box:`), `scripts.json` (`cores: ["sing-box"]`), installer `--core sing-box` / `-Core sing-box`, subdirectory `CONFIG_ROOT/sing-box/`, core install directory `sing-box/`, and core-specific override sections in `keymap.yaml` and `theme.yaml`.
 > - **No hyphen (`singbox`)**: ONLY the default OS service name (`clashtui_singbox`) and the macOS TUN DNS wrapper subcommand (`singbox-darwin-run`).
 
 ## Version Fingerprints & Migration Routes
