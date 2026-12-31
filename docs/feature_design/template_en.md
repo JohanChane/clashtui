@@ -63,9 +63,9 @@ sing-box has no native `proxy-providers`. ClashTui fetches each JSON outbound su
 - **Update**: For Mihomo, download referenced `proxy-providers` and `rule-providers` into the core `config_dir` (and inline `proxy-providers` when `no_pp` is enabled on the active profile). For sing-box, download fresh subscription JSON into `sing-box/proxy-providers/`, re-expand the template into `profiles/<name>`, and fetch remote `rule_set` files. If the updated profile is active, re-apply it automatically.
 - **Select**: Deep-merge `core_override_config` over `profiles/<name>` (fetching any missing Mihomo network resources first), validate the merged output with the core binary (`mihomo -t` / `sing-box check`), write atomically to `config_path`, and reload the core service if running.
 
-## sing-box 1.14+ Template Example
+## sing-box 1.12+ Template Example
 
-Built-in templates live under `contrib/templates/sing-box/` (`tun_common_tpl.json` and `tun_bypass_tpl.json`):
+Built-in templates live under `contrib/templates/sing-box/` (`v1.12-tun_common_tpl.json` and `v1.12-tun_bypass_tpl.json`):
 
 ```json
 {
@@ -213,8 +213,7 @@ Built-in templates live under `contrib/templates/sing-box/` (`tun_common_tpl.jso
     "cache_file": {
       "enabled": true,
       "path": "cache.db",
-      "store_fakeip": true,
-      "store_dns": true
+      "store_fakeip": true
     }
   }
 }

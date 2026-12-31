@@ -9,8 +9,7 @@
   },
   "experimental": {
     "cache_file": {
-      "enabled": true,
-      "store_dns": true
+      "enabled": true
     },
     "clash_api": {
       "default_mode": "Rule",

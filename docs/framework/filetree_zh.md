@@ -128,7 +128,7 @@ contrib/
 │   ├── coresrvctrl/                 # systemd / openrc / launchd / windows 服务控制脚本
 │   ├── clipboard/                   # 跨平台剪贴板与 OSC52 脚本（copy.sh / copy.ps1）
 │   └── files/                       # 默认文件编辑与目录打开脚本（open.sh / open.ps1）
-├── templates/                       # Mihomo（generic_tpl*.yaml）与 sing-box 1.14+（tun_*_tpl.json）配置模板
+├── templates/                       # Mihomo（generic_tpl*.yaml）与 sing-box 1.12+（v1.12-tun_*_tpl.json）配置模板
 └── themes/                          # 可选语义主题库（default、ansi、classic、dracula、gruvbox_dark、catppuccin_latte）
 
 installs/                            # Unix（install）与 Windows（install.ps1）安装/升级/卸载脚本

@@ -194,7 +194,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 1. **File**：直接引用本地 YAML（Mihomo）或 JSON（sing-box）配置文件。
 2. **URL**：关联远程订阅链接，更新时同步拉取其引用的 `proxy-providers` 资源。
-3. **Template**：用模板定义 DNS、路由和入站骨架（`mihomo/templates/` 内置 `generic_tpl.yaml`、`generic_tpl_with_filter.yaml`、`generic_tpl_with_all.yaml`、`generic_tpl_with_ruleset.yaml`；`sing-box/templates/` 内置 1.14+ `tun_common_tpl.json`、`tun_bypass_tpl.json`），结合 `template_proxy_providers.yaml` 中的订阅地址，将 `${PPG.分组名}` 等占位符自动展开为完整配置。
+3. **Template**：用模板定义 DNS、路由和入站骨架（`mihomo/templates/` 内置 `generic_tpl.yaml`、`generic_tpl_with_filter.yaml`、`generic_tpl_with_all.yaml`、`generic_tpl_with_ruleset.yaml`；`sing-box/templates/` 内置 1.12+ `v1.12-tun_common_tpl.json`、`v1.12-tun_bypass_tpl.json`），结合 `template_proxy_providers.yaml` 中的订阅地址，将 `${PPG.分组名}` 等占位符自动展开为完整配置。
 
 ## 配置文件参考
 

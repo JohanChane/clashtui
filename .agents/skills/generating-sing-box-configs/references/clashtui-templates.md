@@ -5,7 +5,7 @@ ClashTui synthesizes complete `sing-box` profiles from JSON templates by fetchin
 ## File Locations in `CONFIG_ROOT`
 
 - **Templates**: `CONFIG_ROOT/sing-box/templates/<name>.json`
-  *(Repository examples: `contrib/templates/sing-box/tun_common_tpl.json` and `contrib/templates/sing-box/tun_bypass_tpl.json`.)*
+  *(Repository examples: `contrib/templates/sing-box/v1.12-tun_common_tpl.json` and `contrib/templates/sing-box/v1.12-tun_bypass_tpl.json`.)*
 - **Provider URLs**: `CONFIG_ROOT/sing-box/template_proxy_providers.yaml` (shared default), or embedded per template under top-level `"clashtui": { "proxy_provider_groups": { ... } }` (subscriptions must return `sing-box` JSON outbounds; Clash/Mihomo YAML subscriptions are rejected):
   ```yaml
   pvd:

@@ -504,7 +504,9 @@ fn unix_installer_reset_config_backs_up_and_restores_defaults_without_redownload
     let scripts_json = h.cfg_dir.join("scripts.json");
     let override_json = h.cfg_dir.join("sing-box/core_override_config.json");
     let runtime_json = h.user_install.join("sing-box/config/config.json");
-    let seeded_tpl = h.cfg_dir.join("sing-box/templates/tun_common_tpl.json");
+    let seeded_tpl = h
+        .cfg_dir
+        .join("sing-box/templates/v1.12-tun_common_tpl.json");
     let user_profile = h.cfg_dir.join("sing-box/profiles/sub.json");
 
     let custom_cfg = "# broken config\ntimeout: 99\n";

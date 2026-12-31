@@ -194,7 +194,7 @@ Raw profile files live under `CONFIG_ROOT/<core>/profiles/` and remain untouched
 
 1. **File**: Points to a local YAML (Mihomo) or JSON (sing-box) config file.
 2. **URL**: Tracks a remote subscription URL and downloads referenced `proxy-providers` resources on update.
-3. **Template**: Combines a skeleton template (`mihomo/templates/` built-ins: `generic_tpl.yaml`, `generic_tpl_with_filter.yaml`, `generic_tpl_with_all.yaml`, `generic_tpl_with_ruleset.yaml`; `sing-box/templates/` 1.14+ built-ins: `tun_common_tpl.json`, `tun_bypass_tpl.json`) with subscription URLs defined in `template_proxy_providers.yaml`, expanding placeholders like `${PPG.group_name}` into concrete proxy groups and outbounds.
+3. **Template**: Combines a skeleton template (`mihomo/templates/` built-ins: `generic_tpl.yaml`, `generic_tpl_with_filter.yaml`, `generic_tpl_with_all.yaml`, `generic_tpl_with_ruleset.yaml`; `sing-box/templates/` 1.12+ built-ins: `v1.12-tun_common_tpl.json`, `v1.12-tun_bypass_tpl.json`) with subscription URLs defined in `template_proxy_providers.yaml`, expanding placeholders like `${PPG.group_name}` into concrete proxy groups and outbounds.
 
 ## Configuration Reference
 
