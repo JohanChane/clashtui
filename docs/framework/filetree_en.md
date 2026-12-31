@@ -121,14 +121,15 @@ src/
 
 ```text
 contrib/
-├── default_configs/                 # default_keymap.yaml, default_theme.yaml, dual-core overrides (incl. no_tun), and provider templates
+├── default_configs/                 # default_keymap.yaml, dual-core overrides (incl. no_tun), and provider templates
 ├── scripts/
 │   ├── unix.json / windows.json     # Default per-platform scripts.json templates
 │   ├── lib/clashtui.sh              # Shared Unix POSIX shell library (elevation protocol, named-option parsing, and service dispatch)
 │   ├── coresrvctrl/                 # systemd / openrc / launchd / windows service control scripts
 │   ├── clipboard/                   # Cross-platform clipboard and OSC 52 scripts (copy.sh / copy.ps1)
 │   └── files/                       # Default file editor and directory opener scripts (open.sh / open.ps1)
-└── templates/                       # Mihomo (generic_tpl*.yaml) and sing-box 1.14+ (tun_*_tpl.json) config templates
+├── templates/                       # Mihomo (generic_tpl*.yaml) and sing-box 1.14+ (tun_*_tpl.json) config templates
+└── themes/                          # Optional semantic theme presets (default, ansi, classic, dracula, gruvbox_dark, catppuccin_latte)
 
 installs/                            # Unix (install) and Windows (install.ps1) install/upgrade/uninstall scripts
 tests/                               # Installer (installer.rs + installer/), PTY hangup & broken-pipe (pty_hangup.rs) integration tests, and fixtures

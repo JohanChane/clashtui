@@ -1,0 +1,12 @@
+# ClashTui Classic theme (muted slate-teal & soft aqua-mint, transparent bg compatible)
+# Usage: cp contrib/themes/classic.yaml ~/.config/clashtui/theme.yaml
+
+text: {}
+muted: { fg: "#767c8a" }
+accent: { fg: "#58bfa8", bold: true }
+border: { fg: "#467c80" }
+selection: { bg: "#2e343d", bold: true }
+ok: { fg: "#6cb896" }
+warn: { fg: "#dbb674" }
+error: { fg: "#d9737a" }
+info: { fg: "#6daec4" }

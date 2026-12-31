@@ -160,6 +160,7 @@ fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     emit_rerun_tree(Path::new("src"));
     emit_rerun_tree(Path::new("contrib/default_configs"));
+    emit_rerun_tree(Path::new("contrib/themes"));
     println!("cargo:rerun-if-env-changed=CLASHTUI_VERSION");
     println!("cargo:rerun-if-env-changed=CLASHTUI_BUILD_INFO");
     emit_git_rerun_hints();

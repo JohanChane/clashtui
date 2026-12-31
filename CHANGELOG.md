@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - macOS `singbox-darwin-run` wrapper to register temporary `SystemConfiguration` DNS for `sing-box` TUN services under `launchd` (#137)
 - Non-destructive installer maintenance flags (`--upgrade` / `-Upgrade`, `--no-core-upgrade` / `-NoCoreUpgrade`, `--reset-config` / `-ResetConfig` with `.bak.N` backups, `--prerelease` / `-Prerelease`, `--version` / `-Version`) and automatic install-directory detection (#137, #151)
 - Startup breaking-change hint linking to GitHub Releases when local config files or `clashtui.db` fail validation
-- Semantic 3-tier proxy latency coloring (`<= 250ms`, `251..=600ms`, `> 600ms` / `FAIL`), 4-level log coloring (`debug`, `info`, `warning`, `error`), and error-bordered modal dialogs with a refreshed default semantic palette that preserves terminal background transparency
+- Semantic 3-tier proxy latency coloring (`<= 250ms`, `251..=600ms`, `> 600ms` / `FAIL`), 4-level log coloring (`debug`, `info`, `warning`, `error`), error-bordered modal dialogs, and bundled theme presets under `contrib/themes/` (`default`, `ansi`, `classic`, `dracula`, `gruvbox_dark`, `catppuccin_latte`)
 - Bilingual English/Chinese user guides (`docs/script/`, `docs/getting_started_*`, `docs/install_manually_*`), architecture docs and English Excalidraw framework diagrams (`docs/feature_design/`, `docs/framework/`), agent skills for migrating ClashTui configs and generating/migrating sing-box configs (#150), Docker `manage.py` `install` / `update-bin` commands (#104, #148), and Git hook installer (`tools/githook`)
 
 ### Changed

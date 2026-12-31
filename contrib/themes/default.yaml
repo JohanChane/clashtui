@@ -1,6 +1,6 @@
-# ClashTui default theme (9 semantic tokens)
-# Copy this file to ~/.config/clashtui/theme.yaml (%APPDATA%\clashtui\theme.yaml on Windows)
-# and keep only the tokens you want to override; omitted tokens inherit built-in defaults.
+# ClashTui default theme (cool dark ocean-slate, 9 semantic tokens)
+# Copy any file in contrib/themes/ to ~/.config/clashtui/theme.yaml
+# (%APPDATA%\clashtui\theme.yaml on Windows); omitted tokens inherit built-in defaults.
 #
 # Style properties:
 #   fg / bg: 24-bit hex ("#rrggbb"), ANSI name ("reset", "black", "red", "green", "yellow",
@@ -14,7 +14,7 @@ muted: { fg: "#6e738d" }                  # Inactive tabs, unfocused borders, me
 accent: { fg: "#89b4fa", bold: true }     # Active tab/markers, proxy group folders, setting values, headers, shortcuts
 border: { fg: "#5f7dab" }                 # Focused panel borders and modal borders
 selection: { bg: "#2b3045", bold: true }  # Cursor-selected row (preserves per-span latency and log colors)
-ok: { fg: "#63b0b8" }                     # Active service and fast latency (<= 250ms) in cool glacier-teal
+ok: { fg: "#63b0b8" }                     # Active service and fast latency (<= 250ms)
 warn: { fg: "#d8b170" }                   # Medium latency (251..=600ms), WARNING logs, unknown service state
 error: { fg: "#d97178" }                  # Slow/failed latency (> 600ms / FAIL), ERROR logs, error dialogs
 info: { fg: "#6cb6d9" }                   # Linked proxy sub-groups, INFO logs, active spinners

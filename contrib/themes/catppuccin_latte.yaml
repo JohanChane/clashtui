@@ -1,0 +1,12 @@
+# Catppuccin Latte theme (high-contrast palette for light/white terminal backgrounds)
+# Usage: cp contrib/themes/catppuccin_latte.yaml ~/.config/clashtui/theme.yaml
+
+text: { fg: "#4c4f69" }
+muted: { fg: "#8c8fa1" }
+accent: { fg: "#1e66f5", bold: true }
+border: { fg: "#7287fd" }
+selection: { bg: "#dce0e8", bold: true }
+ok: { fg: "#179299" }
+warn: { fg: "#df8e1d" }
+error: { fg: "#d20f39" }
+info: { fg: "#04a5e5" }

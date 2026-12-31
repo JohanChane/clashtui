@@ -1,0 +1,12 @@
+# Gruvbox Dark theme (warm retro earth-tone palette, transparent terminal compatible)
+# Usage: cp contrib/themes/gruvbox_dark.yaml ~/.config/clashtui/theme.yaml
+
+text: { fg: "#ebdbb2" }
+muted: { fg: "#7c6f64" }
+accent: { fg: "#fabd2f", bold: true }
+border: { fg: "#a89984" }
+selection: { bg: "#3c3836", bold: true }
+ok: { fg: "#8ec07c" }
+warn: { fg: "#fe8019" }
+error: { fg: "#fb4934" }
+info: { fg: "#83a598" }

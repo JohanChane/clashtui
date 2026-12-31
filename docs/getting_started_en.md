@@ -89,6 +89,10 @@ file:
   - Startup rejects duplicate sequences and single-key vs chord-prefix overlaps (such as `d` and `dd`) within a scope or between `app` and any page, naming both scopes, keys, and actions. Separate pages may reuse keys, and chords may share a prefix (`gg` and `ge`).
   - Keys match the terminal's reported character and modifiers without layout translation (`<S-1>`, `1`, and `!` are distinct). Linux/macOS match exact events (requesting Kitty keyboard disambiguation when available; traditional terminals may conflate `Ctrl+i`/`Tab` or `Ctrl+m`/`Enter`). On Windows native input, a non-whitespace, non-control character reported with Shift alone checks exact bindings/prefixes first (`action: null` also blocks fallback, and a disabled chord with no active sibling blocks without opening Which), retrying without Shift only if undefined (so `Char('?') + Shift` matches `?`, and `Char('/') + Shift` matches `/`, never a guessed `?`). See [Keymap Design](feature_design/keymap_en.md) for details.
 
+### Custom Themes (`theme.yaml`)
+
+Copy any preset from [`contrib/themes/`](../contrib/themes/) (`default.yaml`, `ansi.yaml`, `classic.yaml`, `dracula.yaml`, `gruvbox_dark.yaml`, `catppuccin_latte.yaml`) to `CONFIG_ROOT/theme.yaml`, or override only specific tokens among the 9 flat semantic styles (`text`, `muted`, `accent`, `border`, `selection`, `ok`, `warn`, `error`, `info`; omitted tokens inherit built-in defaults). Restart `clashtui` after editing.
+
 ## CLI Mode
 
 Run subcommands non-interactively for scripts or `cron` jobs (`clashtui --help` for all flags, including `--generate-shell-completion`):

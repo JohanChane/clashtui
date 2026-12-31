@@ -89,6 +89,10 @@ file:
   - 启动时拒绝同作用域内、以及 `app` 与任意页面之间的重复完整序列或“单键与双键前缀重叠”（如 `d` 与 `dd`），报错会指明双方作用域、按键和动作；不同页面间可复用按键，多键序列可共享前缀（如 `gg` 与 `ge`）。
   - 按终端上报的字符和修饰键匹配，不换算键盘布局（`<S-1>`、`1`、`!` 互不覆盖）。Linux / macOS 精确匹配（支持 Kitty 键盘消歧协议；传统终端可能无法区分 `Ctrl+i` 与 `Tab`、`Ctrl+m` 与 `Enter`）。Windows 原生输入对仅带 Shift 的非空白、非控制字符先做精确匹配（显式 `action: null` 同样阻止回退，无有效同首键分支的解绑双键也不会弹出 Which），未定义时才去掉 Shift 重试（如 `Char('?') + Shift` 可匹配 `?`，`Char('/') + Shift` 只匹配 `/` 而不会猜成 `?`）。详见[按键事件与冲突检测设计](feature_design/keymap_zh.md)。
 
+### 自定义主题（`theme.yaml`）
+
+可将 [`contrib/themes/`](../contrib/themes/) 中的任意预设（`default.yaml`、`ansi.yaml`、`classic.yaml`、`dracula.yaml`、`gruvbox_dark.yaml`、`catppuccin_latte.yaml`）复制为 `CONFIG_ROOT/theme.yaml`，也可只填写需要覆盖的平铺语义字段（`text`、`muted`、`accent`、`border`、`selection`、`ok`、`warn`、`error`、`info`，未填写项自动继承内置默认值）。修改后重启 `clashtui` 生效。
+
 ## 命令行模式
 
 无需进入 TUI，适合脚本与 `cron` 定时任务（完整参数及 `--generate-shell-completion` 补全生成见 `clashtui --help`）：

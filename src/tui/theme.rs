@@ -266,8 +266,38 @@ text: {}
 
     #[test]
     fn reference_default_theme_yaml_matches_builtin_default_theme() {
-        let raw = include_str!("../../contrib/default_configs/default_theme.yaml");
+        let raw = include_str!("../../contrib/themes/default.yaml");
         let parsed = parse_theme(raw).unwrap();
         assert_eq!(parsed, Theme::default());
+    }
+
+    #[test]
+    fn all_bundled_themes_in_contrib_parse_cleanly() {
+        let themes_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("contrib/themes");
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&themes_dir).unwrap() {
+            let path = entry.unwrap().path();
+            assert_eq!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("yaml"),
+                "unexpected non-yaml file in contrib/themes: {}",
+                path.display()
+            );
+            load_theme(&path)
+                .unwrap_or_else(|e| panic!("failed to parse {}: {e:#}", path.display()));
+            names.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+        }
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "ansi.yaml",
+                "catppuccin_latte.yaml",
+                "classic.yaml",
+                "default.yaml",
+                "dracula.yaml",
+                "gruvbox_dark.yaml",
+            ]
+        );
     }
 }
