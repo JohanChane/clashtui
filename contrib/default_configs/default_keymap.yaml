@@ -39,12 +39,21 @@ connections:
   - on: "j"
     action: MoveDown
     desc: Move Down
-  - on: "G"
-    action: GoBottom
-    desc: Go to bottom
   - on: ["g", "g"]
     action: GoTop
     desc: Go to top
+  - on: "G"
+    action: GoBottom
+    desc: Go to bottom
+  - on: "/"
+    action: Search
+    desc: Search/Filter
+  - on: "p"
+    action: TogglePause
+    desc: Pause/Resume
+  - on: "f"
+    action: FzfFind
+    desc: Find
   - on: ["d", "d"]
     action: Terminate
     desc: Close
@@ -60,30 +69,21 @@ connections:
   - on: ["s", "c"]
     action: SortByChains
     desc: Sort by Chains
-  - on: ["s", "n"]
-    action: SortByDownload
-    desc: Sort by Download
-  - on: ["s", "u"]
-    action: SortByUpload
-    desc: Sort by Upload
-  - on: ["s", "d"]
-    action: SortByDlSpeed
-    desc: Sort by Dl Speed
-  - on: ["s", "s"]
-    action: SortByUlSpeed
-    desc: Sort by Ul Speed
   - on: ["s", "r"]
     action: ResetSort
     desc: Reset Sort
-  - on: "/"
-    action: Search
-    desc: Search/Filter
-  - on: "p"
-    action: TogglePause
-    desc: Pause/Resume
-  - on: "f"
-    action: FzfFind
-    desc: Find
+  - on: ["s", "d"]
+    action: SortByDownload
+    desc: Sort by Download
+  - on: ["s", "D"]
+    action: SortByDlSpeed
+    desc: Sort by DL Speed
+  - on: ["s", "u"]
+    action: SortByUpload
+    desc: Sort by Upload
+  - on: ["s", "U"]
+    action: SortByUlSpeed
+    desc: Sort by UL Speed
 
 file:
   profile:

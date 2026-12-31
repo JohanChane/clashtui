@@ -444,4 +444,54 @@ mod windows_cross_scope {
             Match::Execute(Action::App(AppAction::TabPrev))
         );
     }
+
+    #[test]
+    fn connections_sort_chords_use_symmetric_keys_and_case_grouped_order() {
+        use crate::tui::tab::connections;
+
+        let default_maps = maps("{}");
+        let hints = default_maps
+            .chord_view(Scope::Connections, "s".parse().unwrap())
+            .unwrap();
+        assert_eq!(
+            hint_rows(&hints),
+            vec![
+                ("c".into(), "Sort by Chains".into()),
+                ("d".into(), "Sort by Download".into()),
+                ("D".into(), "Sort by DL Speed".into()),
+                ("h".into(), "Sort by Host".into()),
+                ("l".into(), "Sort by Rule".into()),
+                ("r".into(), "Reset Sort".into()),
+                ("u".into(), "Sort by Upload".into()),
+                ("U".into(), "Sort by UL Speed".into()),
+            ]
+        );
+
+        for policy in [InputPolicy::Exact, InputPolicy::WindowsNative] {
+            let mut input = Matcher::with_policy(&default_maps, policy);
+            for (second, expected) in [
+                ("d", connections::Action::SortByDownload),
+                ("D", connections::Action::SortByDlSpeed),
+                ("u", connections::Action::SortByUpload),
+                ("U", connections::Action::SortByUlSpeed),
+            ] {
+                assert_eq!(
+                    input.feed(
+                        &"s".parse().unwrap(),
+                        Scope::Connections,
+                        Scope::Connections
+                    ),
+                    Match::Pending
+                );
+                assert_eq!(
+                    input.feed(
+                        &second.parse().unwrap(),
+                        Scope::Connections,
+                        Scope::Connections
+                    ),
+                    Match::Execute(Action::Connections(expected))
+                );
+            }
+        }
+    }
 }

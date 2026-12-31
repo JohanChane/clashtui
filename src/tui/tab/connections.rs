@@ -17,12 +17,14 @@ pub(in crate::tui) fn default_bindings() -> DefaultBindings<Action> {
             (KeyCode::Down, Action::MoveDown),
             (KeyCode::Char('k'), Action::MoveUp),
             (KeyCode::Char('j'), Action::MoveDown),
+        ])
+        .with_chords(KeyCode::Char('g'), [(KeyCode::Char('g'), Action::GoTop)])
+        .with_keys([
             (KeyCode::Char('G'), Action::GoBottom),
             (KeyCode::Char('/'), Action::Search),
             (KeyCode::Char('p'), Action::TogglePause),
             (KeyCode::Char('f'), Action::FzfFind),
         ])
-        .with_chords(KeyCode::Char('g'), [(KeyCode::Char('g'), Action::GoTop)])
         .with_chords(
             KeyCode::Char('d'),
             [(KeyCode::Char('d'), Action::Terminate)],
@@ -37,11 +39,11 @@ pub(in crate::tui) fn default_bindings() -> DefaultBindings<Action> {
                 (KeyCode::Char('h'), Action::SortByHost),
                 (KeyCode::Char('l'), Action::SortByRule),
                 (KeyCode::Char('c'), Action::SortByChains),
-                (KeyCode::Char('n'), Action::SortByDownload),
-                (KeyCode::Char('u'), Action::SortByUpload),
-                (KeyCode::Char('d'), Action::SortByDlSpeed),
-                (KeyCode::Char('s'), Action::SortByUlSpeed),
                 (KeyCode::Char('r'), Action::ResetSort),
+                (KeyCode::Char('d'), Action::SortByDownload),
+                (KeyCode::Char('D'), Action::SortByDlSpeed),
+                (KeyCode::Char('u'), Action::SortByUpload),
+                (KeyCode::Char('U'), Action::SortByUlSpeed),
             ],
         )
 }
@@ -97,8 +99,8 @@ impl Document for Action {
             Self::SortByChains => "Sort by Chains",
             Self::SortByDownload => "Sort by Download",
             Self::SortByUpload => "Sort by Upload",
-            Self::SortByDlSpeed => "Sort by Dl Speed",
-            Self::SortByUlSpeed => "Sort by Ul Speed",
+            Self::SortByDlSpeed => "Sort by DL Speed",
+            Self::SortByUlSpeed => "Sort by UL Speed",
             Self::ResetSort => "Reset Sort",
             Self::Search => FILTER,
             Self::TogglePause => PAUSE,
