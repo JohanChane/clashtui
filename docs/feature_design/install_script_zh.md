@@ -49,8 +49,7 @@
 
 脚本资源（`scripts/`、`default_configs/`、`templates/`）按以下顺序确定：
 1. 显式传入 `--contrib-dir <PATH>` / `-ContribDir <PATH>`：校验并使用该目录，缺失或不完整直接报错，不回退远程下载。
-2. 脚本同级 `./contrib` 或上级 `../contrib`：**仅在目标版本为默认 `latest` 且未传 `--prerelease` 时生效**（便于本地克隆仓库直接安装；显式指定版本或 `--prerelease` 时跳过本地目录，保证 `clashtui` 与 `contrib` 版本严格一致）。
-3. 从 ClashTui 同一 Release 标签下载 `contrib.tar.gz` 并解压（Windows 优先调用 `%SystemRoot%\System32\tar.exe`，避开 Git/MSYS2 GNU `tar` 将盘符误判为远程主机的兼容问题）。
+2. 默认（未传 `--contrib-dir` / `-ContribDir` 时）：一律从 ClashTui 同一 Release 标签下载 `contrib.tar.gz` 并解压（即使在本地克隆仓库中直接运行脚本也不会隐式混用工作区 `../contrib`，保证 `clashtui` 二进制与 `contrib` 版本严格一致；Windows 优先调用 `%SystemRoot%\System32\tar.exe`，避开 Git/MSYS2 GNU `tar` 将盘符误判为远程主机的兼容问题）。
 
 ## 两阶段落盘、原子替换与配置保留
 

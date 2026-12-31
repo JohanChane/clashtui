@@ -181,7 +181,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 在克隆的本地仓库中可直接运行 `bash installs/install [OPTIONS]` 或 `.\installs\install.ps1 [OPTIONS]`（完整说明见 `--help` / `-Help`）：
 
-- **`contrib` 资源选择顺序**：`--contrib-dir <PATH>` / `-ContribDir <PATH>`（须含 `scripts/`、`default_configs/`、`templates/`，缺失或不完整直接报错不回退） → 脚本同级 `./contrib` 或上级 `../contrib`（仅默认 `latest` 且未传 `--prerelease` 时生效） → 对应 release 的 `contrib.tar.gz`。
+- **`contrib` 资源获取**：默认从对应 release 标签下载 `contrib.tar.gz`；显式传入 `--contrib-dir <PATH>` / `-ContribDir <PATH>`（须含 `scripts/`、`default_configs/`、`templates/`，缺失或不完整直接报错不回退）时才使用本地 `contrib` 目录。
 - **服务管理器与仓库指定**：Unix 可用 `--service-controller auto-detect|systemd|openrc|launchd` 指定服务后端（OpenRC 用户服务写入 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`，无需 `sudo`）；`--repo <owner/repo>` / `-Repo <owner/repo>` 可更换 ClashTui 下载仓库。
 
 ## 订阅（Profile）类型

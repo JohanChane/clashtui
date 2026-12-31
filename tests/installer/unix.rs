@@ -104,6 +104,9 @@ case "$url" in
     *mihomo-*.gz)
         printf '#!/bin/sh\nprintf "mihomo-%s\\n"\n' "$ver" | gzip -c > "$out"
         ;;
+    *contrib.tar.gz)
+        tar -czf "$out" -C "$MOCK_REPO_ROOT" contrib
+        ;;
     *)
         printf 'mock-data-%s\n' "$ver" > "$out"
         ;;
@@ -191,6 +194,7 @@ esac
             .env("MOCK_SYS_SERVICE_DIR", &self.sys_service_dir)
             .env("MOCK_SYS_BIN_DIR", &self.sys_bin_dir)
             .env("MOCK_CURL_LOG", &self.curl_log)
+            .env("MOCK_REPO_ROOT", env!("CARGO_MANIFEST_DIR"))
             .env("MOCK_DL_VER", dl_ver)
             .env("SUDO_USER", "");
         for (k, v) in extra_envs {
@@ -456,6 +460,25 @@ fn unix_installer_copies_binaries_manages_cli_links_and_preserves_configs_on_upg
     assert!(
         !skip_downloads.contains("sing-box-1.0.0-"),
         "sing-box archive should not be downloaded when already at v1.0.0: {skip_downloads}"
+    );
+
+    // 6. Omitting --contrib-dir downloads contrib.tar.gz from the release even when run from installs/install
+    h.clear_curl_log();
+    let remote_contrib_stderr = h.assert_ok(
+        &[
+            "--upgrade",
+            "--no-core-upgrade",
+            "--service-controller",
+            "systemd",
+            "--no-prompt",
+        ],
+        "v5",
+    );
+    assert!(!remote_contrib_stderr.contains("Use local resources:"));
+    let remote_downloads = std::fs::read_to_string(&h.curl_log).unwrap();
+    assert!(
+        remote_downloads.contains("/releases/download/v1.0.0/contrib.tar.gz"),
+        "expected release contrib.tar.gz download when --contrib-dir is omitted: {remote_downloads}"
     );
 }
 

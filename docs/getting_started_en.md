@@ -181,7 +181,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 From a local checkout, run `bash installs/install [OPTIONS]` or `.\installs\install.ps1 [OPTIONS]` with the same flags (`--help` / `-Help` for full usage):
 
-- **`contrib` resolution order**: `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`; errors without fallback if missing or incomplete) → `./contrib` or `../contrib` beside the script (only for default `latest` without `--prerelease`) → the matching release's `contrib.tar.gz`.
+- **`contrib` resolution**: Downloads `contrib.tar.gz` from the matching release tag by default; pass `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`; errors without fallback if missing or incomplete) to use local `contrib` resources instead.
 - **Service controller and repository**: `--service-controller auto-detect|systemd|openrc|launchd` on Unix (OpenRC user services write to `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without `sudo`); `--repo <owner/repo>` / `-Repo <owner/repo>` changes the ClashTui download repository.
 
 ## Profile Types

@@ -420,20 +420,8 @@ release_tag() {
   printf '%s' "$tag"
 }
 
-local_contrib_dir() {
-  local directory
-  [ -n "${BASH_SOURCE[0]:-}" ] || return 0
-  directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-  if [ -d "$directory/contrib" ]; then printf '%s/contrib' "$directory"
-  elif [ -d "$directory/../contrib" ]; then printf '%s/../contrib' "$directory"
-  fi
-}
-
 prepare_contrib() {
   local repo="$1" version="$2" work="$3" directory="$4" prerelease="${5:-false}" tag resolved
-  if [ -z "$directory" ] && [ "$version" = latest ] && [ "$prerelease" != true ]; then
-    directory=$(local_contrib_dir)
-  fi
   if [ -n "$directory" ]; then
     resolved=$(cd -- "$directory" >/dev/null && pwd -P) || die "Cannot access contrib directory: $directory"
     directory=$resolved
@@ -929,20 +917,13 @@ render_service() {
 }
 
 resolve_scripts_root() {
-  local backend="$1" contrib_override="${2:-}" scripts_root local_dir
+  local backend="$1" contrib_override="${2:-}" scripts_root
   if [ -n "$contrib_override" ]; then
     scripts_root="$contrib_override/scripts"
     if [ ! -s "$scripts_root/coresrvctrl/$backend/service.sh" ] || [ ! -s "$scripts_root/lib/clashtui.sh" ]; then
       die "Missing contrib service script or lib/clashtui.sh under: $scripts_root"
     fi
     printf '%s' "$scripts_root"
-    return 0
-  fi
-  local_dir=$(local_contrib_dir)
-  if [ -n "$local_dir" ] &&
-     [ -s "$local_dir/scripts/coresrvctrl/$backend/service.sh" ] &&
-     [ -s "$local_dir/scripts/lib/clashtui.sh" ]; then
-    printf '%s' "$local_dir/scripts"
     return 0
   fi
   scripts_root="$(user_config_dir)/scripts"

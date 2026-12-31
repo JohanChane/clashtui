@@ -49,8 +49,7 @@ The config directory (`$CLASHTUI_CONFIG_DIR`, defaulting to `${XDG_CONFIG_HOME:-
 
 Bundled resources (`scripts/`, `default_configs/`, `templates/`) resolve in order:
 1. Explicit `--contrib-dir <PATH>` / `-ContribDir <PATH>`: validated and used directly; missing or incomplete directories abort immediately without remote fallback.
-2. Local `./contrib` or `../contrib` relative to the script: **used only when the target version is `latest` and `--prerelease` is not set** (supporting local git-clone installs while guaranteeing that explicit `--version` or `--prerelease` installs fetch matching `contrib.tar.gz` assets).
-3. `contrib.tar.gz` downloaded from the matching ClashTui GitHub release tag (on Windows, preferring `%SystemRoot%\System32\tar.exe` so Git/MSYS2 GNU `tar` does not misinterpret drive-letter colons as remote hosts).
+2. Default (when `--contrib-dir` / `-ContribDir` is omitted): downloads `contrib.tar.gz` from the matching ClashTui GitHub release tag, guaranteeing `clashtui` and `contrib` always come from the same release even when running the script inside a local git checkout (on Windows, preferring `%SystemRoot%\System32\tar.exe` so Git/MSYS2 GNU `tar` does not misinterpret drive-letter colons as remote hosts).
 
 ## Two-Phase Staging, Atomic Replacement, and Config Preservation
 
