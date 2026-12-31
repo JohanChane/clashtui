@@ -90,12 +90,16 @@ impl Msg for SelectPopup {
             .iter()
             .map(|item| ListItem::new(format!("  {item}")))
             .collect();
+        let theme = Theme::get();
         let highlight = if is_focused {
-            Theme::get().finder.highlight
+            theme.selection
         } else {
             ratatui::style::Style::new()
         };
-        let list = List::new(items).block(block).highlight_style(highlight);
+        let list = List::new(items)
+            .block(block)
+            .style(theme.text)
+            .highlight_style(highlight);
         f.render_stateful_widget(list, area, &mut self.state);
     }
 

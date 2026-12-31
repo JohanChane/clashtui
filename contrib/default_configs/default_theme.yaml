@@ -1,69 +1,20 @@
-# Clashtui default theme
-# Copy this file to ~/.config/clashtui/theme.yaml to customize colors.
-# Unlisted sections and fields automatically inherit built-in defaults.
-# Core-specific sections (mihomo / sing-box) allow different palettes per core.
+# ClashTui default theme (9 semantic tokens)
+# Copy this file to ~/.config/clashtui/theme.yaml (%APPDATA%\clashtui\theme.yaml on Windows)
+# and keep only the tokens you want to override; omitted tokens inherit built-in defaults.
+#
+# Style properties:
+#   fg / bg: 24-bit hex ("#rrggbb"), ANSI name ("reset", "black", "red", "green", "yellow",
+#            "blue", "magenta", "cyan", "gray", "darkgray", "lightred", "lightgreen",
+#            "lightyellow", "lightblue", "lightmagenta", "lightcyan", "white"),
+#            or 256-color index ("0".."255")
+#   bold, dim, italic, underline, reversed: true | false
 
-# ---- Tabbar (top tab bar) ----
-tabbar:
-  text: { fg: "#009999" }
-  highlight: { fg: "#2ecc71" }
-
-# ---- Popup (modal dialogs) ----
-popup:
-  border: { fg: "#006666" }
-  text: { fg: "#2ecc71" }
-
-# ---- Finder (independent palette; omitted styles use built-in Finder defaults) ----
-# The base background follows the terminal; opacity is controlled by the terminal.
-finder:
-  text: { fg: "#c6ccd5", bg: "reset" }
-  highlight: { fg: "#e6e9ef", bg: "#3b414d" }
-  border: { fg: "#606773" }
-  muted: { fg: "#8b929e" }
-
-# ---- Default palette (fallback for all sections) ----
-default:
-  border: { fg: "#00cc99" }
-  highlight: { bg: "#404040", bold: true }
-  text: {}
-  muted: { fg: "#808080" }
-  # Proxies node styles
-  node_link: { fg: "#64b496" }
-  node_file: { fg: "#dcdcdc" }
-  node_tcp: { fg: "cyan" }
-  node_udp: { fg: "yellow" }
-
-# ---- Per-section overrides (all optional - inherit from default) ----
-
-# status:
-#   border: { fg: "#cccccc" }
-
-# file:
-#   border: { fg: "#00cc99" }
-
-# proxies:
-#   border: { fg: "#ff6600" }
-
-# connections:
-#   border: { fg: "#ff6600" }
-
-# logs:
-#   border: { fg: "#ff6600" }
-
-# settings:
-#   muted: { fg: "#ffaa00", bold: true }
-
-# srvctl:
-#   border: { fg: "#aa00ff" }
-
-# ---- Core-specific overrides (optional) ----
-# When core_type is mihomo, values under "mihomo" are merged in and "sing-box" is discarded.
-# When core_type is sing-box, the reverse happens.
-
-# mihomo:
-#   default:
-#     border: { fg: "#00cc99" }
-
-# sing-box:
-#   default:
-#     border: { fg: "#4488ff" }
+text: {}                                  # Primary body text and ordinary proxy nodes (follows terminal fg/bg)
+muted: { fg: "#6e738d" }                  # Inactive tabs, unfocused borders, metadata, timestamps, DEBUG logs
+accent: { fg: "#89b4fa", bold: true }     # Active tab/markers, proxy group folders, setting values, headers, shortcuts
+border: { fg: "#5f7dab" }                 # Focused panel borders and modal borders
+selection: { bg: "#2b3045", bold: true }  # Cursor-selected row (preserves per-span latency and log colors)
+ok: { fg: "#63b0b8" }                     # Active service and fast latency (<= 250ms) in cool glacier-teal
+warn: { fg: "#d8b170" }                   # Medium latency (251..=600ms), WARNING logs, unknown service state
+error: { fg: "#d97178" }                  # Slow/failed latency (> 600ms / FAIL), ERROR logs, error dialogs
+info: { fg: "#6cb6d9" }                   # Linked proxy sub-groups, INFO logs, active spinners

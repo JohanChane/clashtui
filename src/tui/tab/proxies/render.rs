@@ -12,10 +12,11 @@ pub(super) fn render(
     state: &mut ListState,
     notice_active: bool,
 ) {
-    let section = &Theme::get().proxies;
+    let theme = Theme::get();
 
     let base_block = Block::bordered()
-        .border_style(section.border)
+        .style(theme.text)
+        .border_style(theme.border)
         .title(Proxies::TITLE);
 
     let spinner_str = content.testing_since.map(|since| {
@@ -31,7 +32,14 @@ pub(super) fn render(
         let msg = spinner_str
             .as_deref()
             .unwrap_or(content.error.as_deref().unwrap_or(""));
-        let widget = ratatui::widgets::Paragraph::new(msg).block(block);
+        let style = if content.testing_since.is_some() {
+            theme.info
+        } else {
+            theme.muted
+        };
+        let widget = ratatui::widgets::Paragraph::new(msg)
+            .style(style)
+            .block(block);
         f.render_widget(widget, area);
         return;
     }
@@ -67,51 +75,54 @@ pub(super) fn render(
         .map(|&i| {
             let node = &all_nodes[i];
             let indent = &INDENT_SPACES[..node.depth.min(10) * 2];
-            let prefix = match node.node_type {
+            let mut spans = Vec::with_capacity(6);
+            match node.node_type {
                 NodeType::Folder => {
-                    if node.expanded {
-                        "▼"
-                    } else {
-                        "▶"
-                    }
+                    let arrow = if node.expanded { "▼" } else { "▶" };
+                    spans.push(Span::styled(
+                        format!("{indent} {arrow} {}  ", node.name),
+                        theme.accent,
+                    ));
                 }
                 NodeType::Link | NodeType::File => {
-                    if node.is_now {
-                        "*"
+                    let base_style = if node.node_type == NodeType::Link {
+                        theme.info
                     } else {
-                        " "
+                        theme.text
+                    };
+                    if node.is_now {
+                        spans.push(Span::styled(format!("{indent} * "), theme.accent));
+                        spans.push(Span::styled(
+                            format!("{}  ", node.name),
+                            base_style.add_modifier(ratatui::style::Modifier::BOLD),
+                        ));
+                    } else {
+                        spans.push(Span::styled(
+                            format!("{indent}   {}  ", node.name),
+                            base_style,
+                        ));
                     }
                 }
-            };
-            let style = match node.node_type {
-                NodeType::Folder => section.border,
-                NodeType::Link => section.node_link,
-                NodeType::File => section.node_file,
-            };
-
-            let mut spans = vec![Span::styled(
-                format!("{indent} {prefix} {}  ", node.name),
-                style,
-            )];
+            }
 
             if let Some(badge) = node.type_badge() {
-                spans.push(Span::styled(badge, style));
+                spans.push(Span::styled(badge, theme.muted));
             }
 
             if node.node_type != NodeType::Folder {
                 if node.tcp {
-                    spans.push(Span::styled(" TCP", section.node_tcp));
+                    spans.push(Span::styled(" TCP", theme.muted));
                 }
                 if node.udp {
-                    spans.push(Span::styled(" UDP", section.node_udp));
+                    spans.push(Span::styled(" UDP", theme.muted));
                 }
             }
 
-            if let Some(delay) = node.delay_badge() {
-                spans.push(Span::styled(delay, style));
+            if let (Some(delay_ms), Some(delay)) = (node.delay, node.delay_badge()) {
+                spans.push(Span::styled(delay, theme.delay_style(delay_ms)));
             }
             if node.ambiguous {
-                spans.push(Span::styled("  (ambiguous name)", style));
+                spans.push(Span::styled("  (ambiguous name)", theme.warn));
             }
 
             ListItem::new(Line::from(spans))
@@ -120,7 +131,8 @@ pub(super) fn render(
 
     let list = List::new(items)
         .block(block)
-        .highlight_style(section.highlight);
+        .style(theme.text)
+        .highlight_style(theme.selection);
 
     f.render_stateful_widget(list, area, state);
 }
@@ -160,5 +172,77 @@ mod tests {
         let screen = crate::tui::buffer_text(&terminal);
         assert!(screen.contains("test the parent group instead"));
         assert!(screen.contains("Select"));
+    }
+
+    #[test]
+    fn latency_and_protocol_badges_use_semantic_theme_colors() {
+        use crate::tui::tab::proxies::tree::NodeItem;
+        use ratatui::style::Modifier;
+
+        let make_node = |name: &str,
+                         node_type: NodeType,
+                         is_now: bool,
+                         delay: Option<u64>,
+                         tcp: bool,
+                         udp: bool| {
+            NodeItem {
+                name: name.into(),
+                depth: 1,
+                node_type,
+                proxy_type: "SS".into(),
+                delay,
+                ambiguous: false,
+                parent: Some("Select".into()),
+                expanded: false,
+                is_now,
+                sort_mode: SortMode::None,
+                tcp,
+                udp,
+            }
+        };
+        let content = Proxies {
+            tree: ProxyTree {
+                nodes: vec![
+                    make_node("link-grp", NodeType::Link, true, Some(120), true, true),
+                    make_node("med", NodeType::File, true, Some(420), false, false),
+                    make_node("slow", NodeType::File, false, Some(850), false, false),
+                    make_node("fail", NodeType::File, false, Some(0), false, false),
+                    make_node("cursor", NodeType::File, false, Some(90), true, false),
+                ],
+            },
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        let mut state = ListState::default().with_selected(Some(4));
+        terminal
+            .draw(|frame| render(&content, frame, frame.area(), &mut state, false))
+            .unwrap();
+
+        let buf = terminal.backend().buffer();
+        let cell_at = |y: u16, needle: &str| {
+            let row: String = (0..60).map(|x| buf[(x, y)].symbol()).collect();
+            let col = row[..row.find(needle).unwrap()].chars().count() as u16;
+            &buf[(col, y)]
+        };
+        let theme = Theme::get();
+        // Active Link vs active File keep distinct hues (`info` vs `text`) while `*` uses `accent`.
+        assert_eq!(Some(cell_at(1, "*").fg), theme.accent.fg);
+        assert_eq!(Some(cell_at(1, "link-grp").fg), theme.info.fg);
+        assert_eq!(Some(cell_at(2, "*").fg), theme.accent.fg);
+        assert_ne!(Some(cell_at(2, "med").fg), theme.info.fg);
+        assert_ne!(Some(cell_at(2, "med").fg), theme.accent.fg);
+
+        assert_eq!(Some(cell_at(1, "TCP").fg), theme.muted.fg);
+        assert_eq!(Some(cell_at(1, "UDP").fg), theme.muted.fg);
+        assert_eq!(Some(cell_at(1, "120ms").fg), theme.ok.fg);
+        assert_eq!(Some(cell_at(2, "420ms").fg), theme.warn.fg);
+        assert_eq!(Some(cell_at(3, "850ms").fg), theme.error.fg);
+        assert_eq!(Some(cell_at(4, "FAIL").fg), theme.error.fg);
+
+        // Selected row highlights the background while preserving latency foreground color.
+        let selected_badge = cell_at(5, "90ms");
+        assert_eq!(Some(selected_badge.fg), theme.ok.fg);
+        assert_eq!(Some(selected_badge.bg), theme.selection.bg);
+        assert!(selected_badge.modifier.contains(Modifier::BOLD));
     }
 }

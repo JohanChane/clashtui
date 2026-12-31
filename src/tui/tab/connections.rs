@@ -373,9 +373,10 @@ impl Page for Connections {
         self.apply_finder_target(&visible, state);
         filter::clamp_table_state(state, visible.len());
 
-        let section = &Theme::get().connections;
+        let theme = Theme::get();
         let base_block = Block::bordered()
-            .border_style(section.border)
+            .style(theme.text)
+            .border_style(theme.border)
             .title(Self::TITLE);
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.display_rows.is_empty() {
@@ -383,8 +384,9 @@ impl Page for Connections {
                 .filter(&self.list.filter)
                 .paused(self.paused)
                 .apply(base_block, cx.notice_active);
-            let widget =
-                ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or("")).block(block);
+            let widget = ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or(""))
+                .style(theme.muted)
+                .block(block);
             f.render_widget(widget, area);
             return;
         }
@@ -443,7 +445,7 @@ impl Page for Connections {
             .right_text(count_text)
             .apply(base_block, cx.notice_active);
 
-        let header_style = section.border;
+        let header_style = theme.accent;
         let header_cells = [
             sort_header(self.sort_state, SortColumn::Host, "Host"),
             sort_header(self.sort_state, SortColumn::Rule, "Rule"),
@@ -470,7 +472,8 @@ impl Page for Connections {
         let table = Table::new(rows, widths)
             .header(header)
             .block(block)
-            .row_highlight_style(section.highlight);
+            .style(theme.text)
+            .row_highlight_style(theme.selection);
 
         f.render_stateful_widget(table, area, state);
     }

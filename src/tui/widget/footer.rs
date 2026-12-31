@@ -105,10 +105,7 @@ pub(in crate::tui) fn render_notice(f: &mut Frame, area: Rect, message: &str) {
     }
     let notice_area = Rect::new(area.x + 1, area.bottom().saturating_sub(1), width, 1);
     f.render_widget(Clear, notice_area);
-    f.render_widget(
-        Paragraph::new(text).style(Theme::get().popup.text),
-        notice_area,
-    );
+    f.render_widget(Paragraph::new(text).style(Theme::get().accent), notice_area);
 }
 
 fn truncate_to_width(text: &str, max_width: usize) -> String {

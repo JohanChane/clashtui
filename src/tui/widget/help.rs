@@ -2,7 +2,7 @@ use crate::tui::key::{BindingView, Key, Keymaps, Scope};
 use crate::tui::theme::Theme;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Style, Stylize};
+use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
@@ -83,9 +83,12 @@ impl HelpPanel {
             width,
             height,
         };
+        let theme = Theme::get();
         let mut block = Block::bordered()
             .title(" Help ")
-            .title_alignment(Alignment::Left);
+            .title_alignment(Alignment::Left)
+            .style(theme.text)
+            .border_style(theme.border);
         let inner = block.inner(popup_area);
         self.page_height = usize::from(inner.height);
         self.max_scroll = content_height.saturating_sub(self.page_height);
@@ -135,8 +138,9 @@ fn render_shortcut_section<A>(
     cols: usize,
     first_row: isize,
 ) {
+    let theme = Theme::get();
     if first_row >= 0 && first_row < area.height as isize {
-        let header = Line::raw(title).bold();
+        let header = Line::raw(title).style(theme.text).bold();
         f.render_widget(
             Paragraph::new(header),
             Rect {
@@ -150,8 +154,6 @@ fn render_shortcut_section<A>(
     if shortcuts.is_empty() {
         return;
     }
-
-    let accent = Theme::get().popup.text;
 
     let items_per_col = shortcuts.len().div_ceil(cols);
     let body_start = first_row + 1;
@@ -179,9 +181,9 @@ fn render_shortcut_section<A>(
             .map(|binding| {
                 Line::from(vec![
                     Span::raw(" "),
-                    Span::styled(binding.key_text.as_str(), Style::new().dim()),
+                    Span::styled(binding.key_text.as_str(), theme.accent),
                     Span::raw("  "),
-                    Span::styled(binding.desc.as_str(), accent),
+                    Span::styled(binding.desc.as_str(), theme.text),
                 ])
             })
             .collect();
