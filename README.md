@@ -53,13 +53,13 @@ brew install mihomo sing-box              # macOS (Homebrew)
 
 ```sh
 # Interactive install
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install)
+bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install)
 
 # Default system install without prompts (enables TUN)
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) -y
 
 # User install without root (~/.local/clashtui, no TUN)
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --is-user -y
+bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --is-user -y
 ```
 
 - **System mode** (default): installs to `/opt/clashtui` on Linux or `/usr/local/opt/clashtui` on macOS, creates `/usr/local/bin/clashtui` if absent, and generates `systemd`, `openrc`, or `launchd` service units. On Linux, log out and back in (or run `su - "$USER"`) afterward so core group permissions take effect.
@@ -78,13 +78,13 @@ scoop install mihomo sing-box clashtui
 
 ```powershell
 # Interactive install
-irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1 | iex
+irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1 | iex
 
 # Default install (%LOCALAPPDATA%\ClashTui) without prompts
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -y"
 
 # Custom install directory (must not be under Program Files; preferably avoid spaces)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
 ```
 
 - **Common options**: `-Core mihomo|sing-box|all` (default: `all`), `-Prerelease`, `-Version <tag>`, `-Templates no`, `-RulesDat no`.

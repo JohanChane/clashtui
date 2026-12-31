@@ -125,24 +125,24 @@ clashtui service reload                              # Reload active service con
 
 ```sh
 # Linux / macOS: upgrade ClashTui and installed cores (omit `sudo -v` for user installs)
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade -y
 
 # Upgrade ClashTui only, keeping existing core binaries
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --no-core-upgrade -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade --no-core-upgrade -y
 
 # Upgrade to the latest release including pre-releases
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --prerelease -y
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install) --upgrade --prerelease -y
 ```
 
 ```powershell
 # Windows: upgrade ClashTui and installed cores (add -InstallDir 'D:\Tools\ClashTui' for custom directories)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -y"
 
 # Upgrade ClashTui only, keeping existing core binaries
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoCoreUpgrade -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -NoCoreUpgrade -y"
 
 # Upgrade to the latest release including pre-releases
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -Prerelease -y"
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
 - **Auto-detection**: When `--is-user` or `--core` / `-Core` is omitted, the installer reuses an unambiguous Unix system/user installation (pass `--is-user` if both exist) or the default Windows `%LOCALAPPDATA%\ClashTui` directory (pass `-InstallDir` for custom directories; preflight aborts if `config.yaml` points elsewhere), and upgrades only the cores already installed there.
@@ -157,12 +157,12 @@ Pass `--reset-config` (`-ResetConfig` on Windows; run standalone to restore defa
 
 ```sh
 # Linux / macOS (omit `sudo -v` for user installs)
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --reset-config -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --reset-config -y
 ```
 
 ```powershell
 # Windows (add -InstallDir 'D:\Tools\ClashTui' for custom directories)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -ResetConfig -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -ResetConfig -y"
 ```
 
 Modified bundled scripts and reset configs are backed up as `<filename>.bak.N` when their contents differ. `profiles/`, `templates/`, `template_proxy_providers.yaml`, `clashtui.db`, `keymap.yaml`, and `theme.yaml` are never overwritten.
@@ -173,12 +173,12 @@ Stops and removes selected core services and binaries while preserving configs, 
 
 ```sh
 # Linux / macOS (omit `sudo -v` for user installs; pass --is-user if both system and user installs exist)
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -u -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) -u -y
 ```
 
 ```powershell
 # Windows (run PowerShell as Administrator if core services are registered; add -InstallDir for custom directories)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -u -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -u -y"
 ```
 
 ### Local Checkout and Advanced Options

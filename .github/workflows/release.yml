@@ -155,3 +155,5 @@ jobs:
             clashtui-windows-amd64-${{ env.RELEASE_TAG }}.zip
             clashtui-windows-arm64-${{ env.RELEASE_TAG }}.zip
             contrib.tar.gz
+            installs/install
+            installs/install.ps1

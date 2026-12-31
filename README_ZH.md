@@ -53,13 +53,13 @@ brew install mihomo sing-box              # macOS (Homebrew)
 
 ```sh
 # 交互式安装
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install)
+bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install)
 
 # 免询问默认系统安装（开启 TUN）
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) -y
 
 # 免询问用户安装（~/.local/clashtui，无需 root，不开启 TUN）
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --is-user -y
+bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --is-user -y
 ```
 
 - **系统模式**（默认）：Linux 安装到 `/opt/clashtui`，macOS 安装到 `/usr/local/opt/clashtui`，按需创建 `/usr/local/bin/clashtui` 软链接，并生成 `systemd`、`openrc` 或 `launchd` 服务定义。Linux 安装后请重新登录（或运行 `su - "$USER"`）使核心组权限生效。
@@ -78,13 +78,13 @@ scoop install mihomo sing-box clashtui
 
 ```powershell
 # 交互式安装
-irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1 | iex
+irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1 | iex
 
 # 免询问默认安装（%LOCALAPPDATA%\ClashTui）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -y"
 
 # 安装到自定义目录（不能位于 Program Files 下，路径尽量不要有空格）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
 ```
 
 - **常用参数**：`-Core mihomo|sing-box|all`（默认 `all`）、`-Prerelease`、`-Version <tag>`、`-Templates no`、`-RulesDat no`。

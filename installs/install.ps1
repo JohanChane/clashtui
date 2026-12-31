@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     ClashTui install and uninstall script for Windows.
 .DESCRIPTION

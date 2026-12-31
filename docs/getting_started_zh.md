@@ -125,24 +125,24 @@ clashtui service reload                              # 重载运行中服务的�
 
 ```sh
 # Linux / macOS：升级 ClashTui 与已安装的核心（用户模式无需 sudo -v）
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade -y
 
 # 仅升级 ClashTui，保留现有核心二进制
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --no-core-upgrade -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade --no-core-upgrade -y
 
 # 升级到含预发布版在内的最新 release
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --prerelease -y
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install) --upgrade --prerelease -y
 ```
 
 ```powershell
 # Windows：升级 ClashTui 与已安装的核心（自定义目录加 -InstallDir 'D:\Tools\ClashTui'）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -y"
 
 # 仅升级 ClashTui，保留现有核心二进制
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoCoreUpgrade -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -NoCoreUpgrade -y"
 
 # 升级到含预发布版在内的最新 release
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -Prerelease -y"
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
 - **自动识别**：未传 `--is-user` 或 `--core` / `-Core` 时，脚本自动沿用唯一的 Unix 系统/用户安装目录（两处同时存在时需传 `--is-user` 指定用户目录）或 Windows 默认的 `%LOCALAPPDATA%\ClashTui`（自定义目录需传 `-InstallDir`，若 `config.yaml` 指向其他目录则预检直接报错退出），并只升级其中已安装的核心。
@@ -157,12 +157,12 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 ```sh
 # Linux / macOS（用户模式无需 sudo -v）
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --reset-config -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --reset-config -y
 ```
 
 ```powershell
 # Windows（自定义目录加 -InstallDir 'D:\Tools\ClashTui'）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -ResetConfig -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -ResetConfig -y"
 ```
 
 被覆盖的内置脚本和被重置的配置文件若内容有变，会先备份为 `<文件名>.bak.N`（内容相同不重复备份）。`profiles/`、`templates/`、`template_proxy_providers.yaml`、`clashtui.db`、`keymap.yaml` 与 `theme.yaml` 不会被覆盖。
@@ -173,12 +173,12 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 ```sh
 # Linux / macOS（用户模式无需 sudo -v；系统与用户目录同时安装过时，加 --is-user 指定卸载用户目录）
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -u -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) -u -y
 ```
 
 ```powershell
 # Windows（已注册核心服务时需以管理员身份运行 PowerShell；自定义目录加 -InstallDir）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -u -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -u -y"
 ```
 
 ### 本地仓库与进阶参数
