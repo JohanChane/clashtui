@@ -53,13 +53,13 @@ brew install mihomo sing-box              # macOS (Homebrew)
 
 ```sh
 # Interactive install
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install)
+bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install)
 
 # Default system install without prompts (enables TUN)
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) -y
 
 # User install without root (~/.local/clashtui, no TUN)
-bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --is-user -y
+bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --is-user -y
 ```
 
 - **System mode** (default): installs to `/opt/clashtui` on Linux or `/usr/local/opt/clashtui` on macOS, creates `/usr/local/bin/clashtui` if absent, and generates `systemd`, `openrc`, or `launchd` service units. On Linux, log out and back in (or run `su - "$USER"`) afterward so core group permissions take effect.
@@ -78,13 +78,13 @@ scoop install mihomo sing-box clashtui
 
 ```powershell
 # Interactive install
-irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1 | iex
+irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1 | iex
 
 # Default install (%LOCALAPPDATA%\ClashTui) without prompts
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -y"
 
 # Custom install directory (must not be under Program Files; preferably avoid spaces)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
 ```
 
 - **Common options**: `-Core mihomo|sing-box|all` (default: `all`), `-Prerelease`, `-Version <tag>`, `-Templates no`, `-RulesDat no`.
@@ -106,10 +106,10 @@ For upgrading, resetting configs, uninstalling, and local installer options, see
 | Document | Description |
 |----------|-------------|
 | [Getting Started](docs/getting_started_en.md) | Detailed usage guide: UI operations, CLI, subscription management, config reference, FAQ |
-| [Scripts & Custom Actions (中文)](docs/script/overview_zh.md) | `scripts.json` guide: service control, custom menu actions, editor/directory opener, and clipboard |
+| [Scripts & Custom Actions](docs/script/overview_en.md) | `scripts.json` guide: service control, custom menu actions, editor/directory opener, and clipboard |
 | [Manual Installation](docs/install_manually_en.md) | Step-by-step manual installation for system/user mode |
 | [Feature Design](docs/feature_design/README.md) | Feature design: config structure, subscription management, Template expansion, sing-box merge algorithm |
-| [Framework (中文)](docs/framework/README_ZH.md) | Filetree responsibilities and Excalidraw framework diagrams |
+| [Framework](docs/framework/README.md) | Filetree responsibilities and Excalidraw framework diagrams |
 | [Development Conventions](docs/development_conventions.md) | Branch naming, commit format, CHANGELOG conventions |
 
 ## Contributing
@@ -118,4 +118,4 @@ Issues and pull requests are welcome. Please read the [Development Conventions](
 
 To get up to speed quickly:
 1. [Feature Design](docs/feature_design/README.md) — understand the feature design
-2. [Framework (中文)](docs/framework/README_ZH.md) — understand the module structure and framework diagrams
+2. [Framework](docs/framework/README.md) — understand the module structure and framework diagrams

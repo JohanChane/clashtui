@@ -327,8 +327,7 @@ impl Msg for FzfFinder {
 
     fn render(&mut self, f: &mut Frame, area: Rect, block: Block, is_focused: bool) {
         let theme = Theme::get();
-        let palette = &theme.finder;
-        f.render_widget(Block::default().style(palette.text), area);
+        f.render_widget(Block::default().style(theme.text), area);
         let area = area.inner(Margin::new(1, 0));
         let [results, footer] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(area);
@@ -344,7 +343,7 @@ impl Msg for FzfFinder {
                 height: results.height.min(1),
                 ..results
             };
-            f.render_widget(Paragraph::new(message).style(palette.muted), empty);
+            f.render_widget(Paragraph::new(message).style(theme.muted), empty);
         } else {
             let items = self
                 .matches
@@ -353,15 +352,15 @@ impl Msg for FzfFinder {
             let list = List::new(items)
                 .direction(ListDirection::BottomToTop)
                 .highlight_symbol("> ")
-                .style(palette.text)
-                .highlight_style(palette.highlight);
+                .style(theme.text)
+                .highlight_style(theme.selection);
             f.render_stateful_widget(list, results, &mut self.state);
         }
 
         let footer_block = block
-            .style(palette.text)
-            .border_style(palette.border)
-            .title_style(palette.muted)
+            .style(theme.text)
+            .border_style(theme.border)
+            .title_style(theme.muted)
             .borders(Borders::TOP)
             .title_top(
                 Line::from(format!(" {}/{} ", self.matches.len(), self.items.len()))

@@ -30,7 +30,7 @@ Templates support three constructs:
   <<: *pa_dt
 ```
 
-3. Reference a provider group or generated proxy-groups inside `proxy-groups` / `outbounds` (e.g. Mihomo `use: ["${PPG.pvd}"]` or sing-box `"outbounds": ["${PGG.auto}", "${PPG.pvd.pvd0}"]`):
+3. Reference a provider group or generated proxy-groups inside `proxy-groups` / `outbounds` (e.g. Mihomo `use: ["${PPG.pvd}"]` or sing-box `"outbounds": ["${PGG.auto-proxy}", "${PPG.pvd.pvd0}"]`):
 
 ```json
 {
@@ -63,9 +63,9 @@ sing-box has no native `proxy-providers`. ClashTui fetches each JSON outbound su
 - **Update**: For Mihomo, download referenced `proxy-providers` and `rule-providers` into the core `config_dir` (and inline `proxy-providers` when `no_pp` is enabled on the active profile). For sing-box, download fresh subscription JSON into `sing-box/proxy-providers/`, re-expand the template into `profiles/<name>`, and fetch remote `rule_set` files. If the updated profile is active, re-apply it automatically.
 - **Select**: Deep-merge `core_override_config` over `profiles/<name>` (fetching any missing Mihomo network resources first), validate the merged output with the core binary (`mihomo -t` / `sing-box check`), write atomically to `config_path`, and reload the core service if running.
 
-## sing-box 1.14+ Template Example
+## sing-box 1.12+ Template Example
 
-Built-in templates live under `contrib/templates/sing-box/` (`tun_common_tpl.json` and `tun_bypass_tpl.json`):
+Built-in templates live under `contrib/templates/sing-box/` (`v1.12-tun_common_tpl.json` and `v1.12-tun_bypass_tpl.json`):
 
 ```json
 {
@@ -165,7 +165,6 @@ Built-in templates live under `contrib/templates/sing-box/` (`tun_common_tpl.jso
         "tag": "geoip-cn",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       },
       {
@@ -173,7 +172,6 @@ Built-in templates live under `contrib/templates/sing-box/` (`tun_common_tpl.jso
         "tag": "geosite-geolocation-cn",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-cn.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       },
       {
@@ -181,7 +179,6 @@ Built-in templates live under `contrib/templates/sing-box/` (`tun_common_tpl.jso
         "tag": "geosite-category-ads-all",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       }
     ],
@@ -216,8 +213,7 @@ Built-in templates live under `contrib/templates/sing-box/` (`tun_common_tpl.jso
     "cache_file": {
       "enabled": true,
       "path": "cache.db",
-      "store_fakeip": true,
-      "store_dns": true
+      "store_fakeip": true
     }
   }
 }
@@ -225,7 +221,7 @@ Built-in templates live under `contrib/templates/sing-box/` (`tun_common_tpl.jso
 
 ## Mihomo Template Example
 
-Built-in templates live under `contrib/templates/mihomo/` (`generic_tpl.yaml` and `generic_tpl_with_filter.yaml`). Prerequisite: familiarity with [Mihomo configuration](https://wiki.metacubex.one/config/) and YAML anchors.
+Built-in templates live under `contrib/templates/mihomo/` (`generic_tpl.yaml`, `generic_tpl_with_filter.yaml`, `generic_tpl_with_all.yaml`, and `generic_tpl_with_ruleset.yaml`). Prerequisite: familiarity with [Mihomo configuration](https://wiki.metacubex.one/config/) and YAML anchors.
 
 ### 1. Proxy-Providers Template
 

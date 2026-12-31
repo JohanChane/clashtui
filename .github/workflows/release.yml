@@ -56,10 +56,13 @@ jobs:
           match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", tag)
           if not match:
               raise SystemExit(f"Invalid release tag: {tag}")
+          expected = tag.removeprefix("v")
           version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
-          # Verify Cargo.toml base version matches the tag base version
-          if version.split("-", 1)[0].split("+", 1)[0] != match[1]:
-              raise SystemExit(f"Cargo.toml version {version} does not match {tag}")
+          # Verify Cargo.toml version strictly matches the release tag (without 'v' prefix)
+          if version != expected:
+              raise SystemExit(
+                  f"Cargo.toml version '{version}' does not match release tag '{tag}' (expected '{expected}')"
+              )
           # Detect prerelease: version (without 'v' prefix) contains '-'
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"prerelease={str(match[2] is not None).lower()}\n")
@@ -152,3 +155,5 @@ jobs:
             clashtui-windows-amd64-${{ env.RELEASE_TAG }}.zip
             clashtui-windows-arm64-${{ env.RELEASE_TAG }}.zip
             contrib.tar.gz
+            installs/install
+            installs/install.ps1

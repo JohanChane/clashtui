@@ -32,7 +32,7 @@ Migrate an existing ClashTui setup across versions without losing user profiles,
 
 > [!IMPORTANT]
 > Core identifier spelling:
-> - **With hyphen (`sing-box`)**: `config.yaml` (`sing-box:`), `clashtui.db` (`core_type: sing-box` and section key `sing-box:`), `scripts.json` (`cores: ["sing-box"]`), CLI `--core sing-box`, subdirectory `CONFIG_ROOT/sing-box/`, core install directory `sing-box/`, and core-specific override sections in `keymap.yaml` and `theme.yaml`.
+> - **With hyphen (`sing-box`)**: `config.yaml` (`sing-box:`), `clashtui.db` (`core_type: sing-box` and section key `sing-box:`), `scripts.json` (`cores: ["sing-box"]`), installer `--core sing-box` / `-Core sing-box`, subdirectory `CONFIG_ROOT/sing-box/`, core install directory `sing-box/`, and the core-specific override section in `keymap.yaml` (`theme.yaml` is core-agnostic).
 > - **No hyphen (`singbox`)**: ONLY the default OS service name (`clashtui_singbox`) and the macOS TUN DNS wrapper subcommand (`singbox-darwin-run`).
 
 ## Version Fingerprints & Migration Routes
@@ -41,7 +41,7 @@ Read the matching reference guide(s) in chronological order:
 
 | Migration Hop | Reference Guide | Source Config Fingerprints (any match indicates `<=` source version) |
 |---|---|---|
-| `v0.3.1` → `v0.3.2` | [v0.3.1-to-v0.3.2.md](./references/v0.3.1-to-v0.3.2.md) | • `CONFIG_ROOT/scripts.json` is missing (and no `config.yaml.bak.*` from installer)<br>• `config.yaml` (or `.bak.*`) has `singbox:`, `core_service.is_user`, or top-level `extra:`<br>• `clashtui.db` contains `core_type: singbox`, section `singbox:`, field `dtype:`, `Singbox` profile variant, bare scalar profile values, `!Generated`, or `proxy_provider_groups`<br>• `keymap.yaml` uses map-based sections, nested `action: { Action: ... }`, `singbox:`, or removed/renamed actions (`SortReset`, `Add`, `ImportFile`, `GoEnd`, `CopyUrl`, `TrafficNext`/`TrafficPrev`, `Test`, `ToggleSilent`, `Esc`, `file.template` `Select`)<br>• `theme.yaml` contains `title` (e.g. `default.title`), `singbox:`, or pre-`v0.3.0` keys (`tab`, `bars`, `connection_tab`, `profile_tab`, `browser`) |
+| `v0.3.1` → `v0.3.2` | [v0.3.1-to-v0.3.2.md](./references/v0.3.1-to-v0.3.2.md) | • `CONFIG_ROOT/scripts.json` is missing (and no `config.yaml.bak.*` from installer)<br>• `config.yaml` (or `.bak.*`) has `singbox:`, `core_service.is_user`, or top-level `extra:`<br>• `clashtui.db` contains `core_type: singbox`, section `singbox:`, field `dtype:`, `Singbox` profile variant, bare scalar profile values, `!Generated`, or `proxy_provider_groups`<br>• `keymap.yaml` uses map-based sections, nested `action: { Action: ... }`, `singbox:`, or removed/renamed actions (`SortReset`, `Add`, `ImportFile`, `GoEnd`, `CopyUrl`, `TrafficNext`/`TrafficPrev`, `Test`, `ToggleSilent`, `Esc`, `file.template` `Select`)<br>• `theme.yaml` uses section palettes (`default`, `tabbar`, `popup`, `finder`, `status`, `file`, `proxies`, `connections`, `logs`, `settings`, `srvctl`), core sections (`mihomo`, `singbox`, `sing-box`), `title`, or pre-`v0.3.0` keys (`tab`, `bars`, `connection_tab`, `profile_tab`, `browser`) |
 
 **If the user's `sing-box` core binary was also upgraded across minor versions**, invoke the `migrating-sing-box-configs` skill for `sing-box/profiles/*`, `sing-box/templates/*`, and `sing-box/core_override_config.json`.
 

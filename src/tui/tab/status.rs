@@ -103,31 +103,40 @@ impl Page for Status {
         _focused: bool,
         _cx: &RenderCx<'_>,
     ) {
+        let theme = Theme::get();
         let block = Block::bordered()
-            .border_style(Theme::get().status.border)
+            .style(theme.text)
+            .border_style(theme.border)
             .title(Self::TITLE);
-        let mut lines: Vec<String> = vec![];
+        let mut lines: Vec<ratatui::text::Line> = vec![];
         if let Some(ref ver) = self.version {
-            lines.push(format!("core: {}", CONFIG.current_core()));
-            lines.push(format!("version: {ver}"));
-        }
-        if let Some(cfg) = self.config.as_ref() {
-            lines.extend(format_status_lines(
-                cfg,
-                CONFIG.current_core(),
-                self.singbox_inbounds.as_deref(),
+            lines.push(ratatui::text::Line::styled(
+                format!("core: {}", CONFIG.current_core()),
+                theme.text,
+            ));
+            lines.push(ratatui::text::Line::styled(
+                format!("version: {ver}"),
+                theme.text,
             ));
         }
+        if let Some(cfg) = self.config.as_ref() {
+            lines.extend(
+                format_status_lines(cfg, CONFIG.current_core(), self.singbox_inbounds.as_deref())
+                    .into_iter()
+                    .map(|line| ratatui::text::Line::styled(line, theme.text)),
+            );
+        }
         if lines.is_empty() {
-            lines.push(
+            lines.push(ratatui::text::Line::styled(
                 self.error
                     .clone()
                     .unwrap_or_else(|| "Detecting core...".to_owned()),
-            );
+                theme.muted,
+            ));
         } else if let Some(err) = &self.error {
-            lines.push(err.clone());
+            lines.push(ratatui::text::Line::styled(err.clone(), theme.error));
         }
-        let widget = Paragraph::new(Text::from_iter(lines)).block(block);
+        let widget = Paragraph::new(Text::from(lines)).block(block);
         f.render_widget(widget, area);
     }
 }

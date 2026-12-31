@@ -493,7 +493,7 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use platform::{drain_wake_fd, new_wake_pipe, notify_wake_fd, poll_wake_fd};
+pub(crate) use platform::{drain_wake_pipe, new_wake_pipe, notify_wake_fd, poll_wake_pipe};
 
 #[cfg(any(unix, test))]
 pub(crate) fn notify_signal() {

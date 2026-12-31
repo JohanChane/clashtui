@@ -2,17 +2,16 @@ use crate::tui::{key::ChordView, theme::Theme};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
 
 /// Choices come from the same immutable context map used by `App`'s matcher.
 pub(in crate::tui) fn render<A>(f: &mut Frame, hints: &ChordView<'_, A>) {
-    render_panel(f, f.area(), hints, Theme::get().popup.text);
+    render_panel(f, f.area(), hints);
 }
 
-fn render_panel<A>(f: &mut Frame, area: Rect, hints: &ChordView<'_, A>, accent: Style) {
+fn render_panel<A>(f: &mut Frame, area: Rect, hints: &ChordView<'_, A>) {
     if hints.bindings().is_empty() || area.width < 3 || area.height < 3 {
         return;
     }
@@ -42,8 +41,12 @@ fn render_panel<A>(f: &mut Frame, area: Rect, hints: &ChordView<'_, A>, accent: 
     } else {
         format!("Esc cancel | +{hidden} more")
     };
+    let theme = Theme::get();
     let block = super::footer::Footer::new().right_text(footer).apply(
-        Block::bordered().title(format!(" Which? {} ", hints.prefix)),
+        Block::bordered()
+            .title(format!(" Which? {} ", hints.prefix))
+            .style(theme.text)
+            .border_style(theme.border),
         false,
     );
     let inner = block.inner(popup);
@@ -59,9 +62,9 @@ fn render_panel<A>(f: &mut Frame, area: Rect, hints: &ChordView<'_, A>, accent: 
             .map(|(key, desc)| {
                 Line::from(vec![
                     Span::raw(" "),
-                    Span::styled(key, accent),
+                    Span::styled(key, theme.accent),
                     Span::raw("  "),
-                    Span::styled(desc, Style::new().dim()),
+                    Span::styled(desc, theme.muted),
                 ])
             })
             .collect();
@@ -106,7 +109,7 @@ mod tests {
         terminal
             .draw(|f| {
                 if let Some(hints) = &hints {
-                    render_panel(f, area.unwrap_or(f.area()), hints, Style::default());
+                    render_panel(f, area.unwrap_or(f.area()), hints);
                 }
             })
             .unwrap();

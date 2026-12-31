@@ -3,7 +3,7 @@
 #[cfg(unix)]
 mod unix {
     use std::io;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
@@ -35,33 +35,26 @@ mod unix {
     }
 
     fn open_pty() -> (OwnedFd, OwnedFd) {
-        let mut master: libc::c_int = -1;
-        let mut slave: libc::c_int = -1;
-        let mut ws = libc::winsize {
+        use nix::{
+            fcntl::{FcntlArg, FdFlag, fcntl},
+            pty::{Winsize, openpty},
+        };
+        let ws = Winsize {
             ws_row: 24,
             ws_col: 80,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        let rc = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut::<libc::termios>() as _,
-                (&raw mut ws) as _,
+        let pty = openpty(&ws, None).expect("openpty failed");
+        for fd in [&pty.master, &pty.slave] {
+            let flags = fcntl(fd, FcntlArg::F_GETFD).expect("fcntl(F_GETFD)");
+            fcntl(
+                fd,
+                FcntlArg::F_SETFD(FdFlag::from_bits_retain(flags) | FdFlag::FD_CLOEXEC),
             )
-        };
-        assert_eq!(rc, 0, "openpty failed: {}", io::Error::last_os_error());
-        for fd in [master, slave] {
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-            assert!(flags >= 0);
-            assert_eq!(
-                unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) },
-                0
-            );
+            .expect("fcntl(F_SETFD, FD_CLOEXEC)");
         }
-        unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) }
+        (pty.master, pty.slave)
     }
 
     fn write_hermetic_tui_config(dir: &Path) {
@@ -96,9 +89,7 @@ mod unix {
         unsafe {
             cmd.pre_exec(move || {
                 // Start a fresh session so the child does not inherit the test runner's `/dev/tty`.
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
+                nix::unistd::setsid().map_err(io::Error::from)?;
                 if make_controlling_tty
                     && libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0 as libc::c_int) == -1
                 {
@@ -111,12 +102,17 @@ mod unix {
     }
 
     fn wait_for_first_frame(master: &OwnedFd, child: &mut Child, timeout: Duration) {
-        let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
-        assert!(flags >= 0);
-        assert_eq!(
-            unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) },
-            0
-        );
+        use nix::{
+            fcntl::{FcntlArg, OFlag, fcntl},
+            poll::{PollFd, PollFlags, PollTimeout, poll},
+            unistd::read,
+        };
+        let flags = fcntl(master, FcntlArg::F_GETFL).expect("fcntl(F_GETFL)");
+        fcntl(
+            master,
+            FcntlArg::F_SETFL(OFlag::from_bits_retain(flags) | OFlag::O_NONBLOCK),
+        )
+        .expect("fcntl(F_SETFL, O_NONBLOCK)");
 
         let deadline = Instant::now() + timeout;
         let mut output = Vec::new();
@@ -125,22 +121,13 @@ mod unix {
             if let Some(status) = child.try_wait().expect("try_wait") {
                 panic!("clashtui exited before drawing first frame: {status:?}");
             }
-            let mut pfd = libc::pollfd {
-                fd: master.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let ready = unsafe { libc::poll(&mut pfd, 1, 20) };
-            if ready > 0 {
-                loop {
-                    let n = unsafe {
-                        libc::read(master.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len())
-                    };
-                    if n > 0 {
-                        output.extend_from_slice(&buf[..n as usize]);
-                    } else {
+            let mut pfds = [PollFd::new(master.as_fd(), PollFlags::POLLIN)];
+            if poll(&mut pfds, PollTimeout::from(20u8)).unwrap_or(0) > 0 {
+                while let Ok(n) = read(master, &mut buf) {
+                    if n == 0 {
                         break;
                     }
+                    output.extend_from_slice(&buf[..n]);
                 }
                 // Wait until `SyncTerminal::draw` finishes flushing its first synchronized frame.
                 if output
@@ -196,12 +183,10 @@ mod unix {
         let mut child = spawn_on_pty(cfg.path(), slave, true);
 
         wait_for_first_frame(&master, &mut child, Duration::from_secs(5));
-        let pid = child.id() as libc::pid_t;
+        let pid = nix::unistd::Pid::from_raw(child.id() as libc::pid_t);
         drop(master);
-        unsafe {
-            libc::kill(pid, libc::SIGCONT);
-            libc::kill(pid, libc::SIGHUP);
-        }
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGCONT);
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGHUP);
 
         let status = wait_with_timeout(&mut child, Duration::from_secs(5));
         assert_eq!(

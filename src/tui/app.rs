@@ -749,17 +749,19 @@ fn render_core_switched(core: crate::config::CoreType, f: &mut ratatui::Frame) {
         Constraint::Fill(1),
     ])
     .areas(row);
+    let theme = theme::Theme::get();
     f.render_widget(Clear, area);
     f.render_widget(
         Paragraph::new(format!(
             "Switched to {core}.\n\nPress any key to exit clashtui.\nOpen clashtui again to use {core}."
         ))
+        .style(theme.text)
         .centered()
         .wrap(Wrap { trim: false })
         .block(
             Block::bordered()
                 .title("Core Switched")
-                .border_style(theme::Theme::get().popup.border),
+                .border_style(theme.border),
         ),
         area,
     );
@@ -784,13 +786,18 @@ fn render_tabbar(
     use ratatui::widgets::{Block, Tabs};
 
     let theme = Theme::get();
-    let block = Block::bordered().title(" Clashtui ");
-    let titles = titles
-        .into_iter()
-        .map(|title| title.set_style(theme.tabbar.text));
+    let block = Block::bordered()
+        .title(" Clashtui ")
+        .border_style(theme.border);
+    let titles = titles.into_iter().map(|title| title.set_style(theme.muted));
     let widget = Tabs::new(titles)
         .block(block)
-        .highlight_style(theme.tabbar.highlight)
+        .style(theme.text)
+        .divider(ratatui::text::Span::styled(
+            ratatui::symbols::line::VERTICAL,
+            theme.muted,
+        ))
+        .highlight_style(theme.accent)
         .select(Some(selected));
     f.render_widget(widget, area);
 }

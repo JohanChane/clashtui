@@ -6,7 +6,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem};
 
 use super::dev::*;
@@ -83,6 +83,8 @@ const LOG_BUFFER_SIZE: usize = 300;
 
 struct BufferedEntry {
     id: u64,
+    time_len: usize,
+    level_len: usize,
     formatted: String,
 }
 
@@ -105,6 +107,8 @@ impl LogBuffer {
         }
         self.entries.push_back(BufferedEntry {
             id: self.next_id,
+            time_len: entry.time.len(),
+            level_len: entry.level.len(),
             formatted: format!("{} {} {}", entry.time, entry.level, entry.payload),
         });
         self.next_id = self.next_id.wrapping_add(1);
@@ -127,6 +131,10 @@ impl LogBuffer {
     #[cfg(test)]
     fn iter_formatted(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|b| b.formatted.as_str())
+    }
+
+    fn iter_entries(&self) -> impl Iterator<Item = &BufferedEntry> {
+        self.entries.iter()
     }
 
     fn iter_with_ids(&self) -> impl Iterator<Item = (u64, &str)> {
@@ -451,33 +459,36 @@ impl Page for Logs {
         _focused: bool,
         cx: &RenderCx<'_>,
     ) {
+        let theme = Theme::get();
         let block = Footer::new()
             .filter(&self.list.filter)
             .paused(self.paused)
             .right_text(self.level.as_str())
             .apply(
                 Block::bordered()
-                    .border_style(Theme::get().logs.border)
+                    .style(theme.text)
+                    .border_style(theme.border)
                     .title(Self::TITLE),
                 cx.notice_active,
             );
 
         if !self.error.as_deref().unwrap_or("").is_empty() && self.buffer.is_empty() {
-            let widget =
-                ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or("")).block(block);
+            let widget = ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or(""))
+                .style(theme.muted)
+                .block(block);
             f.render_widget(widget, area);
             return;
         }
 
-        let visible: Vec<(u64, &str)> = self
+        let visible: Vec<&BufferedEntry> = self
             .buffer
-            .iter_with_ids()
-            .filter(|(_, line)| self.list.filter.matches(line))
+            .iter_entries()
+            .filter(|entry| self.list.filter.matches(&entry.formatted))
             .collect();
 
         // Streamed arrivals may have shifted or evicted entries while the finder was open.
         if let Some(id) = self.list.jump_target.take()
-            && let Some(index) = visible.iter().position(|(candidate, _)| *candidate == id)
+            && let Some(index) = visible.iter().position(|candidate| candidate.id == id)
         {
             state.select(Some(index));
         }
@@ -486,12 +497,25 @@ impl Page for Logs {
 
         let visible_lines: Vec<ListItem> = visible
             .into_iter()
-            .map(|(_, line)| ListItem::new(Line::raw(line)))
+            .map(|entry| {
+                let time = &entry.formatted[..entry.time_len];
+                let level_start = entry.time_len + 1;
+                let level_end = level_start + entry.level_len;
+                let level = &entry.formatted[level_start..level_end];
+                let rest = &entry.formatted[level_end..];
+                ListItem::new(Line::from(vec![
+                    Span::styled(time, theme.muted),
+                    Span::raw(" "),
+                    Span::styled(level, theme.log_level_style(level)),
+                    Span::styled(rest, theme.text),
+                ]))
+            })
             .collect();
 
         let list = List::new(visible_lines)
             .block(block)
-            .highlight_style(Theme::get().logs.highlight);
+            .style(theme.text)
+            .highlight_style(theme.selection);
 
         f.render_stateful_widget(list, area, state);
     }
@@ -1022,5 +1046,76 @@ mod tests {
             tungstenite::Message::Text(r#"{"type":"debug","payload":"ok"}"#.into())
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn renders_timestamps_and_log_levels_with_semantic_colors() {
+        use ratatui::style::Modifier;
+
+        let monitor = MonitorView::default();
+        let cx = RenderCx {
+            monitor: &monitor,
+            notice_active: false,
+        };
+        let mut logs = Logs::default();
+        let mut state = ListState::default();
+        set_capture(&mut logs, false, true);
+        let sid = logs.session_id;
+        logs.append_logs(
+            sid,
+            vec![
+                LogEntry {
+                    time: "12:00:01".into(),
+                    level: "debug".into(),
+                    payload: "d-msg".into(),
+                },
+                LogEntry {
+                    time: "12:00:02".into(),
+                    level: "info".into(),
+                    payload: "i-msg".into(),
+                },
+                LogEntry {
+                    time: "12:00:03".into(),
+                    level: "warning".into(),
+                    payload: "w-msg".into(),
+                },
+                LogEntry {
+                    time: "12:00:04".into(),
+                    level: "error".into(),
+                    payload: "e-msg".into(),
+                },
+                LogEntry {
+                    time: "12:00:05".into(),
+                    level: "info".into(),
+                    payload: "selected-msg".into(),
+                },
+            ],
+            &mut state,
+        );
+        // `append_logs` pins selection to the bottom (row index 4), leaving rows 0..4 unselected.
+        assert_eq!(state.selected(), Some(4));
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 8)).unwrap();
+        terminal
+            .draw(|frame| logs.render(frame, frame.area(), &mut state, true, &cx))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let cell_at = |y: u16, needle: &str| {
+            let row: String = (0..60).map(|x| buf[(x, y)].symbol()).collect();
+            let col = row[..row.find(needle).unwrap()].chars().count() as u16;
+            &buf[(col, y)]
+        };
+        let theme = Theme::get();
+        assert_eq!(Some(cell_at(1, "12:00:01").fg), theme.muted.fg);
+        assert_eq!(Some(cell_at(1, "debug").fg), theme.muted.fg);
+        assert_eq!(Some(cell_at(2, "info").fg), theme.info.fg);
+        assert_eq!(Some(cell_at(3, "warning").fg), theme.warn.fg);
+        assert_eq!(Some(cell_at(4, "error").fg), theme.error.fg);
+
+        let selected_level = cell_at(5, "info");
+        assert_eq!(Some(selected_level.fg), theme.info.fg);
+        assert_eq!(Some(selected_level.bg), theme.selection.bg);
+        assert!(selected_level.modifier.contains(Modifier::BOLD));
     }
 }

@@ -57,6 +57,10 @@ pub(in crate::tui) trait Msg {
     fn dismiss_on_any_key(&self) -> bool {
         false
     }
+    /// When true, render the centered modal border with the semantic error color.
+    fn is_error(&self) -> bool {
+        false
+    }
 }
 
 pub(in crate::tui) struct MsgBuilder<C> {
@@ -172,12 +176,19 @@ impl<C: Msg> PopupView for Instance<C> {
 
     fn render(&mut self, f: &mut Frame) {
         use ratatui::symbols::merge::MergeStrategy;
+        let theme = Theme::get();
+        let border_style = if self.content.is_error() {
+            theme.error
+        } else {
+            theme.border
+        };
         let layout = self.content.layout();
         let content_block = match layout {
             PopupLayout::Centered => Block::bordered(),
             PopupLayout::Fullscreen => Block::default(),
         }
-        .border_style(Theme::get().popup.border)
+        .style(theme.text)
+        .border_style(border_style)
         .merge_borders(MergeStrategy::Exact);
         let base_block = content_block.clone().title(self.title.as_str());
 
@@ -415,5 +426,34 @@ mod tests {
         popup.handle_key_event(&KeyCode::Tab.into());
         popup.handle_paste("ignored");
         assert_eq!(popup.content.buffer, "https://a.test");
+    }
+
+    #[test]
+    fn error_confirm_renders_with_semantic_error_border() {
+        let border_fg_of = |mut wrapped: WrappedPopup| {
+            let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+            terminal.draw(|frame| wrapped.render(frame)).unwrap();
+            let buf = terminal.backend().buffer();
+            (0..10)
+                .flat_map(|y| (0..40).map(move |x| (x, y)))
+                .find(|&(x, y)| buf[(x, y)].symbol() == "┌")
+                .and_then(|(x, y)| buf[(x, y)].fg.into())
+        };
+
+        let (ui, mut rx) = UiBus::channel();
+        let _ok = Confirm::title("Notice".into())
+            .with_prompt("Saved".into())
+            .send(&ui);
+        let UiMsg::Popup(normal_popup) = rx.try_recv().unwrap() else {
+            panic!("expected normal popup");
+        };
+        Confirm::err(&ui, "boom");
+        let UiMsg::Popup(err_popup) = rx.try_recv().unwrap() else {
+            panic!("expected error popup");
+        };
+
+        let theme = Theme::get();
+        assert_eq!(border_fg_of(normal_popup), theme.border.fg);
+        assert_eq!(border_fg_of(err_popup), theme.error.fg);
     }
 }

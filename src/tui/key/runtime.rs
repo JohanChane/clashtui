@@ -89,6 +89,20 @@ impl<'a, A> ChordView<'a, A> {
     }
 }
 
+/// Case-grouped alphabetical key order (`a`, `A`, `b`, `B`, ...) so paired bindings
+/// like `d`/`D`, `u`/`U`, `f`/`F`, `g g`/`G`, and `s *`/`S *` stay adjacent in Help and Which?.
+fn cmp_key_text(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ca, cb) in a.chars().zip(b.chars()) {
+        let ka = (ca.to_ascii_lowercase(), ca.is_ascii_uppercase(), ca);
+        let kb = (cb.to_ascii_lowercase(), cb.is_ascii_uppercase(), cb);
+        match ka.cmp(&kb) {
+            std::cmp::Ordering::Equal => continue,
+            non_eq => return non_eq,
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
 pub(in crate::tui) struct Keymaps<A> {
     // Only this array owns binding data; all other collections store IDs.
     bindings: Box<[RuntimeBinding<A>]>,
@@ -144,7 +158,7 @@ impl<A: ScopedAction> Keymaps<A> {
                     key_text: notation::format_sequence(on.as_slice()),
                 });
             }
-            ids.sort_by(|a, b| bindings[a.0].key_text.cmp(&bindings[b.0].key_text));
+            ids.sort_by(|a, b| cmp_key_text(&bindings[a.0].key_text, &bindings[b.0].key_text));
             scope_bindings.insert(scope, ids.into_boxed_slice());
             scope_disabled.insert(scope, disabled);
         }
@@ -220,7 +234,7 @@ impl<A> Keymaps<A> {
             .chain(self.page_ids(scope))
             .copied()
             .collect();
-        ids.sort_by(|a, b| self.binding(*a).key_text.cmp(&self.binding(*b).key_text));
+        ids.sort_by(|a, b| cmp_key_text(&self.binding(*a).key_text, &self.binding(*b).key_text));
         ids
     }
 
@@ -263,7 +277,7 @@ impl<A> Keymaps<A> {
         let chord = self.chord(scope, &prefix)?;
         let mut bindings: Vec<_> = chord.submap.values().map(|id| self.binding(*id)).collect();
         // All candidates have the same prefix, so full key text orders second keys too.
-        bindings.sort_by(|a, b| a.key_text.cmp(&b.key_text));
+        bindings.sort_by(|a, b| cmp_key_text(&a.key_text, &b.key_text));
         Some(ChordView { prefix, bindings })
     }
 

@@ -246,8 +246,10 @@ pub(in crate::tui) fn default_keymaps() -> &'static Keymaps<Action> {
 pub(in crate::tui) fn load_keymaps() -> anyhow::Result<()> {
     let path = crate::config::CONFIG.keymap_path();
     let core = crate::config::CONFIG.current_core().as_str();
-    let maps = keymaps_from_config(key::read_keymap(&path)?, core)
-        .with_context(|| format!("failed to load keymap at {}", path.display()))?;
+    let raw = key::read_keymap(&path).map_err(crate::config::mark_config_error)?;
+    let maps = keymaps_from_config(raw, core)
+        .with_context(|| format!("failed to load keymap at {}", path.display()))
+        .map_err(crate::config::mark_config_error)?;
     for scope in Scope::ALL {
         log::debug!("keymap {}:\n{}", scope.name(), maps.describe(scope));
     }

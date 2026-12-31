@@ -101,7 +101,7 @@ impl Page for SrvCtl {
         let item_count = self.entries.len() + 1;
         filter::clamp_list_state(state, item_count);
 
-        let section = &Theme::get().srvctl;
+        let theme = Theme::get();
         let mut status = Vec::new();
         for core in CoreType::ALL {
             if !status.is_empty() {
@@ -113,20 +113,24 @@ impl Page for SrvCtl {
                 Some(Err(())) => "unknown",
                 Some(Ok(state)) => state.as_str(),
             };
-            let text = Span::raw(format!(
-                "{}{}: {label}",
-                if core == self.core { "► " } else { "" },
-                core
+            let style = match report {
+                Some(Ok(ServiceState::Active)) => theme.ok,
+                Some(Ok(ServiceState::Inactive | ServiceState::Missing)) | None => theme.muted,
+                Some(Err(())) => theme.warn,
+            };
+            status.push(Span::styled(
+                format!(
+                    "{}{}: {label}",
+                    if core == self.core { "► " } else { "" },
+                    core
+                ),
+                style,
             ));
-            status.push(if matches!(report, Some(Ok(ServiceState::Inactive))) {
-                text.dark_gray()
-            } else {
-                text
-            });
         }
         let block = Footer::new().right_spans(status).apply(
             Block::bordered()
-                .border_style(section.border)
+                .style(theme.text)
+                .border_style(theme.border)
                 .title(format!("{} — {}", Self::TITLE, self.core)),
             cx.notice_active,
         );
@@ -141,7 +145,9 @@ impl Page for SrvCtl {
             })
             .chain(std::iter::once(ListItem::new("  Switch Core")))
             .collect();
-        let list = List::new(items).highlight_style(section.highlight);
+        let list = List::new(items)
+            .style(theme.text)
+            .highlight_style(theme.selection);
         frame.render_stateful_widget(list, inner, state);
     }
 }

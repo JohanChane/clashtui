@@ -1,0 +1,12 @@
+# ANSI 16-color theme (follows the terminal emulator's 16-color palette)
+# Usage: cp contrib/themes/ansi.yaml ~/.config/clashtui/theme.yaml
+
+text: {}
+muted: { dim: true }
+accent: { fg: "blue", bold: true }
+border: { fg: "blue", dim: true }
+selection: { bg: "black", bold: true }
+ok: { fg: "cyan", dim: true }
+warn: { fg: "yellow" }
+error: { fg: "red" }
+info: { fg: "cyan" }

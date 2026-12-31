@@ -4,6 +4,7 @@ use ratatui::{style::Stylize, text::Span, widgets::Paragraph};
 /// Used to display message without reply
 pub(in crate::tui) struct Confirm {
     dismiss_on_any_key: bool,
+    is_error: bool,
 }
 
 impl Confirm {
@@ -11,6 +12,7 @@ impl Confirm {
         MsgBuilder::new(
             Self {
                 dismiss_on_any_key: false,
+                is_error: false,
             },
             title,
         )
@@ -19,14 +21,21 @@ impl Confirm {
         MsgBuilder::new(
             Self {
                 dismiss_on_any_key: true,
+                is_error: false,
             },
             title,
         )
     }
     pub(in crate::tui) fn err(ui: &UiTx, e: impl std::fmt::Display) {
-        Self::title("Error".to_owned())
-            .with_prompt(e.to_string())
-            .send(ui);
+        MsgBuilder::new(
+            Self {
+                dismiss_on_any_key: false,
+                is_error: true,
+            },
+            "Error".to_owned(),
+        )
+        .with_prompt(e.to_string())
+        .send(ui);
     }
 }
 
@@ -67,5 +76,9 @@ impl Msg for Confirm {
 
     fn dismiss_on_any_key(&self) -> bool {
         self.dismiss_on_any_key
+    }
+
+    fn is_error(&self) -> bool {
+        self.is_error
     }
 }

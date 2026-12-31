@@ -58,8 +58,40 @@ pub struct Config {
     pub mihomo_ua: Option<String>,
 }
 
+#[derive(Debug)]
+struct ConfigError(anyhow::Error);
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
+/// Tag a local config/schema load error so CLI/TUI startup can append an upgrade migration hint.
+pub fn mark_config_error(err: anyhow::Error) -> anyhow::Error {
+    if is_config_error(&err) {
+        err
+    } else {
+        anyhow::Error::new(ConfigError(err))
+    }
+}
+
+pub fn is_config_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.is::<ConfigError>())
+}
+
 impl Config {
     fn load_from_root(root: PathBuf) -> Result<Self> {
+        Self::load_from_root_inner(root).map_err(mark_config_error)
+    }
+
+    fn load_from_root_inner(root: PathBuf) -> Result<Self> {
         let mut cfg_file: ConfigFile = read_yaml(&root.join(defs::CONFIG_FILE))?;
         let mihomo_override_path =
             core_subdir(&root, CoreType::Mihomo).join(defs::CORE_OVERRIDE_FILE);

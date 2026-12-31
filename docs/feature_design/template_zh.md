@@ -63,9 +63,9 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
 - **更新（Update）**：Mihomo 并行拉取引用的 `proxy-providers` 与 `rule-providers` 至内核 `config_dir`（若当前激活 Profile 启用了 `no_pp` 则仅将 `proxy-providers` 节点内联）；sing-box 重新拉取订阅节点更新缓存、重展开模板写回 `profiles/<name>` 并同步远程 `rule_set`。若被更新 Profile 处于激活状态则自动重新应用。
 - **选择（Select）**：将 `profiles/<name>` 与 `core_override_config` 递归深合并（Mihomo 先按需补齐缺失网络资源），调用内核二进制（`mihomo -t` / `sing-box check`）校验通过后原子写入 `config_path`，服务在线时自动重载。
 
-## sing-box 1.14+ 模板示例
+## sing-box 1.12+ 模板示例
 
-内置模板位于 `contrib/templates/sing-box/`（`tun_common_tpl.json` 与 `tun_bypass_tpl.json`）：
+内置模板位于 `contrib/templates/sing-box/`（`v1.12-tun_common_tpl.json` 与 `v1.12-tun_bypass_tpl.json`）：
 
 ```json
 {
@@ -165,7 +165,6 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
         "tag": "geoip-cn",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       },
       {
@@ -173,7 +172,6 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
         "tag": "geosite-geolocation-cn",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-cn.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       },
       {
@@ -181,7 +179,6 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
         "tag": "geosite-category-ads-all",
         "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-        "download_detour": "Entry",
         "update_interval": "7d"
       }
     ],
@@ -216,8 +213,7 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
     "cache_file": {
       "enabled": true,
       "path": "cache.db",
-      "store_fakeip": true,
-      "store_dns": true
+      "store_fakeip": true
     }
   }
 }
@@ -225,7 +221,7 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
 
 ## Mihomo 模板示例
 
-内置模板位于 `contrib/templates/mihomo/`（`generic_tpl.yaml` 与 `generic_tpl_with_filter.yaml`）。前置知识：[Mihomo 配置文档](https://wiki.metacubex.one/config/) 与 YAML 锚点语法。
+内置模板位于 `contrib/templates/mihomo/`（`generic_tpl.yaml`、`generic_tpl_with_filter.yaml`、`generic_tpl_with_all.yaml` 与 `generic_tpl_with_ruleset.yaml`）。前置知识：[Mihomo 配置文档](https://wiki.metacubex.one/config/) 与 YAML 锚点语法。
 
 ### 1. 声明 `proxy-providers` 模板
 

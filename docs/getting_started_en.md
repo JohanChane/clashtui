@@ -89,6 +89,10 @@ file:
   - Startup rejects duplicate sequences and single-key vs chord-prefix overlaps (such as `d` and `dd`) within a scope or between `app` and any page, naming both scopes, keys, and actions. Separate pages may reuse keys, and chords may share a prefix (`gg` and `ge`).
   - Keys match the terminal's reported character and modifiers without layout translation (`<S-1>`, `1`, and `!` are distinct). Linux/macOS match exact events (requesting Kitty keyboard disambiguation when available; traditional terminals may conflate `Ctrl+i`/`Tab` or `Ctrl+m`/`Enter`). On Windows native input, a non-whitespace, non-control character reported with Shift alone checks exact bindings/prefixes first (`action: null` also blocks fallback, and a disabled chord with no active sibling blocks without opening Which), retrying without Shift only if undefined (so `Char('?') + Shift` matches `?`, and `Char('/') + Shift` matches `/`, never a guessed `?`). See [Keymap Design](feature_design/keymap_en.md) for details.
 
+### Custom Themes (`theme.yaml`)
+
+Copy any preset from [`contrib/themes/`](../contrib/themes/) (`default.yaml`, `ansi.yaml`, `classic.yaml`, `dracula.yaml`, `gruvbox_dark.yaml`, `catppuccin_latte.yaml`) to `CONFIG_ROOT/theme.yaml`, or override only specific tokens among the 9 flat semantic styles (`text`, `muted`, `accent`, `border`, `selection`, `ok`, `warn`, `error`, `info`; omitted tokens inherit built-in defaults). Restart `clashtui` after editing.
+
 ## CLI Mode
 
 Run subcommands non-interactively for scripts or `cron` jobs (`clashtui --help` for all flags, including `--generate-shell-completion`):
@@ -121,24 +125,24 @@ clashtui service reload                              # Reload active service con
 
 ```sh
 # Linux / macOS: upgrade ClashTui and installed cores (omit `sudo -v` for user installs)
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade -y
 
 # Upgrade ClashTui only, keeping existing core binaries
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --no-core-upgrade -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade --no-core-upgrade -y
 
 # Upgrade to the latest release including pre-releases
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --prerelease -y
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install) --upgrade --prerelease -y
 ```
 
 ```powershell
 # Windows: upgrade ClashTui and installed cores (add -InstallDir 'D:\Tools\ClashTui' for custom directories)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -y"
 
 # Upgrade ClashTui only, keeping existing core binaries
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoCoreUpgrade -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -NoCoreUpgrade -y"
 
 # Upgrade to the latest release including pre-releases
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -Prerelease -y"
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
 - **Auto-detection**: When `--is-user` or `--core` / `-Core` is omitted, the installer reuses an unambiguous Unix system/user installation (pass `--is-user` if both exist) or the default Windows `%LOCALAPPDATA%\ClashTui` directory (pass `-InstallDir` for custom directories; preflight aborts if `config.yaml` points elsewhere), and upgrades only the cores already installed there.
@@ -153,12 +157,12 @@ Pass `--reset-config` (`-ResetConfig` on Windows; run standalone to restore defa
 
 ```sh
 # Linux / macOS (omit `sudo -v` for user installs)
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --reset-config -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --reset-config -y
 ```
 
 ```powershell
 # Windows (add -InstallDir 'D:\Tools\ClashTui' for custom directories)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -ResetConfig -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -ResetConfig -y"
 ```
 
 Modified bundled scripts and reset configs are backed up as `<filename>.bak.N` when their contents differ. `profiles/`, `templates/`, `template_proxy_providers.yaml`, `clashtui.db`, `keymap.yaml`, and `theme.yaml` are never overwritten.
@@ -169,19 +173,19 @@ Stops and removes selected core services and binaries while preserving configs, 
 
 ```sh
 # Linux / macOS (omit `sudo -v` for user installs; pass --is-user if both system and user installs exist)
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -u -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) -u -y
 ```
 
 ```powershell
 # Windows (run PowerShell as Administrator if core services are registered; add -InstallDir for custom directories)
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -u -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -u -y"
 ```
 
 ### Local Checkout and Advanced Options
 
 From a local checkout, run `bash installs/install [OPTIONS]` or `.\installs\install.ps1 [OPTIONS]` with the same flags (`--help` / `-Help` for full usage):
 
-- **`contrib` resolution order**: `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`; errors without fallback if missing or incomplete) → `./contrib` or `../contrib` beside the script (only for default `latest` without `--prerelease`) → the matching release's `contrib.tar.gz`.
+- **`contrib` resolution**: Downloads `contrib.tar.gz` from the matching release tag by default; pass `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`; errors without fallback if missing or incomplete) to use local `contrib` resources instead.
 - **Service controller and repository**: `--service-controller auto-detect|systemd|openrc|launchd` on Unix (OpenRC user services write to `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without `sudo`); `--repo <owner/repo>` / `-Repo <owner/repo>` changes the ClashTui download repository.
 
 ## Profile Types
@@ -190,7 +194,7 @@ Raw profile files live under `CONFIG_ROOT/<core>/profiles/` and remain untouched
 
 1. **File**: Points to a local YAML (Mihomo) or JSON (sing-box) config file.
 2. **URL**: Tracks a remote subscription URL and downloads referenced `proxy-providers` resources on update.
-3. **Template**: Combines a skeleton template (`mihomo/templates/` built-ins: `generic_tpl.yaml`, `generic_tpl_with_filter.yaml`; `sing-box/templates/` 1.14+ built-ins: `tun_common_tpl.json`, `tun_bypass_tpl.json`) with subscription URLs defined in `template_proxy_providers.yaml`, expanding placeholders like `${PPG.group_name}` into concrete proxy groups and outbounds.
+3. **Template**: Combines a skeleton template (`mihomo/templates/` built-ins: `generic_tpl.yaml`, `generic_tpl_with_filter.yaml`, `generic_tpl_with_all.yaml`, `generic_tpl_with_ruleset.yaml`; `sing-box/templates/` 1.12+ built-ins: `v1.12-tun_common_tpl.json`, `v1.12-tun_bypass_tpl.json`) with subscription URLs defined in `template_proxy_providers.yaml`, expanding placeholders like `${PPG.group_name}` into concrete proxy groups and outbounds.
 
 ## Configuration Reference
 
@@ -260,7 +264,7 @@ File editing (`e` / `E` in `Files`) and directory shortcuts (`<C-g> c` / `<C-g> 
 }
 ```
 
-See [File Actions (中文)](script/files_clipboard_zh.md#编辑文件与打开目录), [Service Scripts (中文)](script/service_zh.md), and [Script Reference (中文)](script/reference_zh.md) for full details.
+See [File Actions](script/files_clipboard_en.md#editing-files-and-opening-directories), [Service Scripts](script/service_en.md), and [Script Reference](script/reference_en.md) for full details.
 
 ## Permissions and Logging
 

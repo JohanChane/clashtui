@@ -296,16 +296,15 @@ impl Page for Profile {
     ) {
         let visible = super::resolve_jump(&self.items, &mut self.list, state);
 
-        let section = &Theme::get().file;
-        let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
-        let unfocused_highlight = Style::new();
+        let theme = Theme::get();
 
         let block = Footer::new().filter(&self.list.filter).apply(
             Block::bordered()
+                .style(theme.text)
                 .border_style(if is_focused {
-                    section.border
+                    theme.border
                 } else {
-                    unfocused_border
+                    theme.muted
                 })
                 .title(Self::TITLE),
             cx.notice_active,
@@ -320,28 +319,33 @@ impl Page for Profile {
         let iter = visible.iter().map(|&idx| {
             let value = &self.items[idx];
             let extra = &self.atime[idx];
+            let is_current = current.as_deref() == Some(value.as_str());
             let mut spans = Vec::with_capacity(5);
 
             if self.updating.contains(value.as_str()) {
-                spans.push(Span::raw(format!("{spin} ")));
-            } else if current.as_deref() == Some(value.as_str()) {
-                spans.push(Span::raw("* ").style(section.border));
+                spans.push(Span::styled(format!("{spin} "), theme.info));
+            } else if is_current {
+                spans.push(Span::styled("* ", theme.accent));
             } else {
                 spans.push(Span::raw("  "));
             }
 
-            spans.push(Span::raw(value.as_str()));
+            spans.push(Span::styled(
+                value.as_str(),
+                if is_current { theme.accent } else { theme.text },
+            ));
             spans.push(Span::raw(" "));
-            spans.push(Span::raw(extra.as_str()).style(section.muted));
+            spans.push(Span::styled(extra.as_str(), theme.muted));
 
             ListItem::new(Line::from(spans))
         });
         let widget = List::from_iter(iter)
             .block(block)
+            .style(theme.text)
             .highlight_style(if is_focused {
-                section.highlight
+                theme.selection
             } else {
-                unfocused_highlight
+                Style::new()
             });
         f.render_stateful_widget(widget, area, state);
     }

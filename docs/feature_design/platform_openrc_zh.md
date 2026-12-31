@@ -12,8 +12,8 @@ Linux 默认使用 `systemd`；针对 Gentoo、Alpine 等发行版提供 `openrc
 ## 安装与卸载（`installs/install`）
 
 ```bash
-./install --service-controller openrc --core all          # System 模式
-./install --service-controller openrc --is-user --core all # User 模式
+bash installs/install --service-controller openrc --core all          # System 模式
+bash installs/install --service-controller openrc --is-user --core all # User 模式
 ```
 
 安装器生成使用 `supervise-daemon` 托管前台进程的 init 脚本，并将字面 `scope` 写入 `scripts.json`：

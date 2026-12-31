@@ -156,12 +156,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Set PR build version
+      - name: Set PR build info
         if: github.event_name == 'pull_request'
         shell: bash
         env:
           PR_BRANCH: ${{ github.head_ref }}
-        run: echo "CLASHTUI_VERSION=$PR_BRANCH" >> "$GITHUB_ENV"
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          SHORT_SHA=$(git rev-parse --short "$PR_HEAD_SHA")
+          echo "CLASHTUI_BUILD_INFO=${PR_BRANCH} ${SHORT_SHA}" >> "$GITHUB_ENV"
 
       - name: Download dependencies
         shell: bash

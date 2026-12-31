@@ -168,7 +168,7 @@ sing-box:
 timeout: null
 ```
 
-> Keymap and theme defaults are built in; create `~/.config/clashtui/keymap.yaml` or `theme.yaml` only if overriding specific entries (see `contrib/default_configs/default_{keymap,theme}.yaml`).
+> Keymap and theme defaults are built in; create `~/.config/clashtui/keymap.yaml` or `theme.yaml` only if overriding specific entries (see `contrib/default_configs/default_keymap.yaml` and `contrib/themes/`).
 
 ## 4. Create System Accounts and Permissions (System Mode Only)
 

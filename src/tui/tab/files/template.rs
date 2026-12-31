@@ -193,16 +193,15 @@ impl Page for Template {
     ) {
         let visible = super::resolve_jump(&self.items, &mut self.list, state);
 
-        let section = &Theme::get().file;
-        let unfocused_border = section.border.fg(Color::Rgb(100, 100, 100));
-        let unfocused_highlight = Style::new();
+        let theme = Theme::get();
 
         let block = Footer::new().filter(&self.list.filter).apply(
             Block::bordered()
+                .style(theme.text)
                 .border_style(if is_focused {
-                    section.border
+                    theme.border
                 } else {
-                    unfocused_border
+                    theme.muted
                 })
                 .title(Self::TITLE),
             cx.notice_active,
@@ -211,10 +210,11 @@ impl Page for Template {
         let iter = visible.iter().map(|&idx| self.items[idx].as_str());
         let widget = List::from_iter(iter)
             .block(block)
+            .style(theme.text)
             .highlight_style(if is_focused {
-                section.highlight
+                theme.selection
             } else {
-                unfocused_highlight
+                Style::new()
             });
         f.render_stateful_widget(widget, area, state);
     }

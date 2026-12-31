@@ -1,0 +1,12 @@
+# Dracula theme (dark purple & cyan palette, transparent terminal compatible)
+# Usage: cp contrib/themes/dracula.yaml ~/.config/clashtui/theme.yaml
+
+text: { fg: "#f8f8f2" }
+muted: { fg: "#6272a4" }
+accent: { fg: "#bd93f9", bold: true }
+border: { fg: "#695d9c" }
+selection: { bg: "#343746", bold: true }
+ok: { fg: "#62c49c" }
+warn: { fg: "#e6d27a" }
+error: { fg: "#f06e7c" }
+info: { fg: "#7fd4e8" }

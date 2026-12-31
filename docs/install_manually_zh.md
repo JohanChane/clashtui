@@ -168,7 +168,7 @@ sing-box:
 timeout: null
 ```
 
-> 默认快捷键与主题已内置在程序中；仅当需要覆盖特定项时才创建 `~/.config/clashtui/keymap.yaml` 或 `theme.yaml`（参考 `contrib/default_configs/default_{keymap,theme}.yaml`）。
+> 默认快捷键与主题已内置在程序中；仅当需要覆盖特定项时才创建 `~/.config/clashtui/keymap.yaml` 或 `theme.yaml`（参考 `contrib/default_configs/default_keymap.yaml` 与 `contrib/themes/`）。
 
 ## 4. 创建系统账号与目录组权限（仅 System 模式）
 

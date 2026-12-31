@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     ClashTui install and uninstall script for Windows.
 .DESCRIPTION
@@ -26,7 +26,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$script:InstallerRoot = $PSScriptRoot
 
 # --- Logging & Help ---
 function Write-Info([string]$Message) { Write-Host "[INFO] $Message" -ForegroundColor Green }
@@ -363,25 +362,16 @@ function Resolve-SystemTar {
     return $null
 }
 
-function Resolve-LocalContribDir([string]$ExplicitDir, [bool]$ExplicitBound, [string]$ScriptRoot, [string]$Version, [bool]$Prerelease) {
-    $dir = $null
-    if ($ExplicitBound -or -not [string]::IsNullOrEmpty($ExplicitDir)) {
-        if ([string]::IsNullOrWhiteSpace($ExplicitDir)) { throw "-ContribDir requires a non-empty path" }
-        if (-not (Test-Path -LiteralPath $ExplicitDir -PathType Container)) { throw "Cannot access contrib directory: $ExplicitDir" }
-        $dir = (Resolve-Path -LiteralPath $ExplicitDir).ProviderPath
-    } elseif ($Version -eq "latest" -and -not $Prerelease -and -not [string]::IsNullOrEmpty($ScriptRoot)) {
-        $same = Join-Path $ScriptRoot "contrib"
-        $parent = Split-Path $ScriptRoot -Parent
-        if (Test-Path -LiteralPath $same -PathType Container) { $dir = (Resolve-Path -LiteralPath $same).ProviderPath }
-        elseif ($parent -and (Test-Path -LiteralPath (Join-Path $parent "contrib") -PathType Container)) {
-            $dir = (Resolve-Path -LiteralPath (Join-Path $parent "contrib")).ProviderPath
-        }
+function Resolve-LocalContribDir([string]$ExplicitDir, [bool]$ExplicitBound) {
+    if (-not ($ExplicitBound -or -not [string]::IsNullOrEmpty($ExplicitDir))) {
+        return $null
     }
-    if ($dir) {
-        foreach ($sub in @("scripts", "default_configs", "templates")) {
-            if (-not (Test-Path -LiteralPath (Join-Path $dir $sub) -PathType Container)) {
-                throw "Incomplete contrib resources: $dir (missing $sub/)"
-            }
+    if ([string]::IsNullOrWhiteSpace($ExplicitDir)) { throw "-ContribDir requires a non-empty path" }
+    if (-not (Test-Path -LiteralPath $ExplicitDir -PathType Container)) { throw "Cannot access contrib directory: $ExplicitDir" }
+    $dir = (Resolve-Path -LiteralPath $ExplicitDir).ProviderPath
+    foreach ($sub in @("scripts", "default_configs", "templates")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dir $sub) -PathType Container)) {
+            throw "Incomplete contrib resources: $dir (missing $sub/)"
         }
     }
     return $dir
@@ -606,7 +596,7 @@ function Invoke-Preflight([pscustomobject]$Opts) {
         throw "Cannot write to $($Opts.InstallDir). Run as Administrator or choose a different directory."
     }
 
-    $localContrib = Resolve-LocalContribDir $Opts.ContribDir $Opts.ContribDirSet $Opts.ScriptRoot $Opts.Version $Opts.Prerelease
+    $localContrib = Resolve-LocalContribDir $Opts.ContribDir $Opts.ContribDirSet
     $tar = $null
     if (-not $localContrib) {
         $tar = Resolve-SystemTar
@@ -1302,7 +1292,7 @@ function Assert-ValidOptions([pscustomobject]$Opts, [string[]]$ExtraArgs) {
         if ($err) { throw $err }
     }
     if ($Opts.Action -eq "install" -and $Opts.ContribDirSet) {
-        $null = Resolve-LocalContribDir $Opts.ContribDir $true $Opts.ScriptRoot $Opts.Version $Opts.Prerelease
+        $null = Resolve-LocalContribDir $Opts.ContribDir $true
     }
 }
 
@@ -1351,7 +1341,6 @@ function Invoke-Installer {
         NoPrompt           = $NoPrompt.IsPresent
         ContribDir         = $ContribDir
         ContribDirSet      = $PSBoundParameters.ContainsKey('ContribDir')
-        ScriptRoot         = $script:InstallerRoot
     }
     try {
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }

@@ -280,19 +280,29 @@ impl Page for Settings {
         _focused: bool,
         cx: &RenderCx<'_>,
     ) {
+        let theme = Theme::get();
         filter::clamp_list_state(state, self.ops.len());
         let base_block = Block::bordered()
-            .border_style(Theme::get().settings.border)
+            .style(theme.text)
+            .border_style(theme.border)
             .title(Self::TITLE);
 
         if let Err(reason) = cx.monitor.status().ready() {
-            f.render_widget(Paragraph::new(reason).block(base_block), area);
+            f.render_widget(
+                Paragraph::new(reason).style(theme.muted).block(base_block),
+                area,
+            );
             return;
         }
         if let Some(ref err) = self.error
             && self.current_mode.is_empty()
         {
-            f.render_widget(Paragraph::new(err.as_str()).block(base_block), area);
+            f.render_widget(
+                Paragraph::new(err.as_str())
+                    .style(theme.error)
+                    .block(base_block),
+                area,
+            );
             return;
         }
 
@@ -302,7 +312,6 @@ impl Page for Settings {
         }
         let block = footer.apply(base_block, cx.notice_active);
 
-        let value_style = Theme::get().settings.muted;
         let items: Vec<ListItem> = self
             .ops
             .iter()
@@ -318,16 +327,21 @@ impl Page for Settings {
                     SettingsOp::FlushDNSCache => ("Flush DNS Cache", ""),
                     SettingsOp::UpdateGeo => ("Update GEO", ""),
                 };
+                let value_style = match current {
+                    "No" => theme.muted,
+                    _ => theme.accent,
+                };
                 ListItem::new(Line::from(vec![
-                    Span::raw(format!("  {:<14}", name)),
-                    Span::raw(current).style(value_style),
+                    Span::styled(format!("  {:<14}", name), theme.text),
+                    Span::styled(current, value_style),
                 ]))
             })
             .collect();
 
         let list = List::new(items)
             .block(block)
-            .highlight_style(Theme::get().settings.highlight);
+            .style(theme.text)
+            .highlight_style(theme.selection);
 
         f.render_stateful_widget(list, area, state);
     }

@@ -4,315 +4,157 @@ use std::sync::OnceLock;
 
 // ---- Deserialization types ----
 
-#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
+#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct StyleDef {
     fg: Option<Color>,
     bg: Option<Color>,
-    #[serde(default)]
     bold: bool,
+    dim: bool,
+    italic: bool,
+    underline: bool,
+    reversed: bool,
 }
 
 impl From<StyleDef> for Style {
     fn from(def: StyleDef) -> Self {
-        let mut s = Style::new();
+        let mut style = Style::new();
         if let Some(fg) = def.fg {
-            s = s.fg(fg);
+            style = style.fg(fg);
         }
         if let Some(bg) = def.bg {
-            s = s.bg(bg);
+            style = style.bg(bg);
         }
+        let mut mods = Modifier::empty();
         if def.bold {
-            s = s.add_modifier(Modifier::BOLD);
+            mods |= Modifier::BOLD;
         }
-        s
+        if def.dim {
+            mods |= Modifier::DIM;
+        }
+        if def.italic {
+            mods |= Modifier::ITALIC;
+        }
+        if def.underline {
+            mods |= Modifier::UNDERLINED;
+        }
+        if def.reversed {
+            mods |= Modifier::REVERSED;
+        }
+        if !mods.is_empty() {
+            style = style.add_modifier(mods);
+        }
+        style
     }
 }
 
-#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-struct SectionPaletteDef {
-    border: Option<StyleDef>,
-    highlight: Option<StyleDef>,
-    text: Option<StyleDef>,
-    muted: Option<StyleDef>,
-    node_link: Option<StyleDef>,
-    node_file: Option<StyleDef>,
-    node_tcp: Option<StyleDef>,
-    node_udp: Option<StyleDef>,
-}
-
-#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-struct TabbarDef {
-    text: Option<StyleDef>,
-    highlight: Option<StyleDef>,
-}
-
-#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-struct PopupDef {
-    border: Option<StyleDef>,
-    text: Option<StyleDef>,
-}
-
-#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq)]
+#[derive(serde::Deserialize, Default, Debug, Clone, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct ThemeFile {
-    tabbar: TabbarDef,
-    popup: PopupDef,
-    finder: SectionPaletteDef,
-    default: SectionPaletteDef,
-    status: Option<SectionPaletteDef>,
-    file: Option<SectionPaletteDef>,
-    proxies: Option<SectionPaletteDef>,
-    connections: Option<SectionPaletteDef>,
-    logs: Option<SectionPaletteDef>,
-    settings: Option<SectionPaletteDef>,
-    srvctl: Option<SectionPaletteDef>,
+    text: Option<StyleDef>,
+    muted: Option<StyleDef>,
+    accent: Option<StyleDef>,
+    border: Option<StyleDef>,
+    selection: Option<StyleDef>,
+    ok: Option<StyleDef>,
+    warn: Option<StyleDef>,
+    error: Option<StyleDef>,
+    info: Option<StyleDef>,
 }
 
-// ---- Resolved runtime types ----
+// ---- Resolved runtime theme ----
 
-fn resolve_style(
-    primary: &Option<StyleDef>,
-    secondary: &Option<StyleDef>,
-    builtin: &Option<StyleDef>,
-) -> Style {
-    primary
-        .as_ref()
-        .or(secondary.as_ref())
-        .or(builtin.as_ref())
-        .cloned()
-        .map(Style::from)
-        .unwrap_or_default()
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(in crate::tui) struct ComputedSectionTheme {
-    pub border: Style,
-    pub highlight: Style,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui) struct Theme {
     pub text: Style,
     pub muted: Style,
-    pub node_link: Style,
-    pub node_file: Style,
-    pub node_tcp: Style,
-    pub node_udp: Style,
-}
-
-impl ComputedSectionTheme {
-    fn resolve(
-        palette: Option<&SectionPaletteDef>,
-        default: &SectionPaletteDef,
-        builtin: &SectionPaletteDef,
-    ) -> Self {
-        let empty = SectionPaletteDef::default();
-        let palette = palette.unwrap_or(&empty);
-        Self {
-            border: resolve_style(&palette.border, &default.border, &builtin.border),
-            highlight: resolve_style(&palette.highlight, &default.highlight, &builtin.highlight),
-            text: resolve_style(&palette.text, &default.text, &builtin.text),
-            muted: resolve_style(&palette.muted, &default.muted, &builtin.muted),
-            node_link: resolve_style(&palette.node_link, &default.node_link, &builtin.node_link),
-            node_file: resolve_style(&palette.node_file, &default.node_file, &builtin.node_file),
-            node_tcp: resolve_style(&palette.node_tcp, &default.node_tcp, &builtin.node_tcp),
-            node_udp: resolve_style(&palette.node_udp, &default.node_udp, &builtin.node_udp),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(in crate::tui) struct Tabbar {
-    pub text: Style,
-    pub highlight: Style,
-}
-
-impl Tabbar {
-    fn default_builtin() -> Self {
-        Self {
-            text: Style::new().fg(Color::Rgb(0, 153, 153)),
-            highlight: Style::new().fg(Color::Rgb(46, 204, 113)),
-        }
-    }
-
-    fn resolve(def: TabbarDef) -> Self {
-        let builtin = Self::default_builtin();
-        Self {
-            text: def.text.map(Style::from).unwrap_or(builtin.text),
-            highlight: def.highlight.map(Style::from).unwrap_or(builtin.highlight),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(in crate::tui) struct Popup {
+    pub accent: Style,
     pub border: Style,
-    pub text: Style,
+    pub selection: Style,
+    pub ok: Style,
+    pub warn: Style,
+    pub error: Style,
+    pub info: Style,
 }
 
-impl Popup {
-    fn default_builtin() -> Self {
+impl Default for Theme {
+    fn default() -> Self {
         Self {
-            border: Style::new().fg(Color::Rgb(0, 102, 102)),
-            text: Style::new().fg(Color::Rgb(46, 204, 113)),
+            text: Style::new(),
+            muted: Style::new().fg(Color::Rgb(0x6e, 0x73, 0x8d)),
+            accent: Style::new()
+                .fg(Color::Rgb(0x89, 0xb4, 0xfa))
+                .add_modifier(Modifier::BOLD),
+            border: Style::new().fg(Color::Rgb(0x5f, 0x7d, 0xab)),
+            selection: Style::new()
+                .bg(Color::Rgb(0x2b, 0x30, 0x45))
+                .add_modifier(Modifier::BOLD),
+            ok: Style::new().fg(Color::Rgb(0x63, 0xb0, 0xb8)),
+            warn: Style::new().fg(Color::Rgb(0xd8, 0xb1, 0x70)),
+            error: Style::new().fg(Color::Rgb(0xd9, 0x71, 0x78)),
+            info: Style::new().fg(Color::Rgb(0x6c, 0xb6, 0xd9)),
         }
     }
-
-    fn resolve(def: PopupDef) -> Self {
-        let builtin = Self::default_builtin();
-        Self {
-            border: def.border.map(Style::from).unwrap_or(builtin.border),
-            text: def.text.map(Style::from).unwrap_or(builtin.text),
-        }
-    }
-}
-
-// ---- Global theme ----
-
-#[derive(Debug, Clone, PartialEq)]
-pub(in crate::tui) struct Theme {
-    pub tabbar: Tabbar,
-    pub popup: Popup,
-    pub finder: ComputedSectionTheme,
-    pub status: ComputedSectionTheme,
-    pub file: ComputedSectionTheme,
-    pub proxies: ComputedSectionTheme,
-    pub connections: ComputedSectionTheme,
-    pub logs: ComputedSectionTheme,
-    pub settings: ComputedSectionTheme,
-    pub srvctl: ComputedSectionTheme,
-}
-
-fn make_default_palette() -> SectionPaletteDef {
-    SectionPaletteDef {
-        border: Some(StyleDef {
-            fg: Some(Color::Rgb(0, 204, 153)),
-            bg: None,
-            bold: false,
-        }),
-        highlight: Some(StyleDef {
-            fg: None,
-            bg: Some(Color::Rgb(64, 64, 64)),
-            bold: true,
-        }),
-        text: None,
-        muted: Some(StyleDef {
-            fg: Some(Color::Rgb(128, 128, 128)),
-            bg: None,
-            bold: false,
-        }),
-        node_link: Some(StyleDef {
-            fg: Some(Color::Rgb(100, 180, 150)),
-            bg: None,
-            bold: false,
-        }),
-        node_file: Some(StyleDef {
-            fg: Some(Color::Rgb(220, 220, 220)),
-            bg: None,
-            bold: false,
-        }),
-        node_tcp: Some(StyleDef {
-            fg: Some(Color::Cyan),
-            bg: None,
-            bold: false,
-        }),
-        node_udp: Some(StyleDef {
-            fg: Some(Color::Yellow),
-            bg: None,
-            bold: false,
-        }),
-    }
-}
-
-// Finder has its own fallback so existing dialog and tab palettes do not change its appearance.
-fn make_finder_palette() -> SectionPaletteDef {
-    SectionPaletteDef {
-        text: Some(StyleDef {
-            fg: Some(Color::Rgb(198, 204, 213)),
-            bg: Some(Color::Reset),
-            ..Default::default()
-        }),
-        highlight: Some(StyleDef {
-            fg: Some(Color::Rgb(230, 233, 239)),
-            bg: Some(Color::Rgb(59, 65, 77)),
-            ..Default::default()
-        }),
-        border: Some(StyleDef {
-            fg: Some(Color::Rgb(96, 103, 115)),
-            ..Default::default()
-        }),
-        muted: Some(StyleDef {
-            fg: Some(Color::Rgb(139, 146, 158)),
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
-}
-
-fn build_default_theme() -> Theme {
-    Theme::from_file(ThemeFile::default())
 }
 
 impl Theme {
     fn from_file(file: ThemeFile) -> Self {
-        let builtin = make_default_palette();
-        let finder_builtin = make_finder_palette();
-        let empty = SectionPaletteDef::default();
+        let builtin = Self::default();
         Self {
-            tabbar: Tabbar::resolve(file.tabbar),
-            popup: Popup::resolve(file.popup),
-            finder: ComputedSectionTheme::resolve(Some(&file.finder), &empty, &finder_builtin),
-            status: ComputedSectionTheme::resolve(file.status.as_ref(), &file.default, &builtin),
-            file: ComputedSectionTheme::resolve(file.file.as_ref(), &file.default, &builtin),
-            proxies: ComputedSectionTheme::resolve(file.proxies.as_ref(), &file.default, &builtin),
-            connections: ComputedSectionTheme::resolve(
-                file.connections.as_ref(),
-                &file.default,
-                &builtin,
-            ),
-            logs: ComputedSectionTheme::resolve(file.logs.as_ref(), &file.default, &builtin),
-            settings: ComputedSectionTheme::resolve(
-                file.settings.as_ref(),
-                &file.default,
-                &builtin,
-            ),
-            srvctl: ComputedSectionTheme::resolve(file.srvctl.as_ref(), &file.default, &builtin),
+            text: file.text.map_or(builtin.text, Style::from),
+            muted: file.muted.map_or(builtin.muted, Style::from),
+            accent: file.accent.map_or(builtin.accent, Style::from),
+            border: file.border.map_or(builtin.border, Style::from),
+            selection: file.selection.map_or(builtin.selection, Style::from),
+            ok: file.ok.map_or(builtin.ok, Style::from),
+            warn: file.warn.map_or(builtin.warn, Style::from),
+            error: file.error.map_or(builtin.error, Style::from),
+            info: file.info.map_or(builtin.info, Style::from),
+        }
+    }
+
+    pub fn delay_style(&self, delay_ms: u64) -> Style {
+        match delay_ms {
+            1..=250 => self.ok,
+            251..=600 => self.warn,
+            0 | 601.. => self.error,
+        }
+    }
+
+    pub fn log_level_style(&self, level: &str) -> Style {
+        if level.eq_ignore_ascii_case("error")
+            || level.eq_ignore_ascii_case("err")
+            || level.eq_ignore_ascii_case("fatal")
+            || level.eq_ignore_ascii_case("panic")
+        {
+            self.error
+        } else if level.eq_ignore_ascii_case("warning") || level.eq_ignore_ascii_case("warn") {
+            self.warn
+        } else if level.eq_ignore_ascii_case("info") {
+            self.info
+        } else if level.eq_ignore_ascii_case("debug") || level.eq_ignore_ascii_case("trace") {
+            self.muted
+        } else {
+            self.text
         }
     }
 }
 
 static GLOBAL_THEME: OnceLock<Theme> = OnceLock::new();
 
-fn parse_theme_for_core(
-    mut value: serde_yml::Mapping,
-    core: crate::config::CoreType,
-) -> anyhow::Result<Theme> {
-    use crate::config::CoreType;
-
-    let other = CoreType::ALL[1 - core.index()];
-    value.remove(other.as_str());
-    if let Some(core_section) = value.remove(core.as_str()) {
-        let serde_yml::Value::Mapping(core_map) = core_section else {
-            anyhow::bail!("theme section '{}' must be a YAML mapping", core.as_str());
-        };
-        for (k, v) in core_map {
-            value.insert(k, v);
-        }
-    }
-
-    let theme_file: ThemeFile = serde_yml::from_value(serde_yml::Value::Mapping(value))?;
-    Ok(Theme::from_file(theme_file))
+fn parse_theme(raw: &str) -> anyhow::Result<Theme> {
+    let file = serde_yml::from_str::<Option<ThemeFile>>(raw)?.unwrap_or_default();
+    Ok(Theme::from_file(file))
 }
 
 fn load_theme(path: &std::path::Path) -> anyhow::Result<Theme> {
-    let file = std::fs::File::open(path)?;
-    let value = serde_yml::from_reader::<_, Option<serde_yml::Mapping>>(file)?.unwrap_or_default();
-    parse_theme_for_core(value, crate::config::CONFIG.current_core())
+    let raw = std::fs::read_to_string(path)?;
+    parse_theme(&raw)
 }
 
 impl Theme {
     pub fn get() -> &'static Theme {
-        GLOBAL_THEME.get_or_init(build_default_theme)
+        GLOBAL_THEME.get_or_init(Theme::default)
     }
 
     pub fn load() -> anyhow::Result<()> {
@@ -321,7 +163,8 @@ impl Theme {
             return Ok(());
         }
         let theme = load_theme(&path)
-            .with_context(|| format!("failed to load theme at {}", path.display()))?;
+            .with_context(|| format!("failed to load theme at {}", path.display()))
+            .map_err(crate::config::mark_config_error)?;
         let _ = GLOBAL_THEME.set(theme);
         Ok(())
     }
@@ -332,71 +175,129 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::CoreType;
 
     #[test]
-    fn style_def_to_style_converts() {
-        let def = StyleDef {
-            fg: Some(Color::Red),
-            bg: Some(Color::Blue),
-            bold: true,
-        };
+    fn style_def_to_style_converts_colors_and_modifiers() {
+        let def: StyleDef = serde_yml::from_str(
+            r##"{ fg: "#ff5555", bg: "blue", bold: true, dim: true, italic: true, underline: true, reversed: true }"##,
+        )
+        .unwrap();
         let style: Style = def.into();
-        assert_eq!(style.fg, Some(Color::Red));
+        assert_eq!(style.fg, Some(Color::Rgb(0xff, 0x55, 0x55)));
         assert_eq!(style.bg, Some(Color::Blue));
-        assert!(style.add_modifier.contains(Modifier::BOLD));
+        assert!(style.add_modifier.contains(
+            Modifier::BOLD
+                | Modifier::DIM
+                | Modifier::ITALIC
+                | Modifier::UNDERLINED
+                | Modifier::REVERSED
+        ));
     }
 
     #[test]
-    fn partial_theme_file_preserves_builtin_defaults_and_applies_overrides() {
+    fn empty_or_partial_theme_file_preserves_builtin_defaults_and_applies_overrides() {
+        assert_eq!(parse_theme("").unwrap(), Theme::default());
+        assert_eq!(parse_theme("# comment only\n").unwrap(), Theme::default());
+
         let yaml = r##"
-connections:
-  border: { fg: "#00ff00" }
-file:
-  border: { fg: "#112233" }
-proxies:
-  node_link: { fg: "#123456" }
+accent: { fg: "#ff79c6", bold: true }
+border: { fg: "magenta" }
+text: {}
 "##;
-        let file: ThemeFile = serde_yml::from_str(yaml).unwrap();
-        let theme = Theme::from_file(file);
-        let builtin = build_default_theme();
+        let theme = parse_theme(yaml).unwrap();
+        let builtin = Theme::default();
 
-        // Omitted tabbar, popup, finder, and untouched fields retain built-in defaults!
-        assert_eq!(theme.tabbar, builtin.tabbar);
-        assert_eq!(theme.popup, builtin.popup);
-        assert_eq!(theme.finder, builtin.finder);
-        assert_eq!(theme.logs, builtin.logs);
-
-        assert_eq!(theme.connections.border.fg, Some(Color::Rgb(0, 255, 0)));
-        assert_eq!(theme.connections.highlight, builtin.connections.highlight);
-
-        assert_eq!(theme.file.border.fg, Some(Color::Rgb(0x11, 0x22, 0x33)));
         assert_eq!(
-            theme.proxies.node_link.fg,
-            Some(Color::Rgb(0x12, 0x34, 0x56))
+            theme.accent,
+            Style::new()
+                .fg(Color::Rgb(0xff, 0x79, 0xc6))
+                .add_modifier(Modifier::BOLD)
         );
-        assert_eq!(theme.proxies.node_file, builtin.proxies.node_file);
-        assert_eq!(theme.proxies.node_tcp, builtin.proxies.node_tcp);
-        assert_eq!(theme.proxies.node_udp, builtin.proxies.node_udp);
+        assert_eq!(theme.border, Style::new().fg(Color::Magenta));
+        assert_eq!(theme.text, Style::new());
+        assert_eq!(theme.muted, builtin.muted);
+        assert_eq!(theme.selection, builtin.selection);
+        assert_eq!(theme.ok, builtin.ok);
+        assert_eq!(theme.warn, builtin.warn);
+        assert_eq!(theme.error, builtin.error);
+        assert_eq!(theme.info, builtin.info);
     }
 
     #[test]
-    fn rejects_unknown_fields_and_non_mapping_core_sections() {
-        assert!(serde_yml::from_str::<ThemeFile>("unknown_section: {}").is_err());
-        assert!(serde_yml::from_str::<ThemeFile>("default:\n  title: { fg: red }\n").is_err());
-        assert!(
-            serde_yml::from_str::<ThemeFile>("default:\n  bogus_style: { fg: red }\n").is_err()
-        );
+    fn rejects_unknown_and_legacy_section_fields() {
+        for invalid in [
+            "unknown_token: {}",
+            "preset: ansi",
+            "default:\n  border: { fg: cyan }\n",
+            "tabbar:\n  text: { fg: cyan }\n",
+            "popup:\n  border: { fg: cyan }\n",
+            "finder:\n  text: { fg: white }\n",
+            "proxies:\n  border: { fg: cyan }\n",
+            "mihomo:\n  border: { fg: cyan }\n",
+            "sing-box:\n  border: { fg: cyan }\n",
+            "accent:\n  unknown_modifier: true\n",
+        ] {
+            assert!(
+                parse_theme(invalid).is_err(),
+                "expected error for: {invalid}"
+            );
+        }
+    }
 
-        let bad_core: serde_yml::Mapping = serde_yml::from_str("mihomo: 123\n").unwrap();
-        assert!(parse_theme_for_core(bad_core, CoreType::Mihomo).is_err());
+    #[test]
+    fn delay_and_log_level_styles_map_to_semantic_tokens() {
+        let theme = Theme::default();
+        assert_eq!(theme.delay_style(0), theme.error);
+        assert_eq!(theme.delay_style(1), theme.ok);
+        assert_eq!(theme.delay_style(250), theme.ok);
+        assert_eq!(theme.delay_style(251), theme.warn);
+        assert_eq!(theme.delay_style(600), theme.warn);
+        assert_eq!(theme.delay_style(601), theme.error);
+
+        assert_eq!(theme.log_level_style("error"), theme.error);
+        assert_eq!(theme.log_level_style("FATAL"), theme.error);
+        assert_eq!(theme.log_level_style("warning"), theme.warn);
+        assert_eq!(theme.log_level_style("WARN"), theme.warn);
+        assert_eq!(theme.log_level_style("info"), theme.info);
+        assert_eq!(theme.log_level_style("debug"), theme.muted);
+        assert_eq!(theme.log_level_style("trace"), theme.muted);
+        assert_eq!(theme.log_level_style("custom"), theme.text);
     }
 
     #[test]
     fn reference_default_theme_yaml_matches_builtin_default_theme() {
-        let raw = include_str!("../../contrib/default_configs/default_theme.yaml");
-        let mapping: serde_yml::Mapping = serde_yml::from_str(raw).unwrap();
-        let parsed = parse_theme_for_core(mapping, CoreType::Mihomo).unwrap();
-        assert_eq!(parsed, build_default_theme());
+        let raw = include_str!("../../contrib/themes/default.yaml");
+        let parsed = parse_theme(raw).unwrap();
+        assert_eq!(parsed, Theme::default());
+    }
+
+    #[test]
+    fn all_bundled_themes_in_contrib_parse_cleanly() {
+        let themes_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("contrib/themes");
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&themes_dir).unwrap() {
+            let path = entry.unwrap().path();
+            assert_eq!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("yaml"),
+                "unexpected non-yaml file in contrib/themes: {}",
+                path.display()
+            );
+            load_theme(&path)
+                .unwrap_or_else(|e| panic!("failed to parse {}: {e:#}", path.display()));
+            names.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+        }
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "ansi.yaml",
+                "catppuccin_latte.yaml",
+                "classic.yaml",
+                "default.yaml",
+                "dracula.yaml",
+                "gruvbox_dark.yaml",
+            ]
+        );
     }
 }

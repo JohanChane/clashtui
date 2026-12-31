@@ -25,7 +25,7 @@ mod runtime {
     use std::ptr;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
-    const POLL_WAIT_TUN_MS: c_int = 50;
+    const POLL_WAIT_TUN_MS: u16 = 50;
 
     static TERM_SIGNAL: AtomicI32 = AtomicI32::new(0);
     static HUP_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -66,7 +66,6 @@ mod runtime {
         };
         WAKE_WRITE_FD.store(wake_write.as_raw_fd(), Ordering::Release);
         let _wake_guard = WakeFdGuard;
-        let wake_read_fd = wake_read.as_raw_fd();
 
         install_signal_handlers();
 
@@ -85,7 +84,7 @@ mod runtime {
         let child_pid = child.id() as libc::pid_t;
 
         loop {
-            crate::command::drain_wake_fd(wake_read_fd);
+            crate::command::drain_wake_pipe(&wake_read);
 
             let term = TERM_SIGNAL.load(Ordering::Acquire);
             if term != 0 {
@@ -145,12 +144,12 @@ mod runtime {
                 false
             };
 
-            let timeout_ms = if waiting_for_tun {
-                POLL_WAIT_TUN_MS
+            let timeout = if waiting_for_tun {
+                nix::poll::PollTimeout::from(POLL_WAIT_TUN_MS)
             } else {
-                -1
+                nix::poll::PollTimeout::NONE
             };
-            let _ = crate::command::poll_wake_fd(wake_read_fd, timeout_ms);
+            let _ = crate::command::poll_wake_pipe(&wake_read, timeout);
         }
     }
 
@@ -172,11 +171,10 @@ mod runtime {
     }
 
     fn forward_signal(pid: libc::pid_t, sig: c_int) {
-        if pid > 0 {
-            // SAFETY: `pid > 0` targets only the spawned sing-box child process.
-            unsafe {
-                libc::kill(pid, sig);
-            }
+        if pid > 0
+            && let Ok(signal) = nix::sys::signal::Signal::try_from(sig)
+        {
+            let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal);
         }
     }
 
@@ -257,49 +255,17 @@ mod runtime {
     // ── Network interface probe ───────────────────────────────────────────
 
     pub(super) fn has_interface_addr(targets: &[IpAddr]) -> bool {
-        let mut head: *mut libc::ifaddrs = ptr::null_mut();
-        // SAFETY: `head` is a valid out-pointer and freed via `freeifaddrs` on success.
-        if unsafe { libc::getifaddrs(&raw mut head) } != 0 || head.is_null() {
+        let Ok(addrs) = nix::ifaddrs::getifaddrs() else {
             return false;
-        }
-
-        let mut found = false;
-        let mut cur = head;
-        while !cur.is_null() {
-            // SAFETY: `cur` walks the valid linked list returned by `getifaddrs`.
-            let ifa = unsafe { &*cur };
-            if !ifa.ifa_addr.is_null() {
-                // SAFETY: `ifa_addr` is non-null and its family matches the cast struct.
-                let ip = unsafe {
-                    match i32::from((*ifa.ifa_addr).sa_family) {
-                        libc::AF_INET => {
-                            let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
-                            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
-                                sin.sin_addr.s_addr,
-                            ))))
-                        }
-                        libc::AF_INET6 => {
-                            let sin6 = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
-                            Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)))
-                        }
-                        _ => None,
-                    }
-                };
-                if let Some(ip) = ip
-                    && targets.contains(&ip)
-                {
-                    found = true;
-                    break;
-                }
-            }
-            cur = ifa.ifa_next;
-        }
-
-        // SAFETY: `head` was allocated by `getifaddrs`.
-        unsafe {
-            libc::freeifaddrs(head);
-        }
-        found
+        };
+        addrs.into_iter().any(|ifa| {
+            let ip = ifa.address.and_then(|addr| {
+                addr.as_sockaddr_in()
+                    .map(|sin| IpAddr::V4(sin.ip()))
+                    .or_else(|| addr.as_sockaddr_in6().map(|sin6| IpAddr::V6(sin6.ip())))
+            });
+            ip.is_some_and(|ip| targets.contains(&ip))
+        })
     }
 
     // ── macOS SystemConfiguration FFI ─────────────────────────────────────
@@ -770,7 +736,7 @@ mod tests {
     #[test]
     fn repo_singbox_template_and_no_tun_override_behave_as_expected() {
         let tpl: Value = serde_json::from_str(include_str!(
-            "../contrib/templates/sing-box/tun_common_tpl.json"
+            "../contrib/templates/sing-box/v1.12-tun_common_tpl.json"
         ))
         .unwrap();
         assert_eq!(

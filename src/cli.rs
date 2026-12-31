@@ -6,8 +6,7 @@ pub use handler::handle_cli;
 #[derive(clap::Parser)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 #[command(
-    version = utils::PKG_VERSION,
-    long_version = utils::FULL_VERSION,
+    version = utils::VERSION,
     about,
     after_help=concat!("If you have any question or suggestion, please visit ", env!("CARGO_PKG_REPOSITORY"))
 )]
@@ -184,6 +183,17 @@ pub(crate) enum ServiceCommand {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn short_and_long_version_flags_output_unified_build_version() {
+        use clap::CommandFactory;
+        let cmd = Cmds::command();
+        let short = cmd.render_version();
+        let long = cmd.render_long_version();
+        let expected = format!("{} {}\n", utils::PKG_NAME, utils::VERSION);
+        assert_eq!(short, expected);
+        assert_eq!(long, expected);
+    }
 
     #[test]
     fn config_dir_accepts_space_and_equals_without_breaking_completion_flag() {

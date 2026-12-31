@@ -2,10 +2,10 @@
 
 ## Branch Management
 
-| Branch  | Purpose               |
-| ------- | --------------------- |
-| `main`  | Main branch, stable   |
-| `dev`   | Development branch    |
+| Branch | Purpose                                                    |
+| ------ | ---------------------------------------------------------- |
+| `main` | Stable releases (`vX.Y.Z`)                                 |
+| `dev`  | Daily development and pre-releases (`alpha`, `beta`, `rc`) |
 
 ## Branch Naming Convention
 
@@ -93,6 +93,22 @@ Update the CHANGELOG **when releasing a new version**. Before tagging a release,
 | `Security`   | Security fixes           |
 
 Do not modify CHANGELOG in daily commits — only update it at release time. Since commit messages follow Conventional Commits, tools like [git-cliff](https://github.com/orhun/git-cliff) can auto-generate the changelog.
+
+## Release Process
+
+| Release Type | Branch | Tag Format | Merge to `main`? |
+| ------------ | ------ | ---------- | ---------------- |
+| Pre-release  | `dev`  | `vX.Y.Z-alpha.N` / `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` | **No** |
+| Stable       | `main` | `vX.Y.Z` | **Yes** (`dev` → `main` right before tagging) |
+
+Only merge `dev` into `main` when publishing a **stable** `vX.Y.Z` release. Keeping pre-releases on `dev` ensures the default `main` landing page (`README.md` and `docs/`) always matches the latest stable release served by `/releases/latest`.
+
+### Steps
+
+1. Branch `chore/release-v<version>` from `dev`, set `Cargo.toml` `version` to `<version>` (must match the tag without `v`), sync `Cargo.lock`, and add `## [<version>] - YYYY-MM-DD` to `CHANGELOG.md`.
+2. Verify locally (`sh .githooks/pre-commit`, `sh .githooks/pre-push`, `cargo test --locked --all-features`) and commit as `chore(release): prepare v<version>`.
+3. Merge into `dev` and push `dev`. For a **stable** release, also merge `dev` into `main` and push `main`.
+4. Create an annotated tag (`git tag -a v<version> -m "Release v<version>"`) on `dev` (pre-release) or `main` (stable) and push the tag to trigger `.github/workflows/release.yml`.
 
 ## Git Hooks
 

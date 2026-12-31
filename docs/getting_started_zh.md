@@ -89,6 +89,10 @@ file:
   - 启动时拒绝同作用域内、以及 `app` 与任意页面之间的重复完整序列或“单键与双键前缀重叠”（如 `d` 与 `dd`），报错会指明双方作用域、按键和动作；不同页面间可复用按键，多键序列可共享前缀（如 `gg` 与 `ge`）。
   - 按终端上报的字符和修饰键匹配，不换算键盘布局（`<S-1>`、`1`、`!` 互不覆盖）。Linux / macOS 精确匹配（支持 Kitty 键盘消歧协议；传统终端可能无法区分 `Ctrl+i` 与 `Tab`、`Ctrl+m` 与 `Enter`）。Windows 原生输入对仅带 Shift 的非空白、非控制字符先做精确匹配（显式 `action: null` 同样阻止回退，无有效同首键分支的解绑双键也不会弹出 Which），未定义时才去掉 Shift 重试（如 `Char('?') + Shift` 可匹配 `?`，`Char('/') + Shift` 只匹配 `/` 而不会猜成 `?`）。详见[按键事件与冲突检测设计](feature_design/keymap_zh.md)。
 
+### 自定义主题（`theme.yaml`）
+
+可将 [`contrib/themes/`](../contrib/themes/) 中的任意预设（`default.yaml`、`ansi.yaml`、`classic.yaml`、`dracula.yaml`、`gruvbox_dark.yaml`、`catppuccin_latte.yaml`）复制为 `CONFIG_ROOT/theme.yaml`，也可只填写需要覆盖的平铺语义字段（`text`、`muted`、`accent`、`border`、`selection`、`ok`、`warn`、`error`、`info`，未填写项自动继承内置默认值）。修改后重启 `clashtui` 生效。
+
 ## 命令行模式
 
 无需进入 TUI，适合脚本与 `cron` 定时任务（完整参数及 `--generate-shell-completion` 补全生成见 `clashtui --help`）：
@@ -121,24 +125,24 @@ clashtui service reload                              # 重载运行中服务的�
 
 ```sh
 # Linux / macOS：升级 ClashTui 与已安装的核心（用户模式无需 sudo -v）
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade -y
 
 # 仅升级 ClashTui，保留现有核心二进制
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --no-core-upgrade -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade --no-core-upgrade -y
 
 # 升级到含预发布版在内的最新 release
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --upgrade --prerelease -y
+sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install) --upgrade --prerelease -y
 ```
 
 ```powershell
 # Windows：升级 ClashTui 与已安装的核心（自定义目录加 -InstallDir 'D:\Tools\ClashTui'）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -y"
 
 # 仅升级 ClashTui，保留现有核心二进制
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -NoCoreUpgrade -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -NoCoreUpgrade -y"
 
 # 升级到含预发布版在内的最新 release
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -Upgrade -Prerelease -y"
+iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
 - **自动识别**：未传 `--is-user` 或 `--core` / `-Core` 时，脚本自动沿用唯一的 Unix 系统/用户安装目录（两处同时存在时需传 `--is-user` 指定用户目录）或 Windows 默认的 `%LOCALAPPDATA%\ClashTui`（自定义目录需传 `-InstallDir`，若 `config.yaml` 指向其他目录则预检直接报错退出），并只升级其中已安装的核心。
@@ -153,12 +157,12 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 ```sh
 # Linux / macOS（用户模式无需 sudo -v）
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) --reset-config -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --reset-config -y
 ```
 
 ```powershell
 # Windows（自定义目录加 -InstallDir 'D:\Tools\ClashTui'）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -ResetConfig -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -ResetConfig -y"
 ```
 
 被覆盖的内置脚本和被重置的配置文件若内容有变，会先备份为 `<文件名>.bak.N`（内容相同不重复备份）。`profiles/`、`templates/`、`template_proxy_providers.yaml`、`clashtui.db`、`keymap.yaml` 与 `theme.yaml` 不会被覆盖。
@@ -169,19 +173,19 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 ```sh
 # Linux / macOS（用户模式无需 sudo -v；系统与用户目录同时安装过时，加 --is-user 指定卸载用户目录）
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install) -u -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) -u -y
 ```
 
 ```powershell
 # Windows（已注册核心服务时需以管理员身份运行 PowerShell；自定义目录加 -InstallDir）
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/main/installs/install.ps1)} -u -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -u -y"
 ```
 
 ### 本地仓库与进阶参数
 
 在克隆的本地仓库中可直接运行 `bash installs/install [OPTIONS]` 或 `.\installs\install.ps1 [OPTIONS]`（完整说明见 `--help` / `-Help`）：
 
-- **`contrib` 资源选择顺序**：`--contrib-dir <PATH>` / `-ContribDir <PATH>`（须含 `scripts/`、`default_configs/`、`templates/`，缺失或不完整直接报错不回退） → 脚本同级 `./contrib` 或上级 `../contrib`（仅默认 `latest` 且未传 `--prerelease` 时生效） → 对应 release 的 `contrib.tar.gz`。
+- **`contrib` 资源获取**：默认从对应 release 标签下载 `contrib.tar.gz`；显式传入 `--contrib-dir <PATH>` / `-ContribDir <PATH>`（须含 `scripts/`、`default_configs/`、`templates/`，缺失或不完整直接报错不回退）时才使用本地 `contrib` 目录。
 - **服务管理器与仓库指定**：Unix 可用 `--service-controller auto-detect|systemd|openrc|launchd` 指定服务后端（OpenRC 用户服务写入 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`，无需 `sudo`）；`--repo <owner/repo>` / `-Repo <owner/repo>` 可更换 ClashTui 下载仓库。
 
 ## 订阅（Profile）类型
@@ -190,7 +194,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/m
 
 1. **File**：直接引用本地 YAML（Mihomo）或 JSON（sing-box）配置文件。
 2. **URL**：关联远程订阅链接，更新时同步拉取其引用的 `proxy-providers` 资源。
-3. **Template**：用模板定义 DNS、路由和入站骨架（`mihomo/templates/` 内置 `generic_tpl.yaml`、`generic_tpl_with_filter.yaml`；`sing-box/templates/` 内置 1.14+ `tun_common_tpl.json`、`tun_bypass_tpl.json`），结合 `template_proxy_providers.yaml` 中的订阅地址，将 `${PPG.分组名}` 等占位符自动展开为完整配置。
+3. **Template**：用模板定义 DNS、路由和入站骨架（`mihomo/templates/` 内置 `generic_tpl.yaml`、`generic_tpl_with_filter.yaml`、`generic_tpl_with_all.yaml`、`generic_tpl_with_ruleset.yaml`；`sing-box/templates/` 内置 1.12+ `v1.12-tun_common_tpl.json`、`v1.12-tun_bypass_tpl.json`），结合 `template_proxy_providers.yaml` 中的订阅地址，将 `${PPG.分组名}` 等占位符自动展开为完整配置。
 
 ## 配置文件参考
 

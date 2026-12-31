@@ -1,7 +1,7 @@
 [package]
 name = "clashtui"
 # General release configuration
-version = "0.3.2"
+version = "0.3.2-beta.1"
 edition = "2024"
 description = "A Clash/sing-box TUI application"
 license = "MIT OR Apache-2.0"
@@ -62,7 +62,14 @@ tungstenite = { version = "0.29", default-features = false, features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.31", default-features = false, features = ["user", "fs"] }
+nix = { version = "0.31", default-features = false, features = [
+    "fs",
+    "net",
+    "poll",
+    "signal",
+    "term",
+    "user",
+] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

@@ -6,7 +6,7 @@ Maintaining cross-platform external integrations directly in Rust (`systemd`/`op
 1. **High maintenance cost in Rust**: Divergent OS tools, privilege models, desktop environments, and output formats lead to brittle `#[cfg]` branches and compile-time service features.
 2. **Limited user adaptability**: Hardcoded commands cannot easily adapt to headless SSH servers, terminal workflows (`nvim`, `yazi`), or custom service supervisors.
 
-**Design decision**: Delegate platform-specific operations to `scripts.json` and external scripts (Shell / PowerShell) under the config directory. The installer writes the platform- and `scope`-specific `scripts.json` at install time (`core_service` in `config.yaml` keeps only `service_name`), while Rust stays a **platform-neutral process runner and action protocol layer**. This keeps Rust simple and lets users customize commands or extend the `CoreSrvCtl` menu directly. For user configuration see [script guide (中文)](../script/overview_zh.md); for thread and channel architecture see [framework docs (中文)](../framework/README_ZH.md).
+**Design decision**: Delegate platform-specific operations to `scripts.json` and external scripts (Shell / PowerShell) under the config directory. The installer writes the platform- and `scope`-specific `scripts.json` at install time (`core_service` in `config.yaml` keeps only `service_name`), while Rust stays a **platform-neutral process runner and action protocol layer**. This keeps Rust simple and lets users customize commands or extend the `CoreSrvCtl` menu directly. For user configuration see [script guide](../script/overview_en.md); for thread and channel architecture see [framework docs](../framework/README.md).
 
 ## Core Mechanisms
 
