@@ -444,10 +444,7 @@ impl TerminalState {
     fn capture() -> std::io::Result<Self> {
         #[cfg(unix)]
         {
-            let mut state = unsafe { std::mem::zeroed::<libc::termios>() };
-            if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut state) } == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
+            let state = libc::termios::from(nix::sys::termios::tcgetattr(std::io::stdin())?);
             Ok(Self { state })
         }
         #[cfg(windows)]
@@ -470,8 +467,13 @@ impl TerminalState {
 
     fn restore(&self) -> std::io::Result<()> {
         #[cfg(unix)]
-        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.state) } == -1 {
-            return Err(std::io::Error::last_os_error());
+        {
+            let termios = nix::sys::termios::Termios::from(self.state);
+            nix::sys::termios::tcsetattr(
+                std::io::stdin(),
+                nix::sys::termios::SetArg::TCSANOW,
+                &termios,
+            )?;
         }
         #[cfg(windows)]
         for (handle, mode) in &self.modes {
@@ -698,7 +700,10 @@ impl Coordinator {
             || raw_mode::restore().and_then(|()| TerminalState::capture()),
             TerminalState::restore,
             raw_mode::setup,
-            || unsafe { libc::raise(libc::SIGSTOP) },
+            || {
+                nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP)
+                    .map_err(std::io::Error::from)
+            },
         )
         .await
     }
@@ -710,7 +715,7 @@ impl Coordinator {
         restore_and_capture: impl FnOnce() -> std::io::Result<S>,
         restore_modes: impl Fn(&S) -> std::io::Result<()>,
         setup_raw: impl Fn() -> std::io::Result<()>,
-        stop: impl FnOnce() -> libc::c_int,
+        stop: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<()> {
         if self.closed.load(Ordering::Acquire)
             || self.external.load(Ordering::Acquire)
@@ -758,16 +763,14 @@ impl Coordinator {
             restore_modes,
             setup_raw,
         };
-        let stop_rc = stop();
+        let stop_res = stop();
         self.external.store(false, Ordering::SeqCst);
         let captured = guard.state.take().unwrap();
         let modes = (guard.restore_modes)(&captured);
         let setup = (guard.setup_raw)();
         drop(guard);
         input.resume();
-        if stop_rc != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
+        stop_res?;
         modes.context("Failed to restore terminal modes")?;
         setup.context("Failed to restore TUI terminal")?;
         Ok(())
@@ -834,60 +837,51 @@ fn should_pause<T>(
 
 #[cfg(unix)]
 fn wait_for_enter(cancel: &CancelToken) -> Result<()> {
-    use std::io::{self, IsTerminal};
-    if !io::stdin().is_terminal() {
+    use nix::{
+        errno::Errno,
+        fcntl::{FcntlArg, OFlag, fcntl},
+        poll::{PollFd, PollFlags, PollTimeout, poll},
+        unistd::read,
+    };
+    use std::{
+        io::{self, IsTerminal},
+        os::fd::AsFd,
+    };
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
         return Ok(());
     }
     // Ctrl-C can flush tty input after poll reports readiness. Keep the read
     // nonblocking so cancellation cannot get stuck in that gap.
-    struct RestoreFlags(libc::c_int);
+    struct RestoreFlags(OFlag);
     impl Drop for RestoreFlags {
         fn drop(&mut self) {
-            unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, self.0) };
+            let _ = fcntl(io::stdin(), FcntlArg::F_SETFL(self.0));
         }
     }
-    let flags = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFL) };
-    if flags < 0
-        || unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-    {
-        return Err(io::Error::last_os_error().into());
-    }
+    let flags = OFlag::from_bits_retain(fcntl(&stdin, FcntlArg::F_GETFL)?);
+    fcntl(&stdin, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
     let _restore = RestoreFlags(flags);
     while !cancel.is_cancelled() {
-        let mut pfd = libc::pollfd {
-            fd: libc::STDIN_FILENO,
-            events: libc::POLLIN,
-            revents: 0,
+        let mut pfds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+        let ready = match poll(&mut pfds, PollTimeout::from(50u8)) {
+            Ok(ready) => ready,
+            Err(Errno::EINTR) => continue,
+            Err(err) => return Err(io::Error::from(err).into()),
         };
-        let ready = unsafe { libc::poll(&mut pfd, 1, 50) };
-        if ready < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error.into());
-        }
         if ready == 0 {
             continue;
         }
-        if pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+        let revents = pfds[0].revents().unwrap_or(PollFlags::POLLIN);
+        if revents.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR) {
             let mut buffer = [0u8; 256];
-            let count =
-                unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
-            if count == 0 {
-                return Ok(());
-            }
-            if count < 0 {
-                let error = io::Error::last_os_error();
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                ) {
-                    continue;
-                }
-                return Err(error.into());
-            }
-            if buffer[..count as usize]
+            let count = match read(&stdin, &mut buffer) {
+                Ok(0) => return Ok(()),
+                Ok(count) => count,
+                Err(Errno::EINTR | Errno::EAGAIN) => continue,
+                Err(err) => return Err(io::Error::from(err).into()),
+            };
+            if buffer[..count]
                 .iter()
                 .any(|byte| matches!(byte, b'\n' | b'\r'))
             {
@@ -1191,15 +1185,16 @@ mod tests {
                     |()| Ok(()),
                     || Ok(()),
                     || {
+                        use nix::sys::signal::{Signal, raise};
                         suspended = true;
                         assert!(
                             ext_in_stop.load(Ordering::Acquire),
                             "external flag must be set while process is suspended"
                         );
-                        assert_eq!(unsafe { libc::raise(libc::SIGCONT) }, 0);
-                        assert_eq!(unsafe { libc::raise(libc::SIGTSTP) }, 0);
+                        raise(Signal::SIGCONT).unwrap();
+                        raise(Signal::SIGTSTP).unwrap();
                         std::thread::sleep(Duration::from_millis(20));
-                        0
+                        Ok(())
                     },
                 )
                 .await
@@ -1216,7 +1211,7 @@ mod tests {
             );
 
             // Subsequent SIGTSTP while back in TUI ownership emits SignalEvent::Suspend normally.
-            assert_eq!(unsafe { libc::raise(libc::SIGTSTP) }, 0);
+            nix::sys::signal::raise(nix::sys::signal::Signal::SIGTSTP).unwrap();
             let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
                 .await
                 .expect("SIGTSTP should emit after resume")

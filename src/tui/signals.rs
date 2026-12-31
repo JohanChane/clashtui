@@ -166,14 +166,15 @@ mod tests {
             .unwrap();
 
             // 1. SIGTSTP and SIGCONT during TUI ownership emit SignalEvent without cancelling commands.
-            assert_eq!(unsafe { libc::raise(libc::SIGTSTP) }, 0);
+            use nix::sys::signal::{Signal, raise};
+            raise(Signal::SIGTSTP).unwrap();
             let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
                 .await
                 .expect("SIGTSTP should emit immediately")
                 .unwrap();
             assert!(matches!(msg, UiMsg::Signal(SignalEvent::Suspend)));
 
-            assert_eq!(unsafe { libc::raise(libc::SIGCONT) }, 0);
+            raise(Signal::SIGCONT).unwrap();
             let msg = tokio::time::timeout(Duration::from_millis(500), rx.recv())
                 .await
                 .expect("SIGCONT should emit immediately")
@@ -183,8 +184,8 @@ mod tests {
 
             // 2. SIGTSTP / SIGCONT while external terminal lease is active must NOT trigger TUI events.
             external.store(true, Ordering::Release);
-            assert_eq!(unsafe { libc::raise(libc::SIGTSTP) }, 0);
-            assert_eq!(unsafe { libc::raise(libc::SIGCONT) }, 0);
+            raise(Signal::SIGTSTP).unwrap();
+            raise(Signal::SIGCONT).unwrap();
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert!(rx.try_recv().is_none());
             external.store(false, Ordering::Release);

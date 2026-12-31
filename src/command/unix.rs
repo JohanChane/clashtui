@@ -14,15 +14,16 @@ use std::{
 
 use super::{CommandSpec, Input, ProcessOutputMode};
 
-pub trait Pipe: io::Read + std::os::fd::AsRawFd {}
-impl<T: io::Read + std::os::fd::AsRawFd> Pipe for T {}
+pub trait Pipe: io::Read + std::os::fd::AsFd + std::os::fd::AsRawFd {}
+impl<T: io::Read + std::os::fd::AsFd + std::os::fd::AsRawFd> Pipe for T {}
 
-pub fn prepare_pipe(pipe: &impl std::os::fd::AsRawFd) -> io::Result<()> {
-    let fd = pipe.as_raw_fd();
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
+pub fn prepare_pipe(pipe: &impl std::os::fd::AsFd) -> io::Result<()> {
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    let flags = fcntl(pipe, FcntlArg::F_GETFL)?;
+    fcntl(
+        pipe,
+        FcntlArg::F_SETFL(OFlag::from_bits_retain(flags) | OFlag::O_NONBLOCK),
+    )?;
     Ok(())
 }
 
@@ -111,55 +112,56 @@ impl Drop for SpawnedProcess {
 }
 
 struct ProcessGroup {
-    pid: libc::pid_t,
-    previous_foreground: Option<libc::pid_t>,
+    pid: nix::unistd::Pid,
+    previous_foreground: Option<nix::unistd::Pid>,
     terminated: bool,
 }
 
 impl ProcessGroup {
     fn attach(child: &Child, foreground: bool) -> Result<Self> {
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::{Pid, tcgetpgrp},
+        };
         let mut group = Self {
-            pid: child.id() as libc::pid_t,
+            pid: Pid::from_raw(child.id() as libc::pid_t),
             previous_foreground: None,
             terminated: false,
         };
-        if foreground && io::stdin().is_terminal() {
-            let previous = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) };
-            if previous >= 0 {
-                set_foreground(group.pid)
-                    .context("Failed to give command the foreground terminal")?;
-                group.previous_foreground = Some(previous);
-                // A child may have attempted a terminal read before tcsetpgrp.
-                unsafe {
-                    libc::kill(-group.pid, libc::SIGCONT);
-                }
-            }
+        if foreground
+            && io::stdin().is_terminal()
+            && let Ok(previous) = tcgetpgrp(io::stdin())
+        {
+            set_foreground(group.pid).context("Failed to give command the foreground terminal")?;
+            group.previous_foreground = Some(previous);
+            // A child may have attempted a terminal read before tcsetpgrp.
+            let _ = kill(Pid::from_raw(-group.pid.as_raw()), Signal::SIGCONT);
         }
         Ok(group)
     }
 
     fn terminate(&mut self) {
+        use nix::{
+            errno::Errno,
+            sys::signal::{Signal, kill},
+            unistd::Pid,
+        };
         if self.terminated {
             return;
         }
         self.terminated = true;
-        let term_res = unsafe {
-            // SIGTERM lets sudo relay cancellation to its privileged command.
-            libc::kill(-self.pid, libc::SIGTERM)
-        };
-        if term_res == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        let pgid = Pid::from_raw(-self.pid.as_raw());
+        // SIGTERM lets sudo relay cancellation to its privileged command.
+        if kill(pgid, Signal::SIGTERM) == Err(Errno::ESRCH) {
             return;
         }
         for _ in 0..10 {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            let alive = unsafe { libc::kill(-self.pid, 0) };
-            if alive == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            if kill(pgid, None) == Err(Errno::ESRCH) {
                 return;
             }
         }
-        unsafe {
-            libc::kill(-self.pid, libc::SIGKILL);
-        }
+        let _ = kill(pgid, Signal::SIGKILL);
     }
 
     fn keep_children(&mut self) -> Result<()> {
@@ -178,21 +180,18 @@ impl Drop for ProcessGroup {
     }
 }
 
-fn set_foreground(group: libc::pid_t) -> io::Result<()> {
-    unsafe {
-        let mut blocked = std::mem::zeroed::<libc::sigset_t>();
-        let mut old = std::mem::zeroed::<libc::sigset_t>();
-        libc::sigemptyset(&mut blocked);
-        libc::sigaddset(&mut blocked, libc::SIGTTOU);
-        let error = libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut old);
-        if error != 0 {
-            return Err(io::Error::from_raw_os_error(error));
-        }
-        let result = libc::tcsetpgrp(libc::STDIN_FILENO, group);
-        let error = io::Error::last_os_error();
-        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
-        if result == -1 { Err(error) } else { Ok(()) }
-    }
+fn set_foreground(group: nix::unistd::Pid) -> io::Result<()> {
+    use nix::{
+        sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask},
+        unistd::tcsetpgrp,
+    };
+    let mut blocked = SigSet::empty();
+    blocked.add(Signal::SIGTTOU);
+    let mut old = SigSet::empty();
+    pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&blocked), Some(&mut old))?;
+    let result = tcsetpgrp(io::stdin(), group).map_err(io::Error::from);
+    let _ = pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&old), None);
+    result
 }
 
 pub fn was_interrupted(status: ExitStatus) -> bool {
@@ -216,30 +215,25 @@ pub fn notify_wake_fd(fd: libc::c_int) {
     nix::errno::Errno::set_raw(saved);
 }
 
-pub fn drain_wake_fd(read_fd: libc::c_int) {
+pub fn drain_wake_pipe(read_pipe: &impl std::os::fd::AsFd) {
     let mut buf = [0u8; 64];
     loop {
-        let count = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), buf.len()) };
-        if count > 0 {
-            continue;
+        match nix::unistd::read(read_pipe, &mut buf) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(_) => break,
         }
-        if count < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        break;
     }
 }
 
-pub fn poll_wake_fd(read_fd: libc::c_int, timeout_ms: libc::c_int) -> io::Result<bool> {
-    let mut pfd = libc::pollfd {
-        fd: read_fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let ready = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
-    if ready < 0 {
-        return Err(io::Error::last_os_error());
-    }
+pub fn poll_wake_pipe(
+    read_pipe: &impl std::os::fd::AsFd,
+    timeout: nix::poll::PollTimeout,
+) -> io::Result<bool> {
+    use nix::poll::{PollFd, PollFlags, poll};
+    let mut pfds = [PollFd::new(read_pipe.as_fd(), PollFlags::POLLIN)];
+    let ready = poll(&mut pfds, timeout)?;
     Ok(ready > 0)
 }
 
@@ -280,16 +274,15 @@ pub fn wait_signal() {
     let Some(wake) = SIGNAL_WAKE.get() else {
         return;
     };
-    let read_fd = wake.read.as_raw_fd();
     loop {
-        match poll_wake_fd(read_fd, -1) {
+        match poll_wake_pipe(&wake.read, nix::poll::PollTimeout::NONE) {
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => {
                 std::thread::sleep(super::POLL_INTERVAL);
                 return;
             }
             Ok(true) => {
-                drain_wake_fd(read_fd);
+                drain_wake_pipe(&wake.read);
                 return;
             }
             Ok(false) => {}

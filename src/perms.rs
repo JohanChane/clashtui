@@ -74,7 +74,10 @@ pub fn check_startup_perms() {}
 /// Check the effective user's real access, independent of the service scope.
 #[cfg(unix)]
 fn has_write_access(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
+    use nix::{
+        fcntl::{AT_FDCWD, AtFlags},
+        unistd::{AccessFlags, faccessat},
+    };
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return false;
     };
@@ -87,11 +90,11 @@ fn has_write_access(path: &Path) -> bool {
     } else {
         metadata
     };
-    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    let mode = libc::R_OK | libc::W_OK | if metadata.is_dir() { libc::X_OK } else { 0 };
-    if unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), mode, libc::AT_EACCESS) } != 0 {
+    let mut mode = AccessFlags::R_OK | AccessFlags::W_OK;
+    if metadata.is_dir() {
+        mode |= AccessFlags::X_OK;
+    }
+    if faccessat(AT_FDCWD, path, mode, AtFlags::AT_EACCESS).is_err() {
         return false;
     }
     if metadata.is_dir() && !symlink {

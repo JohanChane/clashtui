@@ -13,33 +13,34 @@ const CONTROL_LATENCY: Duration = Duration::from_millis(25);
 
 #[cfg(unix)]
 mod tty_guard {
-    use std::io;
-    use std::os::fd::{AsRawFd, OwnedFd};
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::io::{self, IsTerminal};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
     use std::time::Duration;
 
     pub(super) enum TtyGuard {
-        Stdin,
+        Stdin(io::Stdin),
         Owned(OwnedFd),
         None,
     }
 
-    fn readable_tty_bytes(fd: libc::c_int) -> Option<usize> {
+    fn readable_tty_bytes(fd: BorrowedFd<'_>) -> Option<usize> {
         let mut count: libc::c_int = 0;
-        if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut count) } == 0 {
+        if unsafe { libc::ioctl(fd.as_raw_fd(), libc::FIONREAD, &mut count) } == 0 {
             Some(count.max(0) as usize)
         } else {
             None
         }
     }
 
-    pub(super) fn check_tty_revents(fd: libc::c_int, revents: libc::c_short) -> io::Result<bool> {
-        if revents == 0 {
+    pub(super) fn check_tty_revents(fd: BorrowedFd<'_>, revents: PollFlags) -> io::Result<bool> {
+        if revents.is_empty() {
             return Ok(false);
         }
-        if revents & libc::POLLNVAL != 0 {
+        if revents.contains(PollFlags::POLLNVAL) {
             return Err(io::Error::from_raw_os_error(libc::EBADF));
         }
-        if revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+        if revents.intersects(PollFlags::POLLHUP | PollFlags::POLLERR) {
             // Never call crossterm::event::poll once the terminal/pane hung up: even with
             // trailing bytes, an incomplete or filtered sequence makes crossterm's read loop
             // hit Ok(0)/EIO and spin at 100% CPU.
@@ -60,8 +61,9 @@ mod tty_guard {
 
     impl TtyGuard {
         pub(super) fn open() -> Self {
-            if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
-                return Self::Stdin;
+            let stdin = io::stdin();
+            if stdin.is_terminal() {
+                return Self::Stdin(stdin);
             }
             match std::fs::File::open("/dev/tty") {
                 Ok(file) => Self::Owned(file.into()),
@@ -69,64 +71,52 @@ mod tty_guard {
             }
         }
 
-        fn as_raw_fd(&self) -> Option<libc::c_int> {
+        fn as_fd(&self) -> Option<BorrowedFd<'_>> {
             match self {
-                Self::Stdin => Some(libc::STDIN_FILENO),
-                Self::Owned(fd) => Some(fd.as_raw_fd()),
-                Self::None => None,
+                Self::Stdin(stdin) => Some(stdin.as_fd()),
+                Self::Owned(fd) => Some(fd.as_fd()),
+                Self::None => Option::None,
             }
         }
 
         pub(super) fn ensure_alive(&self) -> io::Result<bool> {
-            let Some(fd) = self.as_raw_fd() else {
+            let Some(fd) = self.as_fd() else {
                 return Ok(false);
             };
             loop {
-                let mut pfd = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
+                let mut pfds = [PollFd::new(fd, PollFlags::POLLIN)];
+                let ready = match poll(&mut pfds, PollTimeout::ZERO) {
+                    Ok(ready) => ready,
+                    Err(nix::errno::Errno::EINTR) => continue,
+                    Err(err) => return Err(err.into()),
                 };
-                let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
-                if ready < 0 {
-                    let err = io::Error::last_os_error();
-                    if err.kind() == io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return Err(err);
-                }
                 if ready > 0 {
-                    let _ = check_tty_revents(fd, pfd.revents)?;
+                    let revents = pfds[0].revents().unwrap_or(PollFlags::POLLIN);
+                    let _ = check_tty_revents(fd, revents)?;
                 }
                 return Ok(true);
             }
         }
 
         pub(super) fn wait_ready(&self, timeout: Duration) -> io::Result<bool> {
-            let Some(fd) = self.as_raw_fd() else {
+            let Some(fd) = self.as_fd() else {
                 if !timeout.is_zero() {
                     std::thread::sleep(timeout);
                 }
                 return Ok(false);
             };
-            let timeout_ms = timeout.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
-            let mut pfd = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
+            let poll_timeout = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::MAX);
+            let mut pfds = [PollFd::new(fd, PollFlags::POLLIN)];
+            let ready = match poll(&mut pfds, poll_timeout) {
+                Ok(ready) => ready,
+                Err(nix::errno::Errno::EINTR) => return Ok(false),
+                Err(err) => return Err(err.into()),
             };
-            let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-            if ready < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    return Ok(false);
-                }
-                return Err(err);
-            }
             if ready == 0 {
                 return Ok(false);
             }
-            check_tty_revents(fd, pfd.revents)
+            let revents = pfds[0].revents().unwrap_or(PollFlags::POLLIN);
+            check_tty_revents(fd, revents)
         }
     }
 }
@@ -580,41 +570,28 @@ mod tests {
 
     #[cfg(unix)]
     fn open_test_pty() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
-        use std::os::fd::FromRawFd;
-
-        let mut master: libc::c_int = -1;
-        let mut slave: libc::c_int = -1;
-        let rc = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut::<libc::termios>() as _,
-                std::ptr::null_mut::<libc::winsize>() as _,
-            )
+        use nix::{
+            fcntl::{FcntlArg, FdFlag, fcntl},
+            pty::openpty,
         };
-        assert_eq!(rc, 0, "openpty failed: {}", io::Error::last_os_error());
-        for fd in [master, slave] {
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-            assert!(flags >= 0, "fcntl(F_GETFD) failed");
-            assert_eq!(
-                unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) },
-                0,
-                "fcntl(F_SETFD, FD_CLOEXEC) failed"
-            );
-        }
-        unsafe {
-            (
-                std::os::fd::OwnedFd::from_raw_fd(master),
-                std::os::fd::OwnedFd::from_raw_fd(slave),
+
+        let pty = openpty(None, None).expect("openpty failed");
+        for fd in [&pty.master, &pty.slave] {
+            let flags = fcntl(fd, FcntlArg::F_GETFD).expect("fcntl(F_GETFD) failed");
+            fcntl(
+                fd,
+                FcntlArg::F_SETFD(FdFlag::from_bits_retain(flags) | FdFlag::FD_CLOEXEC),
             )
+            .expect("fcntl(F_SETFD, FD_CLOEXEC) failed");
         }
+        (pty.master, pty.slave)
     }
 
     #[cfg(unix)]
     #[test]
     fn tty_guard_rejects_closed_pty_and_zero_byte_pollin_eof() {
-        use std::os::fd::AsRawFd;
+        use nix::poll::PollFlags;
+        use std::os::fd::AsFd;
 
         let (master, slave) = open_test_pty();
         let guard = tty_guard::TtyGuard::Owned(slave);
@@ -633,7 +610,7 @@ mod tests {
 
         let (rx, tx) = io::pipe().unwrap();
         drop(tx);
-        let pollin_eof = tty_guard::check_tty_revents(rx.as_raw_fd(), libc::POLLIN).unwrap_err();
+        let pollin_eof = tty_guard::check_tty_revents(rx.as_fd(), PollFlags::POLLIN).unwrap_err();
         assert_eq!(pollin_eof.kind(), io::ErrorKind::UnexpectedEof);
     }
 
@@ -641,8 +618,6 @@ mod tests {
     #[test]
     fn unix_pty_hangup_exits_input_worker_promptly_even_with_trailing_bytes() {
         crate::test_support::block_on(async {
-            use std::os::fd::AsRawFd;
-
             let (master, slave) = open_test_pty();
             let guard = tty_guard::TtyGuard::Owned(slave);
             let mut input = InputReader::with_source(move |timeout| {
@@ -657,8 +632,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(15)).await;
 
             let partial = b"\x1b[";
-            let _ =
-                unsafe { libc::write(master.as_raw_fd(), partial.as_ptr().cast(), partial.len()) };
+            let _ = nix::unistd::write(&master, partial);
             drop(master);
 
             let first = tokio::time::timeout(Duration::from_millis(100), input.next_event())
