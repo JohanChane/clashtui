@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Keep `SIGHUP` handled across final TUI teardown until process exit so delayed or duplicate terminal hangup signals cannot kill `clashtui` after signal-guard cleanup
-- Omit system-only `need net` from OpenRC `--is-user` init scripts and require an active OpenRC user session (`pam_openrc` or `/etc/init.d/user.<user>`) before user-mode install and service operations
+- Detach OpenRC `start` / `restart` into a new session (`setsid`) so ClashTui's process-group cleanup cannot kill `supervise-daemon` (`status: unsupervised`), handle OpenRC exit code `64` as `inactive`, omit system-only `need net` from `--is-user` init scripts, and require an active OpenRC user session (`pam_openrc` or `/etc/init.d/user.<user>`)
 - Support user-mode `systemd` (`--is-user`) in the Debian Docker test target and boot native OpenRC user sessions (`openrc-user.sh`) alongside container network dependencies in the Alpine and Gentoo Docker test targets
 
 ### Removed

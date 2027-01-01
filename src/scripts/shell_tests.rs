@@ -105,11 +105,22 @@ if [ "$is_user" = true ] && [ ! -f "${XDG_RUNTIME_DIR:-}/openrc/softlevel" ]; th
     exit 1
 fi
 if [ "${2:-}" = status ]; then
-    if [ "${MOCK_SVC_STATE:-active}" = inactive ]; then
-        printf ' * status: stopped\n'
-        exit 3
-    fi
+    case "${MOCK_SVC_STATE:-active}" in
+        inactive)
+            printf ' * status: stopped\n'
+            exit 3
+            ;;
+        unsupervised)
+            printf ' * status: unsupervised\n'
+            exit 64
+            ;;
+    esac
     printf ' * status: started\n'
+    exit 0
+fi
+if [ -n "${MOCK_SUPERVISOR_PIDFILE:-}" ] && { [ "${2:-}" = start ] || [ "${2:-}" = restart ]; }; then
+    /bin/sleep 30 </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$MOCK_SUPERVISOR_PIDFILE"
 fi
 exit 0
 "#,
@@ -988,6 +999,10 @@ fn openrc_user_service_requires_running_session_except_on_uninstall() {
     assert_eq!(status_inactive.status.code(), Some(0));
     assert_eq!(status_inactive.captured.stdout, b"inactive\n");
 
+    let status_unsupervised = run_openrc_user("status", "unsupervised");
+    assert_eq!(status_unsupervised.status.code(), Some(0));
+    assert_eq!(status_unsupervised.captured.stdout, b"inactive\n");
+
     let _ = std::fs::remove_file(&mock_log);
     let enable = run_openrc_user("enable-autostart", "inactive");
     assert_eq!(enable.status.code(), Some(0));
@@ -998,13 +1013,53 @@ fn openrc_user_service_requires_running_session_except_on_uninstall() {
     );
 
     let _ = std::fs::remove_file(&mock_log);
-    let start = run_openrc_user("start", "inactive");
+    let sup_pidfile = h.dir.join("supervisor.pid");
+    let start = h.run_script(
+        "coresrvctrl/openrc/service.sh",
+        &[
+            "--operation",
+            "start",
+            "--scope",
+            "user",
+            "--service-name",
+            "clashtui_mihomo",
+        ],
+        Some(h.manifest_scripts.as_path()),
+        &[
+            ("HOME", home.to_str().unwrap()),
+            ("XDG_CONFIG_HOME", xdg_cfg.to_str().unwrap()),
+            ("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap()),
+            ("MOCK_LOG", mock_log.to_str().unwrap()),
+            ("MOCK_SVC_STATE", "inactive"),
+            ("MOCK_SUPERVISOR_PIDFILE", sup_pidfile.to_str().unwrap()),
+        ],
+        Input::Closed,
+    );
     assert_eq!(start.status.code(), Some(0));
     assert!(
         std::fs::read_to_string(&mock_log)
             .unwrap()
             .contains("rc-service --user clashtui_mihomo start")
     );
+    #[cfg(target_os = "linux")]
+    {
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::Pid,
+        };
+        let sup_pid: i32 = std::fs::read_to_string(&sup_pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let pid = Pid::from_raw(sup_pid);
+        let alive = kill(pid, None).is_ok();
+        let _ = kill(pid, Signal::SIGKILL);
+        assert!(
+            alive,
+            "OpenRC supervise-daemon child must survive command process-group cleanup via setsid"
+        );
+    }
 
     let _ = std::fs::remove_file(&mock_log);
     let uninstall = run_openrc_user("uninstall", "active");

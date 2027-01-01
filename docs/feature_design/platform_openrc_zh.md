@@ -4,7 +4,7 @@ Linux 默认使用 `systemd`；针对 Gentoo、Alpine 等发行版提供 `openrc
 
 ## 运行时命令与 `scope` 权限
 
-服务控制由 `scripts/coresrvctrl/openrc/service.sh` 执行（`start` / `stop` / `restart` / `reload` / `status` 直接对应 `rc-service <name> <op>`，其中 `sing-box` 的 `reload` 通过 `supervise-daemon --signal HUP` 发送 `SIGHUP`）：
+服务控制由 `scripts/coresrvctrl/openrc/service.sh` 执行（`start` / `stop` / `restart` / `reload` / `status` 直接对应 `rc-service <name> <op>`，其中 `start` / `restart` 通过 `setsid` 脱离当前进程组以免 OpenRC `supervise-daemon` 随脚本进程组清理被终止，`sing-box` 的 `reload` 通过 `supervise-daemon --signal HUP` 发送 `SIGHUP`）：
 
 - **`scope=system`**：修改操作按需使用 `sudo rc-service <name> <op>`，状态查询不提权。
 - **`scope=user`**：调用 `rc-service --user <name> <op>`，不提权。OpenRC 自 v0.60 起支持用户服务，脚本位于 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`，要求环境已设置 `XDG_RUNTIME_DIR` 且系统已启动 OpenRC 用户会话（由登录时的 `pam_openrc` 或开机系统服务 `/etc/init.d/user.<username>` 初始化 `$XDG_RUNTIME_DIR/openrc/softlevel` 与 `~/.config/rc/runlevels/*`）。
