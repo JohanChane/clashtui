@@ -101,18 +101,54 @@ mod unix {
         cmd.spawn().expect("spawn clashtui on PTY")
     }
 
-    fn wait_for_first_frame(master: &OwnedFd, child: &mut Child, timeout: Duration) {
-        use nix::{
-            fcntl::{FcntlArg, OFlag, fcntl},
-            poll::{PollFd, PollFlags, PollTimeout, poll},
-            unistd::read,
-        };
-        let flags = fcntl(master, FcntlArg::F_GETFL).expect("fcntl(F_GETFL)");
+    fn set_nonblocking(fd: &OwnedFd) {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        let flags = fcntl(fd, FcntlArg::F_GETFL).expect("fcntl(F_GETFL)");
         fcntl(
-            master,
+            fd,
             FcntlArg::F_SETFL(OFlag::from_bits_retain(flags) | OFlag::O_NONBLOCK),
         )
         .expect("fcntl(F_SETFL, O_NONBLOCK)");
+    }
+
+    fn drain_pty_master(master: &OwnedFd) {
+        let mut buf = [0u8; 4096];
+        while matches!(nix::unistd::read(master, &mut buf), Ok(n) if n > 0) {}
+    }
+
+    /// Kill an entire PTY session/process-group cleanly on macOS and Linux.
+    /// Sends `SIGCONT` before `SIGKILL` so stopped tasks terminate immediately, and drains the PTY
+    /// master while reaping so Darwin's exiting session leader never blocks in `ttywait()`.
+    fn kill_and_reap_on_pty(master: Option<&OwnedFd>, child: &mut Child) {
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::Pid,
+        };
+        if let Some(master) = master {
+            set_nonblocking(master);
+        }
+        let pgid = Pid::from_raw(-(child.id() as libc::pid_t));
+        let _ = kill(pgid, Signal::SIGCONT);
+        let _ = kill(pgid, Signal::SIGKILL);
+        let _ = child.kill();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Some(master) = master {
+                drain_pty_master(master);
+            }
+            if child.try_wait().expect("try_wait").is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_for_first_frame(master: &OwnedFd, child: &mut Child, timeout: Duration) {
+        use nix::{
+            poll::{PollFd, PollFlags, PollTimeout, poll},
+            unistd::read,
+        };
+        set_nonblocking(master);
 
         let deadline = Instant::now() + timeout;
         let mut output = Vec::new();
@@ -138,8 +174,7 @@ mod unix {
                 }
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_and_reap_on_pty(Some(master), child);
         panic!("timed out waiting for clashtui first TUI frame");
     }
 
@@ -151,9 +186,32 @@ mod unix {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_and_reap_on_pty(None, child);
         panic!("clashtui did not exit within {timeout:?} after terminal loss");
+    }
+
+    /// Wait for a PTY child to exit while continuously draining `master`, matching a live terminal
+    /// emulator so macOS's 1 KiB `TTYHOG` queue and session-leader `ttywait()` cannot block exit.
+    fn wait_on_pty_with_timeout(
+        master: OwnedFd,
+        child: &mut Child,
+        timeout: Duration,
+    ) -> ExitStatus {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+        set_nonblocking(&master);
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            drain_pty_master(&master);
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                return status;
+            }
+            let mut pfds = [PollFd::new(master.as_fd(), PollFlags::POLLIN)];
+            let _ = poll(&mut pfds, PollTimeout::from(10u8));
+        }
+        drop(master);
+        kill_and_reap_on_pty(None, child);
+        panic!("clashtui did not exit within {timeout:?}");
     }
 
     #[test]
@@ -261,7 +319,7 @@ mod unix {
                 signal::{Signal, kill},
                 wait::{WaitPidFlag, WaitStatus, waitpid},
             },
-            unistd::{Pid, read, write},
+            unistd::{Pid, write},
         };
 
         let cfg = TempDir::new("clashtui-pty-suspend-wrapper");
@@ -310,29 +368,28 @@ mod unix {
                 Ok(WaitStatus::Stopped(_, Signal::SIGSTOP)) => break,
                 Ok(WaitStatus::StillAlive) => {}
                 other => {
-                    let _ = kill(wrapper_pgid, Signal::SIGKILL);
-                    let _ = wrapper.wait();
+                    drop(master);
+                    kill_and_reap_on_pty(None, &mut wrapper);
                     panic!("unexpected wrapper waitpid state after Ctrl-Z: {other:?}");
                 }
             }
             if Instant::now() >= deadline {
-                let _ = kill(wrapper_pgid, Signal::SIGKILL);
-                let _ = wrapper.wait();
+                drop(master);
+                kill_and_reap_on_pty(None, &mut wrapper);
                 panic!("foreground wrapper process group did not stop within 5s after Ctrl-Z");
             }
             std::thread::sleep(Duration::from_millis(10));
         }
 
         // Drain pre-stop terminal restore output (`LeaveAlternateScreen`) before resuming.
-        let mut buf = [0u8; 4096];
-        while matches!(read(&master, &mut buf), Ok(n) if n > 0) {}
+        drain_pty_master(&master);
 
         // Simulate `fg`: resume the entire foreground job process group and quit via Ctrl-C.
         kill(wrapper_pgid, Signal::SIGCONT).expect("send SIGCONT to process group");
         wait_for_first_frame(&master, &mut wrapper, Duration::from_secs(5));
         write(&master, b"\x03").expect("send Ctrl-C");
 
-        let status = wait_with_timeout(&mut wrapper, Duration::from_secs(5));
+        let status = wait_on_pty_with_timeout(master, &mut wrapper, Duration::from_secs(5));
         assert_eq!(status.signal(), None);
         assert_eq!(status.code(), Some(0));
     }

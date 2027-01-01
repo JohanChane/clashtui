@@ -266,13 +266,15 @@ fn suspend_ignores_sticky_command_cancel_and_gates_external_signals() {
                     );
                     raise(Signal::SIGCONT).unwrap();
                     raise(Signal::SIGTSTP).unwrap();
-                    std::thread::sleep(Duration::from_millis(20));
+                    // Return immediately without sleeping so `ExternalModeGuard::finish()` races
+                    // ahead of the `clashtui-signals` router thread, matching real `SIGSTOP` wake.
                     Ok(())
                 },
             )
             .await
             .unwrap();
 
+        std::thread::sleep(Duration::from_millis(20));
         assert!(suspended, "suspend must still run after idle Ctrl-C");
         assert!(
             !ext.load(Ordering::Acquire),

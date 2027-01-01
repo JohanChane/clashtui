@@ -125,13 +125,18 @@ pub(in crate::tui) fn is_io_terminal_disconnected(err: &std::io::Error) -> bool 
         return true;
     }
     #[cfg(unix)]
-    if let Some(code) = err.raw_os_error()
-        && matches!(
+    if let Some(code) = err.raw_os_error() {
+        if matches!(
             code,
             libc::EIO | libc::ENXIO | libc::ENODEV | libc::ENOTTY | libc::EBADF
-        )
-    {
-        return true;
+        ) {
+            return true;
+        }
+        // Darwin's `ttioctl` rejects `tcsetattr` (`TIOCSETA*`) on a zombie PTY slave whose
+        // master has already closed with `EPERM` instead of `EIO`.
+        if code == libc::EPERM && controlling_tty_hung_up() {
+            return true;
+        }
     }
     #[cfg(windows)]
     if let Some(code) = err.raw_os_error()
@@ -151,10 +156,20 @@ fn is_io_startup_terminal_disconnected(err: &std::io::Error) -> bool {
     }
     #[cfg(unix)]
     if let Some(code) = err.raw_os_error() {
-        if matches!(code, libc::EIO | libc::ENODEV) {
+        if code == libc::EIO {
             return true;
         }
-        if matches!(code, libc::ENXIO | libc::ENOTTY | libc::EBADF) {
+        #[cfg(target_os = "linux")]
+        if code == libc::ENODEV {
+            return true;
+        }
+        if code == libc::EPERM {
+            return controlling_tty_hung_up();
+        }
+        if matches!(
+            code,
+            libc::ENXIO | libc::ENODEV | libc::ENOTTY | libc::EBADF
+        ) {
             return stdin_was_tty();
         }
     }
@@ -168,10 +183,38 @@ fn is_io_startup_terminal_disconnected(err: &std::io::Error) -> bool {
 }
 
 #[cfg(unix)]
+fn fd_is_hung_up_tty(fd: std::os::fd::BorrowedFd<'_>) -> bool {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    if nix::sys::termios::tcgetattr(fd).is_err() {
+        return false;
+    }
+    let mut pfds = [PollFd::new(fd, PollFlags::POLLIN)];
+    matches!(poll(&mut pfds, PollTimeout::ZERO), Ok(n) if n > 0)
+        && pfds[0]
+            .revents()
+            .is_some_and(|rev| rev.intersects(PollFlags::POLLHUP | PollFlags::POLLERR))
+}
+
+#[cfg(unix)]
+fn controlling_tty_hung_up() -> bool {
+    use std::os::fd::AsFd;
+    let stdin = std::io::stdin();
+    if fd_is_hung_up_tty(stdin.as_fd()) {
+        return true;
+    }
+    std::fs::File::open("/dev/tty").is_ok_and(|tty| fd_is_hung_up_tty(tty.as_fd()))
+}
+
+#[cfg(unix)]
 fn stdin_was_tty() -> bool {
     use nix::errno::Errno;
+    // Note: on macOS/BSD, non-TTY character devices such as `/dev/null` fail `TIOCGETA`
+    // (`tcgetattr`) with `ENODEV` ("Operation not supported by device") rather than `ENOTTY`,
+    // so `ENODEV` must only be treated as a vanished TTY on Linux.
     match nix::sys::termios::tcgetattr(std::io::stdin()) {
-        Ok(_) | Err(Errno::EIO | Errno::ENXIO | Errno::ENODEV) => true,
+        Ok(_) | Err(Errno::EIO | Errno::ENXIO) => true,
+        #[cfg(target_os = "linux")]
+        Err(Errno::ENODEV) => true,
         Err(_) => false,
     }
 }

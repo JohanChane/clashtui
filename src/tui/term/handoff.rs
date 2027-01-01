@@ -204,7 +204,10 @@ impl<S, R: Fn(&S) -> std::io::Result<()>, U: Fn() -> std::io::Result<()>>
 
     fn finish(mut self) -> (std::io::Result<()>, std::io::Result<()>) {
         #[cfg(unix)]
-        self.external.store(false, Ordering::SeqCst);
+        {
+            crate::tui::signals::clear_pending_job_control();
+            self.external.store(false, Ordering::SeqCst);
+        }
         let captured = self
             .state
             .take()
@@ -221,7 +224,10 @@ impl<S, R: Fn(&S) -> std::io::Result<()>, U: Fn() -> std::io::Result<()>> Drop
     fn drop(&mut self) {
         if let Some(state) = self.state.take() {
             #[cfg(unix)]
-            self.external.store(false, Ordering::SeqCst);
+            {
+                crate::tui::signals::clear_pending_job_control();
+                self.external.store(false, Ordering::SeqCst);
+            }
             let _ = (self.restore_modes)(&state);
             let _ = (self.setup_raw)();
         }

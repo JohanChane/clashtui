@@ -19,6 +19,12 @@ static SUSPEND: AtomicBool = AtomicBool::new(false);
 static CONTINUE: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
+pub(in crate::tui) fn clear_pending_job_control() {
+    SUSPEND.store(false, Ordering::SeqCst);
+    CONTINUE.store(false, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
 extern "C" fn receive(signal: libc::c_int) {
     // Only lock-free atomic stores and async-signal-safe wake are allowed
     // inside the signal handler; delivery runs on the `clashtui-signals` thread.
@@ -52,10 +58,7 @@ impl Signals {
         extra_shutdown: Arc<AtomicBool>,
     ) -> Result<Self> {
         #[cfg(unix)]
-        {
-            SUSPEND.store(false, Ordering::SeqCst);
-            CONTINUE.store(false, Ordering::SeqCst);
-        }
+        clear_pending_job_control();
 
         #[cfg(unix)]
         let previous = {
