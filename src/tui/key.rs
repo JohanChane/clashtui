@@ -96,6 +96,10 @@ impl Key {
         }
         .normalize()
     }
+
+    pub fn is_ctrl_c(&self) -> bool {
+        self.code == KeyCode::Char('c') && self.modifiers == KeyModifiers::CONTROL
+    }
 }
 
 impl From<_KeyEvent> for Key {

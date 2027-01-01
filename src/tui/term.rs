@@ -140,6 +140,53 @@ pub(in crate::tui) fn is_io_terminal_disconnected(err: &std::io::Error) -> bool 
     false
 }
 
+fn is_io_startup_terminal_disconnected(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(code) = err.raw_os_error() {
+        if matches!(code, libc::EIO | libc::ENODEV) {
+            return true;
+        }
+        if matches!(code, libc::ENXIO | libc::ENOTTY | libc::EBADF) {
+            return stdin_was_tty();
+        }
+    }
+    #[cfg(windows)]
+    if let Some(code) = err.raw_os_error()
+        && matches!(code, 109 | 233)
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(unix)]
+fn stdin_was_tty() -> bool {
+    use nix::errno::Errno;
+    match nix::sys::termios::tcgetattr(std::io::stdin()) {
+        Ok(_) | Err(Errno::EIO | Errno::ENXIO | Errno::ENODEV) => true,
+        Err(_) => false,
+    }
+}
+
+pub(in crate::tui) fn is_startup_terminal_disconnected(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .or_else(|| {
+                cause
+                    .downcast_ref::<crate::stdio::StdoutError>()
+                    .map(|e| &e.0)
+            })
+            .is_some_and(is_io_startup_terminal_disconnected)
+    })
+}
+
 pub(in crate::tui) fn is_terminal_disconnected(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
@@ -700,10 +747,7 @@ impl Coordinator {
             || raw_mode::restore().and_then(|()| TerminalState::capture()),
             TerminalState::restore,
             raw_mode::setup,
-            || {
-                nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP)
-                    .map_err(std::io::Error::from)
-            },
+            stop_for_suspend,
         )
         .await
     }
@@ -774,6 +818,27 @@ impl Coordinator {
         modes.context("Failed to restore terminal modes")?;
         setup.context("Failed to restore TUI terminal")?;
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn stop_for_suspend() -> std::io::Result<()> {
+    use nix::{
+        sys::signal::{Signal, kill, raise},
+        unistd::{Pid, getpgrp, tcgetpgrp},
+    };
+    let pgrp = getpgrp();
+    let is_foreground_job = tcgetpgrp(std::io::stdin())
+        .map_err(std::io::Error::from)
+        .or_else(|_| {
+            std::fs::File::open("/dev/tty")
+                .and_then(|tty| tcgetpgrp(&tty).map_err(std::io::Error::from))
+        })
+        .is_ok_and(|fg| fg == pgrp);
+    if is_foreground_job {
+        kill(Pid::from_raw(0), Signal::SIGSTOP).map_err(std::io::Error::from)
+    } else {
+        raise(Signal::SIGSTOP).map_err(std::io::Error::from)
     }
 }
 

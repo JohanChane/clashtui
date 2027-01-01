@@ -192,10 +192,11 @@ mod unix {
             if let Some(status) = child.try_wait().expect("try_wait") {
                 break status;
             }
-            assert!(
-                Instant::now() < deadline,
-                "clashtui did not exit within 5s after terminal loss"
-            );
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("clashtui did not exit within 5s after terminal loss");
+            }
             std::thread::sleep(Duration::from_micros(100));
         };
         assert_eq!(
@@ -204,6 +205,136 @@ mod unix {
             "clashtui must not abort on SIGCONT+SIGHUP+EIO: {status:?}"
         );
         assert_eq!(status.code(), Some(0), "expected clean exit 0: {status:?}");
+    }
+
+    #[test]
+    fn headless_non_tty_tui_exits_one_while_closed_pty_at_startup_exits_zero() {
+        // 1. Headless launch without any TTY (`stdin=/dev/null`, pipes, no `/dev/tty`) must report an error and exit 1.
+        let headless_cfg = TempDir::new("clashtui-headless-no-tty");
+        write_hermetic_tui_config(headless_cfg.path());
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_clashtui"));
+        cmd.arg("--config-dir")
+            .arg(headless_cfg.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        unsafe {
+            cmd.pre_exec(|| {
+                nix::unistd::setsid().map_err(io::Error::from)?;
+                Ok(())
+            });
+        }
+        let mut headless = cmd.spawn().expect("spawn headless clashtui");
+        let status = wait_with_timeout(&mut headless, Duration::from_secs(5));
+        assert_eq!(status.signal(), None);
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "headless non-TTY TUI launch must not silently exit 0: {status:?}"
+        );
+        let log_text =
+            std::fs::read_to_string(headless_cfg.path().join("clashtui.log")).unwrap_or_default();
+        assert!(
+            log_text.contains("TUI exited with error:"),
+            "expected TUI error in clashtui.log, got: {log_text:?}"
+        );
+
+        // 2. Real PTY whose master closed before `TerminalSession::enter()` still exits 0 cleanly.
+        let pty_cfg = TempDir::new("clashtui-closed-pty-startup");
+        write_hermetic_tui_config(pty_cfg.path());
+        let (master, slave) = open_pty();
+        drop(master);
+        let mut pty_child = spawn_on_pty(pty_cfg.path(), slave, false);
+        let pty_status = wait_with_timeout(&mut pty_child, Duration::from_secs(5));
+        assert_eq!(pty_status.signal(), None);
+        assert_eq!(
+            pty_status.code(),
+            Some(0),
+            "closed PTY slave at startup should exit 0 cleanly: {pty_status:?}"
+        );
+    }
+
+    #[test]
+    fn ctrl_z_suspends_foreground_wrapper_process_group_and_resumes_cleanly() {
+        use nix::{
+            sys::{
+                signal::{Signal, kill},
+                wait::{WaitPidFlag, WaitStatus, waitpid},
+            },
+            unistd::{Pid, read, write},
+        };
+
+        let cfg = TempDir::new("clashtui-pty-suspend-wrapper");
+        write_hermetic_tui_config(cfg.path());
+        let (master, slave) = open_pty();
+
+        let stdin_fd = slave.try_clone().expect("dup slave for stdin");
+        let stdout_fd = slave.try_clone().expect("dup slave for stdout");
+        let stderr_fd = slave;
+
+        // Use a non-exec shell wrapper (`; exit $?`) so `/bin/sh` stays alive as the foreground
+        // job process-group leader (matching `cargo run` or wrapper scripts).
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "\"$1\" --config-dir \"$2\"; exit $?", "sh"])
+            .arg(env!("CARGO_BIN_EXE_clashtui"))
+            .arg(cfg.path())
+            .env("TERM", "xterm-256color")
+            .env_remove("HERDR_PANE_ID")
+            .env_remove("HERDR_SESSION")
+            .env_remove("HERDR_SOCKET_PATH")
+            .stdin(Stdio::from(stdin_fd))
+            .stdout(Stdio::from(stdout_fd))
+            .stderr(Stdio::from(stderr_fd));
+        unsafe {
+            cmd.pre_exec(|| {
+                nix::unistd::setsid().map_err(io::Error::from)?;
+                if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0 as libc::c_int) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut wrapper = cmd.spawn().expect("spawn wrapper on PTY");
+        let wrapper_pid = Pid::from_raw(wrapper.id() as libc::pid_t);
+        let wrapper_pgid = Pid::from_raw(-wrapper_pid.as_raw());
+
+        wait_for_first_frame(&master, &mut wrapper, Duration::from_secs(5));
+        write(&master, b"\x1a").expect("send Ctrl-Z");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match waitpid(
+                wrapper_pid,
+                Some(WaitPidFlag::WNOHANG | WaitPidFlag::WUNTRACED),
+            ) {
+                Ok(WaitStatus::Stopped(_, Signal::SIGSTOP)) => break,
+                Ok(WaitStatus::StillAlive) => {}
+                other => {
+                    let _ = kill(wrapper_pgid, Signal::SIGKILL);
+                    let _ = wrapper.wait();
+                    panic!("unexpected wrapper waitpid state after Ctrl-Z: {other:?}");
+                }
+            }
+            if Instant::now() >= deadline {
+                let _ = kill(wrapper_pgid, Signal::SIGKILL);
+                let _ = wrapper.wait();
+                panic!("foreground wrapper process group did not stop within 5s after Ctrl-Z");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Drain pre-stop terminal restore output (`LeaveAlternateScreen`) before resuming.
+        let mut buf = [0u8; 4096];
+        while matches!(read(&master, &mut buf), Ok(n) if n > 0) {}
+
+        // Simulate `fg`: resume the entire foreground job process group and quit via Ctrl-C.
+        kill(wrapper_pgid, Signal::SIGCONT).expect("send SIGCONT to process group");
+        wait_for_first_frame(&master, &mut wrapper, Duration::from_secs(5));
+        write(&master, b"\x03").expect("send Ctrl-C");
+
+        let status = wait_with_timeout(&mut wrapper, Duration::from_secs(5));
+        assert_eq!(status.signal(), None);
+        assert_eq!(status.code(), Some(0));
     }
 
     #[test]

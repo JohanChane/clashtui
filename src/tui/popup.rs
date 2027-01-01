@@ -155,11 +155,7 @@ impl<C: Msg> PopupView for Instance<C> {
         if self.content.dismiss_on_any_key() {
             return self.content.match_key_event(kv);
         }
-        if kv.code == KeyCode::Char('c')
-            && kv
-                .modifiers
-                .contains(ratatui::crossterm::event::KeyModifiers::CONTROL)
-        {
+        if kv.is_ctrl_c() {
             return Route::Drop;
         }
         if matches!(kv.code, KeyCode::Tab) {

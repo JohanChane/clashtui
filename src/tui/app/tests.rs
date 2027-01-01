@@ -669,11 +669,13 @@ fn ctrl_c_cancels_active_layers_before_quitting_and_ctrl_z_requests_suspend() {
     assert!(!h.app.help.is_active());
     assert!(!h.app.quit);
 
-    // 3. Active modal PopUp (`Input` / `Confirm` / `SelectPopup` / `FzfFinder`) is dropped by <C-c> without quitting.
+    // 3. Active modal PopUp (`Input` / `Confirm` / `SelectPopup` / `FzfFinder`) is dropped by exact <C-c> (not <C-A-c>) without quitting.
     let mut input_rx = popup::prelude::Input::new()
         .with_title("Import".into())
         .send(&h.app.tx);
     h.drain_bus();
+    assert!(h.app.popup.check());
+    h.app.handle_key_event(&"<C-A-c>".parse().unwrap());
     assert!(h.app.popup.check());
     h.app.handle_key_event(&ctrl_c);
     assert!(!h.app.popup.check());

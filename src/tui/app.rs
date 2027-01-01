@@ -83,6 +83,12 @@ impl App {
         let (tx, mut rx) = UiBus::channel();
         let (mut coordinator, term_client) = term::Coordinator::new(tx.clone());
         let cancel = term::CancelToken::new();
+        let signals = signals::Signals::start(
+            cancel.clone(),
+            tx.clone(),
+            #[cfg(unix)]
+            coordinator.external_flag(),
+        )?;
 
         let core = crate::config::CONFIG.current_core();
         let sections = [
@@ -100,16 +106,11 @@ impl App {
         let mut app = Self::new(core, scripts, monitor, commands, tx.clone(), keymaps());
         app.start_tabs();
 
-        let signals = signals::Signals::start(
-            cancel.clone(),
-            tx.clone(),
-            #[cfg(unix)]
-            coordinator.external_flag(),
-        )?;
         let mut session = match term::TerminalSession::enter() {
             Ok(session) => session,
             Err(err)
-                if term::is_terminal_disconnected(&err) || crate::command::shutdown_requested() =>
+                if term::is_startup_terminal_disconnected(&err)
+                    || crate::command::shutdown_requested() =>
             {
                 signals.finish_for_exit();
                 return Ok(());
@@ -491,12 +492,7 @@ impl App {
             self.quit = true;
             return;
         }
-        if kv.code == crossterm::event::KeyCode::Char('c')
-            && kv
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL)
-            && self.commands.cancel_user_command()
-        {
+        if kv.is_ctrl_c() && self.commands.cancel_user_command() {
             self.input.cancel();
             return;
         }
