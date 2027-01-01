@@ -25,6 +25,7 @@ pub(in crate::tui) enum AppAction {
     TabNext,
     TabPrev,
     Quit,
+    Suspend,
     Help,
     OpenClashtuiCoreDir,
     OpenCoreConfigDir,
@@ -103,6 +104,7 @@ impl Document for AppAction {
             Self::TabNext => "Tab Next",
             Self::TabPrev => "Tab Previous",
             Self::Quit => "Quit",
+            Self::Suspend => "Suspend",
             Self::Help => "Help",
             Self::OpenClashtuiCoreDir => "Open ClashTui core dir",
             Self::OpenCoreConfigDir => "Open core config dir",
@@ -126,6 +128,22 @@ pub(in crate::tui) fn default_bindings() -> DefaultBindings<AppAction> {
                     (KeyCode::Char('?'), AppAction::Help),
                 ]),
         )
+        .with_keys([
+            (
+                Key {
+                    code: KeyCode::Char('c'),
+                    modifiers: KeyModifiers::CONTROL,
+                },
+                AppAction::Quit,
+            ),
+            (
+                Key {
+                    code: KeyCode::Char('z'),
+                    modifiers: KeyModifiers::CONTROL,
+                },
+                AppAction::Suspend,
+            ),
+        ])
         .with_chords(
             Key {
                 code: KeyCode::Char('g'),

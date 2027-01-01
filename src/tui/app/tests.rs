@@ -645,3 +645,61 @@ fn event_loop_handles_terminal_disconnect_and_batch_shutdown_without_swallowing_
         events.shutdown();
     });
 }
+
+#[test]
+fn ctrl_c_cancels_active_layers_before_quitting_and_ctrl_z_requests_suspend() {
+    let mut h = TestHarness::idle(
+        CoreType::Mihomo,
+        crate::scripts::ScriptConfig::test_config(),
+    );
+    let ctrl_c: Key = "<C-c>".parse().unwrap();
+    let ctrl_z: Key = "<C-z>".parse().unwrap();
+
+    // 1. Pending chord (`Which?`) is cancelled by <C-c> without quitting.
+    h.app.handle_key_event(&"<C-g>".parse().unwrap());
+    assert!(h.app.input.hints(key::Scope::App).is_some());
+    h.app.handle_key_event(&ctrl_c);
+    assert!(h.app.input.hints(key::Scope::App).is_none());
+    assert!(!h.app.quit);
+
+    // 2. Active Help panel is dismissed by <C-c> without quitting.
+    h.app.handle_key_event(&"?".parse().unwrap());
+    assert!(h.app.help.is_active());
+    h.app.handle_key_event(&ctrl_c);
+    assert!(!h.app.help.is_active());
+    assert!(!h.app.quit);
+
+    // 3. Active modal PopUp (`Input` / `Confirm` / `SelectPopup` / `FzfFinder`) is dropped by exact <C-c> (not <C-A-c>) without quitting.
+    let mut input_rx = popup::prelude::Input::new()
+        .with_title("Import".into())
+        .send(&h.app.tx);
+    h.drain_bus();
+    assert!(h.app.popup.check());
+    h.app.handle_key_event(&"<C-A-c>".parse().unwrap());
+    assert!(h.app.popup.check());
+    h.app.handle_key_event(&ctrl_c);
+    assert!(!h.app.popup.check());
+    assert!(input_rx.try_recv().is_err());
+    assert!(!h.app.quit);
+
+    // 4. <C-z> emits SignalEvent::Suspend on Unix (or shows an unsupported notice on Windows) without quitting.
+    h.app.handle_key_event(&ctrl_z);
+    assert!(!h.app.quit);
+    #[cfg(unix)]
+    {
+        let msg = h.rx.try_recv().expect("expected Suspend signal on UiBus");
+        assert!(matches!(
+            msg,
+            UiMsg::Signal(crate::tui::event::SignalEvent::Suspend)
+        ));
+    }
+    #[cfg(windows)]
+    assert_eq!(
+        h.app.notice.as_ref().map(|(m, _)| m.as_str()),
+        Some("Suspend is not supported on Windows")
+    );
+
+    // 5. Idle main view: <C-c> executes AppAction::Quit.
+    h.app.handle_key_event(&ctrl_c);
+    assert!(h.app.quit);
+}

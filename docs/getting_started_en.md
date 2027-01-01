@@ -42,7 +42,8 @@ Press `?` in any tab to view all shortcuts for the current context.
 |----------|--------|
 | `1` ~ `7` | Jump to tab (tab bar always displays fixed `1`~`7` indices regardless of rebinding) |
 | `Tab` / `Shift-Tab` | Next / previous tab (wraps around) |
-| `q` or `Ctrl-c` | Quit |
+| `q` or `Ctrl-c` | Quit (`Ctrl-c` cancels a running command or closes an open popup/help/chord first) |
+| `Ctrl-z` | Suspend to shell (Unix; resume with `fg`) |
 | `?` | Open shortcut help |
 | `Ctrl-g` then `c` | Open ClashTui core directory (`CONFIG_ROOT/{mihomo,sing-box}`) |
 | `Ctrl-g` then `m` | Open active core `config_dir` (from `config.yaml`) |
@@ -81,7 +82,7 @@ file:
 - **Scopes**: `app` (global), `connections`, `proxies`, `srvctl`, `settings`, `logs`, and nested `file.profile` / `file.template`. You can also nest page sections under top-level `mihomo:` or `sing-box:` (the active core's section replaces the common section before merging with defaults). Only this list format is supported.
 - **Key syntax (`on`)**: A single key string (`"j"`, `"G"`, `"?"`, `"<Enter>"`, `"<Up>"`, `"<F1>"`) or a two-key chord list (`["g", "e"]`, `["<C-g>", "c"]` — never `"gg"`). Prefixes `C-`, `A-`, `S-`, `D-` denote Ctrl, Alt, Shift, and Super. Write ordinary characters bare; use `<...>` only for named keys or modifier combinations (`<S>` is invalid, standalone Shift cannot be bound, and `"G"` equals `"<S-g>"`).
 - **Actions (`action` & `desc`)**: Plain action names only (no shell commands or parameters). `action: null` unbinds a sequence; identical full sequences replace defaults, while adding a new key does not remove the original key. Optional `desc` overrides the label in `?` Help and **Which?**.
-- **Global (`app`) actions**: `OpenClashtuiCoreDir`, `OpenCoreConfigDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Help`, `TabNext`, `TabPrev`, `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, `TabCoreSrvCtl`.
+- **Global (`app`) actions**: `OpenClashtuiCoreDir`, `OpenCoreConfigDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Suspend`, `Help`, `TabNext`, `TabPrev`, `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, `TabCoreSrvCtl`.
 - **Chords, Which?, and Help**:
   - Pressing a chord's first key opens the bottom **Which?** panel (combining `app` and page candidates when prefixes overlap, e.g. `gp` and `gg`). `Esc` or an unmatched key cancels and consumes that input (plain `<Esc>` cannot be a chord's second key; while pending, `q`, `?`, and `Tab` belong to the chord). Input and confirmation popups take priority.
   - Global chords also work inside `?` Help (global candidates only). Scroll long Help with `↑`/`↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`; any other non-scrolling key or `Esc` closes it. Narrow or short terminals switch to one column and show hidden candidate counts.

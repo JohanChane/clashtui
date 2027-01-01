@@ -83,7 +83,11 @@ src/
     │   ├── input.rs                 # Text input popup (CJK cursor handling and modifier interception)
     │   ├── select.rs                # Modal list selection popup (SelectPopup)
     │   └── fzf.rs                   # Built-in fuzzy-search list popup
-    ├── term.rs                      # SyncTerminal (?2026h/?2026l synchronized output & safe drop), disconnect detection, and lease coordinator
+    ├── term.rs                      # TerminalSession, raw-mode setup/restore, disconnect classification, and CancelToken
+    ├── term/
+    │   ├── sync.rs                  # SyncTerminal (?2026h/?2026l synchronized output and safe non-panicking drop)
+    │   ├── handoff.rs               # Coordinator, TerminalClient leases, ExternalModeGuard, and Unix foreground suspend
+    │   └── tests.rs                 # Unit tests for synchronized rendering, handoff leases, suspend gating, and disconnect errors
     ├── signals.rs                   # OS signal callbacks posting directly to UiTx::signal and synchronous Unix SIGTSTP/SIGCONT suspend/resume
     ├── monitor.rs                   # CoreMonitor background probing, read-only MonitorView snapshot, and true 0Hz offline policy
     ├── commands.rs                  # Single-slot background task scheduler (status-poll preemption and event-woken shutdown)

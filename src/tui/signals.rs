@@ -8,7 +8,7 @@ use super::event::{SignalEvent, UiTx};
 use super::term::CancelToken;
 
 pub(in crate::tui) struct Signals {
-    _commands: crate::command::SignalGuard,
+    commands: Option<crate::command::SignalGuard>,
     #[cfg(unix)]
     previous: Vec<(libc::c_int, libc::sigaction)>,
 }
@@ -17,6 +17,12 @@ pub(in crate::tui) struct Signals {
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
 static CONTINUE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+pub(in crate::tui) fn clear_pending_job_control() {
+    SUSPEND.store(false, Ordering::SeqCst);
+    CONTINUE.store(false, Ordering::SeqCst);
+}
 
 #[cfg(unix)]
 extern "C" fn receive(signal: libc::c_int) {
@@ -52,10 +58,7 @@ impl Signals {
         extra_shutdown: Arc<AtomicBool>,
     ) -> Result<Self> {
         #[cfg(unix)]
-        {
-            SUSPEND.store(false, Ordering::SeqCst);
-            CONTINUE.store(false, Ordering::SeqCst);
-        }
+        clear_pending_job_control();
 
         #[cfg(unix)]
         let previous = {
@@ -122,10 +125,16 @@ impl Signals {
         };
 
         Ok(Self {
-            _commands: commands,
+            commands: Some(commands),
             #[cfg(unix)]
             previous,
         })
+    }
+
+    pub fn finish_for_exit(mut self) {
+        if let Some(commands) = self.commands.take() {
+            commands.finish_for_exit();
+        }
     }
 }
 

@@ -83,7 +83,11 @@ src/
     │   ├── input.rs                 # 文本输入弹窗（CJK 游标与修饰键拦截）
     │   ├── select.rs                # 标准模态列表选择弹窗（SelectPopup）
     │   └── fzf.rs                   # 内置模糊搜索列表弹窗
-    ├── term.rs                      # SyncTerminal（?2026h/?2026l 原子刷屏与安全析构）、终端断连判定与租约协调器
+    ├── term.rs                      # TerminalSession、raw mode 进入/恢复、终端断连判定与 CancelToken
+    ├── term/
+    │   ├── sync.rs                  # SyncTerminal（?2026h/?2026l 原子刷屏与安全非 panic 析构）
+    │   ├── handoff.rs               # Coordinator、TerminalClient 外部租约、ExternalModeGuard 与 Unix 前台挂起恢复
+    │   └── tests.rs                 # 原子刷屏、终端交接租约、挂起门控与断连错误分类单测
     ├── signals.rs                   # OS 信号回调直投 UiTx::signal 与 Unix SIGTSTP/SIGCONT 同步挂起恢复
     ├── monitor.rs                   # CoreMonitor 后台探测、MonitorView 只读快照与离线真 0Hz 策略
     ├── commands.rs                  # 单任务槽后台调度器（状态轮询抢占与事件唤醒退出）

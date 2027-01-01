@@ -328,6 +328,22 @@ impl Commands {
         self.cancel.cancel();
     }
 
+    /// Cancel an active or queued user-initiated command (ignoring automatic
+    /// background `status_core` polls). Returns `true` if a user command was cancelled.
+    pub fn cancel_user_command(&mut self) -> bool {
+        let has_active_user = self
+            .active
+            .as_ref()
+            .is_some_and(|active| !active.query && !active.discard);
+        let had_pending = self.pending_user.take().is_some();
+        if has_active_user || had_pending {
+            self.cancel.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn begin_shutdown(&mut self) {
         self.closing = true;
         self.cancel();

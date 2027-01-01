@@ -604,6 +604,20 @@ fn signal_scope_inner(
         id,
     })
 }
+
+impl SignalGuard {
+    fn detach_registration(mut self) -> Option<platform::Signals> {
+        self.registration.take()
+    }
+
+    /// Unsubscribe this guard's wake callback while keeping the low-level OS signal
+    /// handlers installed through final process exit, preventing a late or duplicate
+    /// terminal hangup signal from hitting `SIG_DFL` between teardown and `_exit(0)`.
+    pub(crate) fn finish_for_exit(self) {
+        std::mem::forget(self.detach_registration());
+    }
+}
+
 impl Drop for SignalGuard {
     fn drop(&mut self) {
         self.registration.take();

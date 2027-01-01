@@ -155,6 +155,9 @@ impl<C: Msg> PopupView for Instance<C> {
         if self.content.dismiss_on_any_key() {
             return self.content.match_key_event(kv);
         }
+        if kv.is_ctrl_c() {
+            return Route::Drop;
+        }
         if matches!(kv.code, KeyCode::Tab) {
             self.is_focus_prompt = (!self.is_focus_prompt) && self.prompt.is_some();
             return Route::Keep;

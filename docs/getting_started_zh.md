@@ -42,7 +42,8 @@ clashtui
 |--------|------|
 | `1` ~ `7` | 切换到对应标签页（无论是否改绑，顶部标签栏始终显示固定序号 `1`~`7`） |
 | `Tab` / `Shift-Tab` | 下一个 / 上一个标签页（首尾循环） |
-| `q` 或 `Ctrl-c` | 退出 |
+| `q` 或 `Ctrl-c` | 退出（`Ctrl-c` 在有正在执行的命令或打开了弹窗/帮助/双键提示时优先将其取消关闭） |
+| `Ctrl-z` | 挂起至后台 shell（Unix，输入 `fg` 恢复） |
 | `?` | 打开快捷键帮助面板 |
 | `Ctrl-g` 再按 `c` | 打开 ClashTui 核心目录（`CONFIG_ROOT/{mihomo,sing-box}`） |
 | `Ctrl-g` 再按 `m` | 打开运行中核心的 `config_dir`（取自 `config.yaml`） |
@@ -81,7 +82,7 @@ file:
 - **作用域**：支持 `app`（全局）、`connections`、`proxies`、`srvctl`、`settings`、`logs`，以及嵌套的 `file.profile` / `file.template`。也可将同样结构放在顶层 `mihomo:` 或 `sing-box:` 下（当前核心的页面配置会先替换公共同名页面配置，再与默认值合并）。仅支持此列表格式。
 - **按键语法（`on`）**：单键字符串（`"j"`、`"G"`、`"?"`、`"<Enter>"`、`"<Up>"`、`"<F1>"`）或双键列表（`["g", "e"]`、`["<C-g>", "c"]`，不能写成 `"gg"`）。`C-`、`A-`、`S-`、`D-` 分别代表 Ctrl、Alt、Shift、Super。普通字符直接写，`<...>` 仅用于命名键或修饰组合（`<S>` 无效，不能单独绑定 Shift，`"G"` 等价于 `"<S-g>"`）。
 - **动作（`action` 与 `desc`）**：使用平铺动作名（不支持 shell 命令或参数）。`action: null` 解绑指定按键序列；相同完整序列覆盖默认绑定，为同一动作新增按键不会自动移除原默认键。可选 `desc` 用于覆盖 `?` 帮助与 **Which?** 面板中的说明。
-- **全局（`app`）可用动作**：`OpenClashtuiCoreDir`、`OpenCoreConfigDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Help`、`TabNext`、`TabPrev`、`TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。
+- **全局（`app`）可用动作**：`OpenClashtuiCoreDir`、`OpenCoreConfigDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Suspend`、`Help`、`TabNext`、`TabPrev`、`TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。
 - **双键、Which? 与帮助面板**：
   - 按下双键首键后，底部弹出 **Which?** 面板（全局与当前页共享首键如 `gp` 与 `gg` 时合并展示候选）。按 `Esc` 或无匹配键会取消并消费该次输入（`<Esc>` 不能作为第二键；等待第二键期间，`q`、`?`、`Tab` 均按双键分支处理）。输入框和确认弹窗优先接管按键。
   - `?` 帮助面板内也可触发全局双键（仅匹配全局候选）；内容超屏时用 `↑`/`↓` 或 `j`/`k`、`PageUp`/`PageDown`、`Home`/`End` 滚动，按 `Esc` 或其他非滚动键关闭。终端较窄或较矮时自动切为单列并提示隐藏候选数。

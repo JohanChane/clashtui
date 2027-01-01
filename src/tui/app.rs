@@ -83,6 +83,23 @@ impl App {
         let (tx, mut rx) = UiBus::channel();
         let (mut coordinator, term_client) = term::Coordinator::new(tx.clone());
         let cancel = term::CancelToken::new();
+        let signals = signals::Signals::start(
+            cancel.clone(),
+            tx.clone(),
+            #[cfg(unix)]
+            coordinator.external_flag(),
+        )?;
+        let mut session = match term::TerminalSession::enter() {
+            Ok(session) => session,
+            Err(err)
+                if term::is_startup_terminal_disconnected(&err)
+                    || crate::command::shutdown_requested() =>
+            {
+                signals.finish_for_exit();
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
 
         let core = crate::config::CONFIG.current_core();
         let sections = [
@@ -97,48 +114,49 @@ impl App {
             term_client,
             cancel.clone(),
         );
-        let mut app = Self::new(core, scripts, monitor, commands, tx.clone(), keymaps());
+        let mut app = Self::new(core, scripts, monitor, commands, tx, keymaps());
         app.start_tabs();
 
-        let mut session = term::TerminalSession::enter()?;
-        let _signals = signals::Signals::start(
-            cancel.clone(),
-            tx.clone(),
-            #[cfg(unix)]
-            coordinator.external_flag(),
-        )?;
         let mut events = input::InputReader::start();
-        let mut terminal = term::SyncTerminal::new()?;
-
-        let result = Self::run_event_loop(
-            &mut app,
-            &mut rx,
-            &mut coordinator,
-            &cancel,
-            &mut events,
-            &mut terminal,
-        )
-        .await;
+        let loop_res = match term::SyncTerminal::new() {
+            Ok(mut terminal) => {
+                let res = Self::run_event_loop(
+                    &mut app,
+                    &mut rx,
+                    &mut coordinator,
+                    &cancel,
+                    &mut events,
+                    &mut terminal,
+                )
+                .await;
+                drop(terminal);
+                res
+            }
+            Err(err)
+                if term::is_io_terminal_disconnected(&err)
+                    || crate::command::shutdown_requested() =>
+            {
+                Ok(true)
+            }
+            Err(err) => Err(err.into()),
+        };
 
         events.begin_shutdown();
         coordinator.close();
         app.commands.shutdown(&mut rx).await;
         rx.close();
         events.shutdown();
-        drop(_signals);
-        drop(terminal);
+        signals.finish_for_exit();
         let restore_res = session.restore();
         log::trace!("App Exit");
-        let terminal_disconnected = result?;
-        if let Err(err) = restore_res {
-            if terminal_disconnected
-                || term::is_terminal_disconnected(&err)
-                || crate::command::shutdown_requested()
-            {
-                log::debug!("Ignored terminal restore error on disconnected terminal: {err:#}");
-            } else {
-                return Err(err);
-            }
+
+        let terminal_disconnected = loop_res?;
+        if let Err(err) = restore_res
+            && !terminal_disconnected
+            && !term::is_terminal_disconnected(&err)
+            && !crate::command::shutdown_requested()
+        {
+            return Err(err);
         }
         Ok(())
     }
@@ -274,10 +292,10 @@ impl App {
                         }
                         break;
                     }
+                    let mut reset_terminal = false;
                     if let Some(request) = lease_req {
                         coordinator.handoff(request, events, cancel).await?;
-                        terminal.autoresize()?;
-                        terminal.clear()?;
+                        reset_terminal = true;
                     } else {
                         #[cfg(unix)]
                         if suspend_req {
@@ -289,12 +307,14 @@ impl App {
                                 }
                                 log::warn!("Could not suspend terminal: {error:#}");
                             }
-                            terminal.autoresize()?;
-                            terminal.clear()?;
+                            reset_terminal = true;
                         } else if full_redraw {
-                            terminal.autoresize()?;
-                            terminal.clear()?;
+                            reset_terminal = true;
                         }
+                    }
+                    if reset_terminal {
+                        terminal.autoresize()?;
+                        terminal.clear()?;
                     }
                     dirty = true;
                 }
@@ -422,19 +442,13 @@ impl App {
                 let key = key_event.into();
                 self.handle_key_event(&key);
                 *dirty = true;
-                !self.quit
-                    && self.switched_core.is_none()
-                    && popup_depth > 0
-                    && self.popup.len() == popup_depth
+                self.keep_draining_popup(popup_depth)
             }
             Event::Paste(text) => {
                 if self.handle_paste(&text) {
                     *dirty = true;
                 }
-                !self.quit
-                    && self.switched_core.is_none()
-                    && popup_depth > 0
-                    && self.popup.len() == popup_depth
+                self.keep_draining_popup(popup_depth)
             }
             Event::Resize(..) => {
                 *resized = true;
@@ -443,6 +457,13 @@ impl App {
             }
             _ => true,
         }
+    }
+
+    fn keep_draining_popup(&self, initial_popup_depth: usize) -> bool {
+        !self.quit
+            && self.switched_core.is_none()
+            && initial_popup_depth > 0
+            && self.popup.len() == initial_popup_depth
     }
 
     fn handle_paste(&mut self, text: &str) -> bool {
@@ -464,12 +485,8 @@ impl App {
             self.quit = true;
             return;
         }
-        if kv.code == crossterm::event::KeyCode::Char('c')
-            && kv
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL)
-        {
-            self.commands.cancel();
+        if kv.is_ctrl_c() && self.commands.cancel_user_command() {
+            self.input.cancel();
             return;
         }
         if self.popup.check() {
@@ -581,6 +598,14 @@ impl App {
                 self.switch_tab((self.shown + offset) % count);
             }
             AppAction::Quit => self.quit = true,
+            AppAction::Suspend => {
+                #[cfg(unix)]
+                self.tx.signal(SignalEvent::Suspend);
+                #[cfg(windows)]
+                self.show_notice("Suspend is not supported on Windows");
+                #[cfg(not(any(unix, windows)))]
+                self.show_notice("Suspend is not supported on this platform");
+            }
             AppAction::Help => self.help.toggle(),
             AppAction::OpenClashtuiCoreDir
             | AppAction::OpenCoreConfigDir

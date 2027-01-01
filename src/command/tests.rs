@@ -473,3 +473,33 @@ fn multiple_signal_guards_drop_safely_out_of_order() {
     }
     drop(guard2);
 }
+
+#[cfg(unix)]
+#[test]
+fn detach_registration_keeps_sighup_caught_after_subscriber_unsubscribes() {
+    use nix::sys::signal::{Signal, raise};
+
+    let _serial = SIGNAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    SHUTDOWN.store(false, Ordering::Release);
+    INTERRUPTED.store(false, Ordering::Release);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let guard = signal_scope(cancel.clone()).unwrap();
+    let registration = guard.detach_registration();
+
+    // Subscriber callback is already removed, while SIGHUP stays caught instead of SIG_DFL.
+    raise(Signal::SIGHUP).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !shutdown_requested() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    thread::sleep(Duration::from_millis(10));
+    assert!(!cancel.load(Ordering::Acquire));
+
+    SHUTDOWN.store(false, Ordering::Release);
+    INTERRUPTED.store(false, Ordering::Release);
+    drop(registration);
+}
