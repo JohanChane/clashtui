@@ -3,10 +3,7 @@ use super::{
     is_terminal_disconnected, raw_mode, sync::INITIAL_FRAME_CAPACITY,
 };
 use crate::command::{CommandError, CommandResult};
-use crate::tui::{
-    event::{UiBus, UiMsg},
-    input::InputReader,
-};
+use crate::tui::event::{UiBus, UiMsg};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -229,7 +226,7 @@ fn kitty_keyboard_gating_disables_inside_herdr_and_dumb_terminals() {
 #[cfg(unix)]
 #[test]
 fn suspend_ignores_sticky_command_cancel_and_gates_external_signals() {
-    use crate::tui::event::SignalEvent;
+    use crate::tui::{event::SignalEvent, input::InputReader};
     use std::time::Duration;
 
     let _serial = crate::command::SIGNAL_TEST_LOCK
