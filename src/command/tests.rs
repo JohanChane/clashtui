@@ -476,42 +476,30 @@ fn multiple_signal_guards_drop_safely_out_of_order() {
 
 #[cfg(unix)]
 #[test]
-fn finish_for_exit_transitions_sighup_to_sig_ign_without_sig_dfl_gap() {
+fn detach_registration_keeps_sighup_caught_after_subscriber_unsubscribes() {
+    use nix::sys::signal::{Signal, raise};
+
     let _serial = SIGNAL_TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    SHUTDOWN.store(false, Ordering::Release);
+    INTERRUPTED.store(false, Ordering::Release);
 
-    let mut original = unsafe { std::mem::zeroed::<libc::sigaction>() };
-    assert_eq!(
-        unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut original) },
-        0
-    );
-
-    // Normal drop restores the prior SIGHUP disposition.
     let cancel = Arc::new(AtomicBool::new(false));
-    let guard = signal_scope(cancel).unwrap();
-    drop(guard);
-    let mut after_drop = unsafe { std::mem::zeroed::<libc::sigaction>() };
-    assert_eq!(
-        unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut after_drop) },
-        0
-    );
-    assert_eq!(after_drop.sa_sigaction, original.sa_sigaction);
+    let guard = signal_scope(cancel.clone()).unwrap();
+    let registration = guard.detach_registration();
 
-    // finish_for_exit transitions SIGHUP directly to SIG_IGN when the last guard drops.
-    let cancel = Arc::new(AtomicBool::new(false));
-    let guard = signal_scope(cancel).unwrap();
-    guard.finish_for_exit();
-    let mut after_exit = unsafe { std::mem::zeroed::<libc::sigaction>() };
-    assert_eq!(
-        unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut after_exit) },
-        0
-    );
-    assert_eq!(after_exit.sa_sigaction, libc::SIG_IGN);
+    // Subscriber callback is already removed, while SIGHUP stays caught instead of SIG_DFL.
+    raise(Signal::SIGHUP).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !shutdown_requested() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    thread::sleep(Duration::from_millis(10));
+    assert!(!cancel.load(Ordering::Acquire));
 
-    // Restore original SIGHUP disposition so subsequent tests run in a clean state.
-    assert_eq!(
-        unsafe { libc::sigaction(libc::SIGHUP, &original, std::ptr::null_mut()) },
-        0
-    );
+    SHUTDOWN.store(false, Ordering::Release);
+    INTERRUPTED.store(false, Ordering::Release);
+    drop(registration);
 }

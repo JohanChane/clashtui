@@ -606,12 +606,15 @@ fn signal_scope_inner(
 }
 
 impl SignalGuard {
-    /// Tear down this guard for final process exit while keeping `SIGHUP` ignored (`SIG_IGN`),
-    /// preventing a late or duplicate terminal hangup signal from killing the process between
-    /// signal-handler restoration and `_exit(0)`.
+    fn detach_registration(mut self) -> Option<platform::Signals> {
+        self.registration.take()
+    }
+
+    /// Unsubscribe this guard's wake callback while keeping the low-level OS signal
+    /// handlers installed through final process exit, preventing a late or duplicate
+    /// terminal hangup signal from hitting `SIG_DFL` between teardown and `_exit(0)`.
     pub(crate) fn finish_for_exit(self) {
-        platform::ignore_sighup_on_restore();
-        drop(self);
+        std::mem::forget(self.detach_registration());
     }
 }
 
