@@ -67,7 +67,17 @@ exit 0
         );
         write_executable(
             stubs.join("uname"),
-            "#!/bin/sh\nif [ \"${1:-}\" = \"-m\" ]; then printf 'x86_64\\n'; else printf 'Linux\\n'; fi\n",
+            r#"#!/bin/sh
+if [ "${1:-}" = "-m" ]; then
+    printf '%s\n' "${MOCK_UNAME_M:-x86_64}"
+else
+    printf '%s\n' "${MOCK_UNAME_S:-Linux}"
+fi
+"#,
+        );
+        write_executable(
+            stubs.join("ldd"),
+            "#!/bin/sh\nprintf '%s\\n' \"${MOCK_LDD_OUT:-ldd (GNU libc) 2.41}\"\n",
         );
         write_executable(
             stubs.join("curl"),
@@ -804,4 +814,136 @@ MOCK_EUID=0 SUDO_USER=johan need_group_relogin mihomo false || printf 'root_exis
         String::from_utf8_lossy(&relogin.stdout),
         "nonroot_missing=yes\nnonroot_present=no\nroot_added=yes\nroot_existing=no\n"
     );
+}
+
+#[test]
+fn unix_installer_selects_musl_release_assets_for_clashtui_and_singbox() {
+    let h = UnixInstallerHarness::new("installer-musl");
+
+    // 1. Default glibc environment downloads standard Linux archives (--upgrade bypasses host PATH binaries)
+    h.clear_curl_log();
+    let glibc_out = h.run_with_envs(
+        &[
+            "--upgrade",
+            "--is-user",
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            h.contrib_arg(),
+            "--rules-dat",
+            "no",
+            "--no-prompt",
+        ],
+        "v2",
+        &[("PATH", &h.path_env)],
+    );
+    assert_eq!(
+        glibc_out.status.code(),
+        Some(0),
+        "glibc install stderr: {}",
+        String::from_utf8_lossy(&glibc_out.stderr)
+    );
+    let glibc_urls = std::fs::read_to_string(&h.curl_log).unwrap();
+    assert!(glibc_urls.contains(
+        "https://github.com/JohanChane/clashtui/releases/download/v1.0.0/clashtui-linux-amd64-v1.0.0.gz"
+    ));
+    assert!(glibc_urls.contains(
+        "https://github.com/MetaCubeX/mihomo/releases/download/v1.0.0/mihomo-linux-amd64-v1-v1.0.0.gz"
+    ));
+    assert!(glibc_urls.contains(
+        "https://github.com/SagerNet/sing-box/releases/download/v1.0.0/sing-box-1.0.0-linux-amd64.tar.gz"
+    ));
+
+    // 2. musl environment selects -musl archives for clashtui and sing-box while keeping static mihomo asset
+    h.clear_curl_log();
+    let musl_out = h.run_with_envs(
+        &[
+            "--upgrade",
+            "--is-user",
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            h.contrib_arg(),
+            "--rules-dat",
+            "no",
+            "--no-prompt",
+        ],
+        "v3",
+        &[
+            ("PATH", &h.path_env),
+            ("MOCK_LDD_OUT", "musl libc (x86_64)\nVersion 1.2.5"),
+        ],
+    );
+    assert_eq!(
+        musl_out.status.code(),
+        Some(0),
+        "musl upgrade stderr: {}",
+        String::from_utf8_lossy(&musl_out.stderr)
+    );
+    let musl_urls = std::fs::read_to_string(&h.curl_log).unwrap();
+    assert!(musl_urls.contains(
+        "https://github.com/JohanChane/clashtui/releases/download/v1.0.0/clashtui-linux-amd64-musl-v1.0.0.gz"
+    ));
+    assert!(musl_urls.contains(
+        "https://github.com/MetaCubeX/mihomo/releases/download/v1.0.0/mihomo-linux-amd64-v1-v1.0.0.gz"
+    ));
+    assert!(musl_urls.contains(
+        "https://github.com/SagerNet/sing-box/releases/download/v1.0.0/sing-box-1.0.0-linux-amd64-musl.tar.gz"
+    ));
+
+    // 3. Loader-path fallback (when ldd and getconf are absent) and armv6 sing-box fallback (no -musl archive)
+    let fake_root = h.dir.join("libc-root");
+    std::fs::create_dir_all(fake_root.join("lib")).unwrap();
+    let no_ldd_bin = h.dir.join("no-ldd-bin");
+    std::fs::create_dir_all(&no_ldd_bin).unwrap();
+    std::os::unix::fs::symlink(h.stubs.join("uname"), no_ldd_bin.join("uname")).unwrap();
+
+    let probe = |has_loader: bool| -> Output {
+        let loader = fake_root.join("lib/ld-musl-x86_64.so.1");
+        if has_loader {
+            std::fs::write(&loader, "").unwrap();
+        } else {
+            let _ = std::fs::remove_file(&loader);
+        }
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c")
+            .arg(format!(
+                "set -eEuo pipefail\nsource \"{}\"\nPATH=\"{}\"\nif is_linux_musl; then printf musl; else printf glibc; fi\n",
+                h.installer.display(),
+                no_ldd_bin.display()
+            ))
+            .env("CLASHTUI_LIBC_ROOT", &fake_root);
+        run_command(&mut cmd, Duration::from_secs(10))
+    };
+    assert_eq!(String::from_utf8_lossy(&probe(false).stdout), "glibc");
+    assert_eq!(String::from_utf8_lossy(&probe(true).stdout), "musl");
+
+    h.clear_curl_log();
+    let armv6_work = h.dir.join("armv6-work");
+    std::fs::create_dir_all(&armv6_work).unwrap();
+    let mut armv6_cmd = Command::new("bash");
+    armv6_cmd
+        .arg("-c")
+        .arg(format!(
+            "set -eEuo pipefail\nsource \"{}\"\nprepare_binary sing-box \"{}/dest\" JohanChane/clashtui latest \"{}\" true false >/dev/null\n",
+            h.installer.display(),
+            armv6_work.display(),
+            armv6_work.display(),
+        ))
+        .env("PATH", &h.path_env)
+        .env("MOCK_CURL_LOG", &h.curl_log)
+        .env("MOCK_DL_VER", "v4")
+        .env("MOCK_UNAME_M", "armv6l")
+        .env("MOCK_LDD_OUT", "musl libc (armhf)");
+    let armv6_out = run_command(&mut armv6_cmd, Duration::from_secs(10));
+    assert_eq!(
+        armv6_out.status.code(),
+        Some(0),
+        "armv6 musl prepare_binary stderr: {}",
+        String::from_utf8_lossy(&armv6_out.stderr)
+    );
+    let armv6_urls = std::fs::read_to_string(&h.curl_log).unwrap();
+    assert!(armv6_urls.contains(
+        "https://github.com/SagerNet/sing-box/releases/download/v1.0.0/sing-box-1.0.0-linux-armv6.tar.gz"
+    ));
 }

@@ -39,7 +39,7 @@
 - **普通安装（按需复用，缺失才下载）**：按以下三级顺序准备二进制：
   1. `<install_dir>` 目标路径已存在可执行文件：原样保留（`Keep binary`），不下载、不覆盖；
   2. 系统 `PATH` 中存在同名可执行文件：拷贝至 `<install_dir>` 目标路径；
-  3. 从 GitHub Releases 下载至临时目录后安装：`clashtui` 从 `--repo`（默认 `JohanChane/clashtui`，仅 `amd64` / `arm64`）下载；`mihomo` 与 `sing-box` 分别从 `MetaCubeX/mihomo`、`SagerNet/sing-box` 下载最新正式版（`latest`）。
+  3. 从 GitHub Releases 下载至临时目录后安装：`clashtui` 从 `--repo`（默认 `JohanChane/clashtui`，仅 `amd64` / `arm64`）下载；`mihomo` 与 `sing-box` 分别从 `MetaCubeX/mihomo`、`SagerNet/sing-box` 下载最新正式版（`latest`）。在 `musl` Linux 系统上，脚本自动为 `clashtui` 与 `sing-box` 选用 `-musl` 归档包（`mihomo` 官方二进制本身为静态链接）。
   - **指定版本例外**：普通安装时若显式传入非 `latest` 的 `--version <TAG>`（`-Version <TAG>`）或 `--prerelease`（`-Prerelease`），`clashtui` 会跳过前两步本地复用、直接下载对应版本覆盖 `<install_dir>/bin/clashtui`；核心二进制仍走上述三级复用逻辑。
 - **升级（`--upgrade` / `-Upgrade`）**：
   - 跳过 `<install_dir>` 与 `PATH` 复用，从 GitHub Releases 下载并覆盖 `<install_dir>` 下的 `clashtui` 与目标核心二进制（若本地已装 `mihomo` / `sing-box` 通过 `-v` / `version` 报告的版本已与上游最新正式版标签一致，则双端均直接保留并跳过该核心的下载与解压）。

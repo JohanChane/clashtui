@@ -123,6 +123,10 @@ jobs:
             > "clashtui-linux-amd64-${RELEASE_TAG}.gz"
           gzip -c ./artifacts/clashtui-arm64 \
             > "clashtui-linux-arm64-${RELEASE_TAG}.gz"
+          gzip -c ./artifacts/clashtui-amd64-musl \
+            > "clashtui-linux-amd64-musl-${RELEASE_TAG}.gz"
+          gzip -c ./artifacts/clashtui-arm64-musl \
+            > "clashtui-linux-arm64-musl-${RELEASE_TAG}.gz"
           gzip -c ./artifacts/clashtui-darwin-amd64 \
             > "clashtui-darwin-amd64-${RELEASE_TAG}.gz"
           gzip -c ./artifacts/clashtui-darwin-arm64 \
@@ -150,6 +154,8 @@ jobs:
           files: |
             clashtui-linux-amd64-${{ env.RELEASE_TAG }}.gz
             clashtui-linux-arm64-${{ env.RELEASE_TAG }}.gz
+            clashtui-linux-amd64-musl-${{ env.RELEASE_TAG }}.gz
+            clashtui-linux-arm64-musl-${{ env.RELEASE_TAG }}.gz
             clashtui-darwin-amd64-${{ env.RELEASE_TAG }}.gz
             clashtui-darwin-arm64-${{ env.RELEASE_TAG }}.gz
             clashtui-windows-amd64-${{ env.RELEASE_TAG }}.zip
