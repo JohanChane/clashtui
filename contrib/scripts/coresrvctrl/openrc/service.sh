@@ -45,10 +45,28 @@ run_update_command() {
     fi
 }
 
+user_rc_dir() {
+    printf '%s/rc' "${XDG_CONFIG_HOME:-${HOME:?HOME is required}/.config}"
+}
+
+ensure_user_softlevel() {
+    [ "$scope" = user ] || return 0
+    [ -f "$XDG_RUNTIME_DIR/openrc/softlevel" ] && return 0
+    mkdir -p -- "$XDG_RUNTIME_DIR/openrc" || fail "Cannot initialize OpenRC user runtime directory: $XDG_RUNTIME_DIR/openrc"
+    : > "$XDG_RUNTIME_DIR/openrc/softlevel" || fail "Cannot initialize OpenRC user softlevel: $XDG_RUNTIME_DIR/openrc/softlevel"
+}
+
+ensure_user_default_runlevel() {
+    [ "$scope" = user ] || return 0
+    default_dir="$(user_rc_dir)/runlevels/default"
+    [ -d "$default_dir" ] && return 0
+    mkdir -p -- "$default_dir" || fail "Cannot create OpenRC user runlevel directory: $default_dir"
+}
+
 check_service_directories() {
     # Do not infer absence from a service directory we cannot inspect.
     if [ "$scope" = user ]; then
-        set -- /etc/user/init.d "${XDG_CONFIG_HOME:-${HOME:?HOME is required}/.config}/rc/init.d"
+        set -- /etc/user/init.d "$(user_rc_dir)/init.d"
     else
         set -- /etc/init.d /usr/local/etc/init.d
     fi
@@ -75,6 +93,11 @@ query_status() {
         stopped=true
         return
     fi
+    if [ "$scope" = user ] && [ ! -f "$XDG_RUNTIME_DIR/openrc/softlevel" ]; then
+        state=inactive
+        stopped=true
+        return
+    fi
 
     result=0
     details=$(run_service_command "$service" status 2>&1) || result=$?
@@ -89,7 +112,10 @@ query_status() {
 start_service() {
     query_status
     require_installed
-    [ "$state" = active ] || run_service_command "$service" start
+    if [ "$state" != active ]; then
+        ensure_user_softlevel
+        run_service_command "$service" start
+    fi
 }
 
 stop_service() {
@@ -100,6 +126,7 @@ stop_service() {
 restart_service() {
     query_status
     require_installed
+    ensure_user_softlevel
     run_service_command "$service" restart
 }
 
@@ -111,6 +138,9 @@ reload_service() {
 }
 
 remove_default_runlevel() {
+    if [ "$scope" = user ] && [ ! -d "$(user_rc_dir)/runlevels/default" ]; then
+        return 0
+    fi
     # Deleting an absent membership is an error in rc-update itself.
     membership=$(run_update_command show default) || fail 'Cannot query OpenRC runlevel membership'
     enabled=false
@@ -127,6 +157,7 @@ EOF_MEMBERSHIP
 enable_autostart() {
     query_status
     require_installed
+    ensure_user_default_runlevel
     run_update_command add "$service" default
 }
 
@@ -141,7 +172,7 @@ uninstall_service() {
     [ "$stopped" = true ] || run_service_command "$service" stop
     remove_default_runlevel
     if [ "$scope" = user ]; then
-        rm -f -- "${XDG_CONFIG_HOME:-${HOME:?HOME is required}/.config}/rc/init.d/$service"
+        rm -f -- "$(user_rc_dir)/init.d/$service"
     else
         run_privileged rm -f -- "/etc/init.d/$service"
     fi

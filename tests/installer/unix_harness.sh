@@ -15,7 +15,8 @@ installation_dir() {
 service_dir() {
   case "$1:$2" in
     user:systemd) printf '%s/systemd/user' "${XDG_CONFIG_HOME:-$HOME/.config}" ;;
-    system:systemd) printf '%s' "$MOCK_SYS_SERVICE_DIR" ;;
+    user:openrc) printf '%s/rc/init.d' "${XDG_CONFIG_HOME:-$HOME/.config}" ;;
+    system:systemd|system:openrc) printf '%s' "$MOCK_SYS_SERVICE_DIR" ;;
     *) die "unexpected service_dir $1:$2" ;;
   esac
 }

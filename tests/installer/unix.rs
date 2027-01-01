@@ -66,6 +66,51 @@ exit 0
 "#,
         );
         write_executable(
+            stubs.join("rc-service"),
+            r#"#!/bin/sh
+if [ "${1:-}" = "--help" ]; then
+    printf 'Usage: rc-service [--user]\n'
+    exit 0
+fi
+is_user=false
+if [ "${1:-}" = "--user" ]; then
+    is_user=true
+    shift
+fi
+if [ "${1:-}" = "--exists" ]; then
+    if [ "$is_user" = true ]; then
+        [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d/${2:-}" ] && exit 0
+        exit 1
+    fi
+    exit 0
+fi
+if [ "$is_user" = true ] && [ ! -f "${XDG_RUNTIME_DIR:-}/openrc/softlevel" ]; then
+    printf ' * You are attempting to run an openrc service on a system which openrc did not boot.\n' >&2
+    exit 1
+fi
+if [ "${2:-}" = status ]; then
+    printf ' * status: stopped\n'
+    exit 3
+fi
+exit 0
+"#,
+        );
+        write_executable(
+            stubs.join("rc-update"),
+            r#"#!/bin/sh
+is_user=false
+if [ "${1:-}" = "--user" ]; then
+    is_user=true
+    shift
+fi
+if [ "$is_user" = true ] && [ ! -d "${XDG_CONFIG_HOME:-$HOME/.config}/rc/runlevels/default" ]; then
+    printf " * rc-update: \`default' is not a valid runlevel\n" >&2
+    exit 1
+fi
+exit 0
+"#,
+        );
+        write_executable(
             stubs.join("uname"),
             r#"#!/bin/sh
 if [ "${1:-}" = "-m" ]; then
@@ -946,4 +991,97 @@ fn unix_installer_selects_musl_release_assets_for_clashtui_and_singbox() {
     assert!(armv6_urls.contains(
         "https://github.com/SagerNet/sing-box/releases/download/v1.0.0/sing-box-1.0.0-linux-armv6.tar.gz"
     ));
+}
+
+#[test]
+fn unix_installer_openrc_scopes_net_dependency_and_initializes_user_runlevel() {
+    let h = UnixInstallerHarness::new("installer-openrc");
+    let xdg_rt = h.dir.join("xdg-runtime");
+    std::fs::create_dir_all(&xdg_rt).unwrap();
+
+    // 1. System OpenRC install retains pidfile and `need net` dependency.
+    let sys_out = h.run(
+        &[
+            "--service-controller",
+            "openrc",
+            "--contrib-dir",
+            h.contrib_arg(),
+            "--rules-dat",
+            "no",
+            "--no-prompt",
+        ],
+        "v2",
+    );
+    assert_eq!(
+        sys_out.status.code(),
+        Some(0),
+        "openrc system stderr: {}",
+        String::from_utf8_lossy(&sys_out.stderr)
+    );
+    for svc in ["clashtui_mihomo", "clashtui_singbox"] {
+        let path = h.sys_service_dir.join(svc);
+        let body = std::fs::read_to_string(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        assert!(body.contains("pidfile=\"/run/${RC_SVCNAME}.pid\""));
+        assert!(body.contains("depend() {\n    need net\n}"));
+        if svc == "clashtui_singbox" {
+            assert!(body.contains("extra_started_commands=\"reload\""));
+        }
+    }
+
+    // 2. User OpenRC install omits system-only pidfile/`need net` and prepares runlevels/default + softlevel.
+    let user_out = h.run_with_envs(
+        &[
+            "--is-user",
+            "--service-controller",
+            "openrc",
+            "--contrib-dir",
+            h.contrib_arg(),
+            "--rules-dat",
+            "no",
+            "--no-prompt",
+        ],
+        "v2",
+        &[("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap())],
+    );
+    assert_eq!(
+        user_out.status.code(),
+        Some(0),
+        "openrc user stderr: {}",
+        String::from_utf8_lossy(&user_out.stderr)
+    );
+    assert!(h.xdg_cfg.join("rc/runlevels/default").is_dir());
+    assert!(xdg_rt.join("openrc/softlevel").is_file());
+    for svc in ["clashtui_mihomo", "clashtui_singbox"] {
+        let path = h.xdg_cfg.join("rc/init.d").join(svc);
+        let body = std::fs::read_to_string(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        assert!(!body.contains("pidfile="), "unexpected pidfile in {body}");
+        assert!(
+            !body.contains("need net"),
+            "unexpected system `need net` dependency in user OpenRC script: {body}"
+        );
+        if svc == "clashtui_singbox" {
+            assert!(body.contains("extra_started_commands=\"reload\""));
+        }
+    }
+
+    // 3. Uninstall succeeds cleanly even if softlevel and runlevels/default are absent (e.g. after reboot).
+    std::fs::remove_dir_all(xdg_rt.join("openrc")).unwrap();
+    std::fs::remove_dir_all(h.xdg_cfg.join("rc/runlevels")).unwrap();
+    let uninst_out = h.run_with_envs(
+        &["-u", "--is-user", "--service-controller", "openrc", "-y"],
+        "v2",
+        &[("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap())],
+    );
+    assert_eq!(
+        uninst_out.status.code(),
+        Some(0),
+        "openrc user uninstall stderr: {}",
+        String::from_utf8_lossy(&uninst_out.stderr)
+    );
+    assert!(!h.xdg_cfg.join("rc/init.d/clashtui_mihomo").exists());
+    assert!(!h.xdg_cfg.join("rc/init.d/clashtui_singbox").exists());
 }

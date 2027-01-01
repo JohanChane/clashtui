@@ -91,9 +91,18 @@ if [ "${1:-}" = "--help" ]; then
     exit 0
 fi
 [ -z "${MOCK_LOG:-}" ] || printf 'rc-service %s\n' "$*" >> "$MOCK_LOG"
-[ "${1:-}" = "--user" ] && shift
+is_user=false
+if [ "${1:-}" = "--user" ]; then
+    is_user=true
+    shift
+fi
 if [ "${1:-}" = "--exists" ]; then
-    exit 0
+    [ "${MOCK_SVC_EXISTS:-1}" = 1 ] && exit 0
+    exit 1
+fi
+if [ "$is_user" = true ] && [ ! -f "${XDG_RUNTIME_DIR:-}/openrc/softlevel" ]; then
+    printf ' * You are attempting to run an openrc service on a system which openrc did not boot.\n * touch %s/openrc/softlevel\n' "${XDG_RUNTIME_DIR:-}" >&2
+    exit 1
 fi
 if [ "${2:-}" = status ]; then
     if [ "${MOCK_SVC_STATE:-active}" = inactive ]; then
@@ -109,9 +118,22 @@ exit 0
             "rc-update",
             r#"#!/bin/sh
 [ -z "${MOCK_LOG:-}" ] || printf 'rc-update %s\n' "$*" >> "$MOCK_LOG"
-[ "${1:-}" = "--user" ] && shift
+is_user=false
+if [ "${1:-}" = "--user" ]; then
+    is_user=true
+    shift
+fi
+if [ "$is_user" = true ]; then
+    rc_default="${XDG_CONFIG_HOME:-${HOME:-}/.config}/rc/runlevels/default"
+    if [ ! -d "$rc_default" ]; then
+        printf " * rc-update: \`default' is not a valid runlevel\n" >&2
+        exit 1
+    fi
+fi
 if [ "${1:-}" = show ]; then
-    printf ' clashtui_mihomo | default\n'
+    if [ "${MOCK_RC_DEFAULT_ENABLED:-1}" = 1 ]; then
+        printf ' clashtui_mihomo | default\n'
+    fi
 fi
 exit 0
 "#,
@@ -882,4 +904,127 @@ fn unix_shell_named_args_and_script_entry_contracts() {
         );
         assert_fail(&no_desktop, "mode: \"interactive\"", "open.sh no desktop");
     }
+}
+
+#[test]
+fn openrc_user_service_handles_unbooted_runtime_and_missing_default_runlevel() {
+    let h = ShellHarness::new("clashtui-openrc-user");
+    let home = h.dir.join("home");
+    let xdg_cfg = home.join(".config");
+    let xdg_rt = h.dir.join("runtime");
+    let mock_log = h.dir.join("openrc.log");
+    let unit_file = xdg_cfg.join("rc/init.d/clashtui_mihomo");
+    let softlevel = xdg_rt.join("openrc/softlevel");
+    let default_runlevel = xdg_cfg.join("rc/runlevels/default");
+
+    std::fs::create_dir_all(unit_file.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&xdg_rt).unwrap();
+    std::fs::write(&unit_file, "#!/sbin/openrc-run\n").unwrap();
+
+    let run_openrc_user = |op: &str, svc_state: &str| -> ProcessOutput {
+        h.run_script(
+            "coresrvctrl/openrc/service.sh",
+            &[
+                "--operation",
+                op,
+                "--scope",
+                "user",
+                "--service-name",
+                "clashtui_mihomo",
+            ],
+            Some(h.manifest_scripts.as_path()),
+            &[
+                ("HOME", home.to_str().unwrap()),
+                ("XDG_CONFIG_HOME", xdg_cfg.to_str().unwrap()),
+                ("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap()),
+                ("MOCK_LOG", mock_log.to_str().unwrap()),
+                ("MOCK_SVC_STATE", svc_state),
+            ],
+            Input::Closed,
+        )
+    };
+
+    // 1. Read-only status and no-op stop/reload/disable-autostart succeed without softlevel or default runlevel.
+    let status_unbooted = run_openrc_user("status", "active");
+    assert_eq!(
+        status_unbooted.status.code(),
+        Some(0),
+        "stderr={:?}",
+        String::from_utf8_lossy(&status_unbooted.captured.stderr)
+    );
+    assert_eq!(status_unbooted.captured.stdout, b"inactive\n");
+    assert!(!softlevel.exists());
+
+    for op in ["stop", "reload", "disable-autostart"] {
+        let res = run_openrc_user(op, "inactive");
+        assert_eq!(
+            res.status.code(),
+            Some(0),
+            "{op} stderr={:?}",
+            String::from_utf8_lossy(&res.captured.stderr)
+        );
+    }
+    assert!(!softlevel.exists());
+    assert!(!default_runlevel.exists());
+
+    // 2. enable-autostart creates rc/runlevels/default before invoking rc-update --user add.
+    let _ = std::fs::remove_file(&mock_log);
+    let enable = run_openrc_user("enable-autostart", "inactive");
+    assert_eq!(
+        enable.status.code(),
+        Some(0),
+        "enable-autostart stderr={:?}",
+        String::from_utf8_lossy(&enable.captured.stderr)
+    );
+    assert!(default_runlevel.is_dir());
+    assert!(
+        std::fs::read_to_string(&mock_log)
+            .unwrap()
+            .contains("rc-update --user add clashtui_mihomo default")
+    );
+
+    // 3. start initializes $XDG_RUNTIME_DIR/openrc/softlevel on demand before rc-service --user start.
+    let _ = std::fs::remove_file(&mock_log);
+    let start = run_openrc_user("start", "inactive");
+    assert_eq!(
+        start.status.code(),
+        Some(0),
+        "start stderr={:?}",
+        String::from_utf8_lossy(&start.captured.stderr)
+    );
+    assert!(softlevel.is_file());
+    assert!(
+        std::fs::read_to_string(&mock_log)
+            .unwrap()
+            .contains("rc-service --user clashtui_mihomo start")
+    );
+
+    // 4. Once softlevel exists, status queries rc-service --user status and uninstall stops + removes membership.
+    let status_active = run_openrc_user("status", "active");
+    assert_eq!(status_active.status.code(), Some(0));
+    assert_eq!(status_active.captured.stdout, b"active\n");
+
+    // 5. After a simulated reboot wiping $XDG_RUNTIME_DIR/openrc, restart re-initializes softlevel.
+    std::fs::remove_dir_all(xdg_rt.join("openrc")).unwrap();
+    let restart = run_openrc_user("restart", "inactive");
+    assert_eq!(
+        restart.status.code(),
+        Some(0),
+        "restart stderr={:?}",
+        String::from_utf8_lossy(&restart.captured.stderr)
+    );
+    assert!(softlevel.is_file());
+
+    let _ = std::fs::remove_file(&mock_log);
+    let uninstall = run_openrc_user("uninstall", "active");
+    assert_eq!(
+        uninstall.status.code(),
+        Some(0),
+        "uninstall stderr={:?}",
+        String::from_utf8_lossy(&uninstall.captured.stderr)
+    );
+    let log = std::fs::read_to_string(&mock_log).unwrap();
+    assert!(log.contains("rc-service --user clashtui_mihomo stop"));
+    assert!(log.contains("rc-update --user del clashtui_mihomo default"));
+    assert!(!unit_file.exists());
 }
