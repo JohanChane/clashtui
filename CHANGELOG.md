@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Publish static Linux `musl` release archives (`clashtui-linux-amd64-musl-*.gz`, `clashtui-linux-arm64-musl-*.gz`) and automatically select `-musl` archives for `clashtui` and `sing-box` in the Unix installer on `musl`-based distributions such as Alpine Linux
+- Add `Suspend` global action bound to `<C-z>` by default and bind `<C-c>` to dismiss active popups/help/pending chords or quit when no user command is running (yazi-style `Ctrl-Z` / `Ctrl-C` behavior)
 
 ### Fixed
 - Keep `SIGHUP` handled across final TUI teardown until process exit so delayed or duplicate terminal hangup signals cannot kill `clashtui` after signal-guard cleanup

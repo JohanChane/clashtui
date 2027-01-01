@@ -495,8 +495,9 @@ impl App {
             && kv
                 .modifiers
                 .contains(crossterm::event::KeyModifiers::CONTROL)
+            && self.commands.cancel_user_command()
         {
-            self.commands.cancel();
+            self.input.cancel();
             return;
         }
         if self.popup.check() {
@@ -608,6 +609,10 @@ impl App {
                 self.switch_tab((self.shown + offset) % count);
             }
             AppAction::Quit => self.quit = true,
+            AppAction::Suspend => {
+                #[cfg(unix)]
+                self.tx.signal(SignalEvent::Suspend);
+            }
             AppAction::Help => self.help.toggle(),
             AppAction::OpenClashtuiCoreDir
             | AppAction::OpenCoreConfigDir

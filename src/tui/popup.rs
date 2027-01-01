@@ -155,6 +155,13 @@ impl<C: Msg> PopupView for Instance<C> {
         if self.content.dismiss_on_any_key() {
             return self.content.match_key_event(kv);
         }
+        if kv.code == KeyCode::Char('c')
+            && kv
+                .modifiers
+                .contains(ratatui::crossterm::event::KeyModifiers::CONTROL)
+        {
+            return Route::Drop;
+        }
         if matches!(kv.code, KeyCode::Tab) {
             self.is_focus_prompt = (!self.is_focus_prompt) && self.prompt.is_some();
             return Route::Keep;
