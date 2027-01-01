@@ -303,8 +303,11 @@ preflight() {
     openrc)
       command_exists rc-service && command_exists rc-update || die 'OpenRC requires rc-service and rc-update'
       if [ "$scope" = user ]; then
-        [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] || die 'OpenRC user services require XDG_RUNTIME_DIR'
+        [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -x "$XDG_RUNTIME_DIR" ] || die 'OpenRC user services require XDG_RUNTIME_DIR'
         [[ "$(rc-service --help 2>&1)" == *--user* ]] || die 'This OpenRC version does not support user services'
+        if [ "$action" = install ] && [ ! -f "$XDG_RUNTIME_DIR/openrc/softlevel" ]; then
+          die "OpenRC user session is not running ($XDG_RUNTIME_DIR/openrc/softlevel missing); enable pam_openrc or /etc/init.d/user.$(login_user_name) first"
+        fi
       fi
       ;;
   esac
@@ -910,12 +913,14 @@ EOF_OPENRC
 extra_started_commands="reload"
 EOF_OPENRC
   fi
-  cat <<'EOF_OPENRC'
+  if [ "$scope" = system ]; then
+    cat <<'EOF_OPENRC'
 
 depend() {
     need net
 }
 EOF_OPENRC
+  fi
   if [ "$core" = sing-box ]; then
     cat <<'EOF_OPENRC'
 

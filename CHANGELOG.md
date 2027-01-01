@@ -13,9 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish static Linux `musl` release archives (`clashtui-linux-amd64-musl-*.gz`, `clashtui-linux-arm64-musl-*.gz`) and automatically select `-musl` archives for `clashtui` and `sing-box` in the Unix installer on `musl`-based distributions such as Alpine Linux
 - Add `Suspend` global action bound to `<C-z>` by default and bind `<C-c>` to dismiss active popups/help/pending chords or quit when no user command is running (yazi-style `Ctrl-Z` / `Ctrl-C` behavior)
 
+### Changed
+- Replace `dockers/manage.py` `update-bin` and passthrough `install` flags with opinionated `install [--is-user]` and `upgrade [--is-user] [--reset-config]` commands using local `./installs/install`, `./contrib`, and host-built `clashtui` binaries
+
 ### Fixed
 - Keep `SIGHUP` handled across final TUI teardown until process exit so delayed or duplicate terminal hangup signals cannot kill `clashtui` after signal-guard cleanup
-- Support user-mode `systemd` (`--is-user`) in the Debian Docker test target and initialize OpenRC user `softlevel` and container network dependencies in the Alpine Docker test target
+- Detach OpenRC `start` / `restart` into a new session (`setsid`) so ClashTui's process-group cleanup cannot kill `supervise-daemon` (`status: unsupervised`), handle OpenRC exit code `64` as `inactive`, omit system-only `need net` from `--is-user` init scripts, and require an active OpenRC user session (`pam_openrc` or `/etc/init.d/user.<user>`)
+- Support user-mode `systemd` (`--is-user`) in the Debian Docker test target and boot native OpenRC user sessions (`openrc-user.sh`) alongside container network dependencies in the Alpine and Gentoo Docker test targets
 
 ### Removed
 - Remove bundled `generating-sing-box-configs` and `migrating-sing-box-configs` agent skills from `.agents/skills/`

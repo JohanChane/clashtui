@@ -12,7 +12,7 @@ Test containers for clashtui across Linux init systems and libcs. Select a targe
 
 ## Prerequisites
 
-Containers do not include a Rust toolchain. `install` and `update-bin` cross-compile on the host with [Zig](https://ziglang.org/) and `cargo-zigbuild` (`musl` for Alpine without `gcompat`; `gnu.2.17` for Debian and Gentoo to avoid host-glibc mismatches):
+Containers do not include a Rust toolchain. `install` and `upgrade` cross-compile `clashtui` on the host with [Zig](https://ziglang.org/) and `cargo-zigbuild` (`musl` for Alpine without `gcompat`; `gnu.2.17` for Debian and Gentoo to avoid host-glibc mismatches):
 
 ```bash
 cargo install cargo-zigbuild
@@ -39,20 +39,15 @@ cargo install cargo-zigbuild
 Start the target container first (`./dockers/manage.py -t <target> start`), then run from the host:
 
 ```bash
-# Build release binary, run ./installs/install with local ./contrib, and sync binary
+# Install: build release binary, run `bash installs/install --contrib-dir ./contrib [--is-user] -y`, and sync clashtui
 ./dockers/manage.py -t debian install
-./dockers/manage.py -t debian install --yes --rules-dat no
-./dockers/manage.py -t gentoo install --is-user --yes
+./dockers/manage.py -t alpine install --is-user
 
-# Rebuild and overwrite only the installed clashtui binary (re-run `install` if contrib/ changed)
-./dockers/manage.py -t debian update-bin
-./dockers/manage.py -t gentoo update-bin --is-user
-
-# Uninstall inside the container
-./dockers/manage.py -t debian install --uninstall --yes
+# Upgrade: build release binary, run `bash installs/install --upgrade --contrib-dir ./contrib [--is-user] [--reset-config] -y`, and sync clashtui
+./dockers/manage.py -t debian upgrade
+./dockers/manage.py -t alpine upgrade --is-user --reset-config
 ```
 
-- Pass `--debug` to `install` or `update-bin` for faster debug builds (default: `--release`).
-- Extra flags after `install` are forwarded to `./installs/install` (use `-- --help` to view installer options).
-- `update-bin` auto-detects `system` (`/opt/clashtui/bin/clashtui`) vs `user` (`~/.local/clashtui/bin/clashtui`) from the container's `config.yaml` unless `--system` or `--is-user` is specified.
+- `install` defaults to `system` mode (`/opt/clashtui`); pass `--is-user` for `user` mode (`~/.local/clashtui`).
+- `upgrade` auto-detects the installed scope when `--is-user` is omitted (matching `installs/install --upgrade`), supports `--reset-config`, and atomically overwrites `clashtui` with the freshly built host binary. For other `installs/install` flags (such as `-u`), open `./dockers/manage.py -t <target> shell` and run `bash installs/install ...` directly.
 - Verify in `./dockers/manage.py -t <target> shell` (`clashtui --version`, `clashtui service status`, `clashtui`; use `~/.local/clashtui/bin/clashtui` in user mode). In system mode, re-enter any shell opened before `install` so `mihomo`/`sing-box` group memberships apply.

@@ -13,20 +13,45 @@ check_environment() {
             *--user*) ;;
             *) fail 'This OpenRC version does not support user services' ;;
         esac
+        if [ "$operation" != uninstall ] && [ ! -f "$XDG_RUNTIME_DIR/openrc/softlevel" ]; then
+            fail "OpenRC user session is not running ($XDG_RUNTIME_DIR/openrc/softlevel missing); enable pam_openrc or /etc/init.d/user.<username> first"
+        fi
+    fi
+}
+
+run_detached() {
+    if command -v setsid >/dev/null 2>&1; then
+        # Upstream OpenRC `supervise-daemon` backgrounds itself without calling `setsid()` on the
+        # supervisor process (only on its child), leaving `supervise-daemon` in `service.sh`'s
+        # process group where ClashTui's command runner would terminate it on exit.
+        # Wrapping in `sh -c 'setsid "$@"; exit $?'` ensures `setsid` is never a process-group
+        # leader (even under `sudo` `use_pty`), so BusyBox/util-linux `setsid` never forks away
+        # and propagates `rc-service`'s exact exit status synchronously.
+        sh -c 'setsid "$@"; exit $?' _ "$@"
+    else
+        "$@"
     fi
 }
 
 run_service_command() {
     if [ "$scope" = user ]; then
-        if [ "${2:-}" = status ]; then
-            LC_ALL=C RC_NOCOLOR=YES rc-service --user "$@"
-        else
-            rc-service --user "$@"
-        fi
-    elif [ "${2:-}" = status ]; then
-        LC_ALL=C RC_NOCOLOR=YES rc-service "$@"
+        case "${2:-}" in
+            status) LC_ALL=C RC_NOCOLOR=YES rc-service --user "$@" ;;
+            start|restart) run_detached rc-service --user "$@" ;;
+            *) rc-service --user "$@" ;;
+        esac
     else
-        run_privileged rc-service "$@"
+        case "${2:-}" in
+            status) LC_ALL=C RC_NOCOLOR=YES rc-service "$@" ;;
+            start|restart)
+                if command -v setsid >/dev/null 2>&1; then
+                    run_privileged sh -c 'setsid "$@"; exit $?' _ rc-service "$@"
+                else
+                    run_privileged rc-service "$@"
+                fi
+                ;;
+            *) run_privileged rc-service "$@" ;;
+        esac
     fi
 }
 
@@ -81,7 +106,7 @@ query_status() {
     case "$result:$details" in
         0:*'status: started'*) state=active ;;
         3:*'status: stopped'*) state=inactive; stopped=true ;;
-        4:*'status: stopping'*|8:*'status: starting'*|16:*'status: inactive'*|32:*'status: crashed'*) state=inactive ;;
+        4:*'status: stopping'*|8:*'status: starting'*|16:*'status: inactive'*|32:*'status: crashed'*|64:*'status: unsupervised'*) state=inactive ;;
         *) fail "OpenRC status query failed ($result): $details" ;;
     esac
 }
@@ -137,6 +162,11 @@ disable_autostart() {
 }
 
 uninstall_service() {
+    if [ "$scope" = user ] && [ ! -f "$XDG_RUNTIME_DIR/openrc/softlevel" ]; then
+        rc_dir="${XDG_CONFIG_HOME:-${HOME:?HOME is required}/.config}/rc"
+        rm -f -- "$rc_dir/runlevels/default/$service" "$rc_dir/init.d/$service"
+        return
+    fi
     query_status
     [ "$stopped" = true ] || run_service_command "$service" stop
     remove_default_runlevel

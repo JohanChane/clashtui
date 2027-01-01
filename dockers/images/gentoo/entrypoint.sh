@@ -6,13 +6,19 @@ if [ ! -f /run/openrc/softlevel ]; then
     touch /run/openrc/softlevel
 fi
 
-# Prepare XDG_RUNTIME_DIR for OpenRC --user testing
+# Prepare XDG_RUNTIME_DIR and boot OpenRC user session (when supported) for --user testing
 johan_uid=$(id -u johan 2>/dev/null || true)
 if [ -n "$johan_uid" ]; then
     runtime_dir="/run/user/$johan_uid"
     mkdir -p "$runtime_dir"
     chown johan:johan "$runtime_dir"
     chmod 700 "$runtime_dir"
+    for openrc_user_sh in /usr/libexec/rc/sh/openrc-user.sh /lib/rc/sh/openrc-user.sh; do
+        if [ -x "$openrc_user_sh" ]; then
+            su - johan -c "XDG_RUNTIME_DIR='$runtime_dir' '$openrc_user_sh' start 3>/dev/null"
+            break
+        fi
+    done
 fi
 
 echo "=== Gentoo OpenRC + clashtui Dev Container ==="

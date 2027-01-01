@@ -91,16 +91,36 @@ if [ "${1:-}" = "--help" ]; then
     exit 0
 fi
 [ -z "${MOCK_LOG:-}" ] || printf 'rc-service %s\n' "$*" >> "$MOCK_LOG"
-[ "${1:-}" = "--user" ] && shift
+is_user=false
+if [ "${1:-}" = "--user" ]; then
+    is_user=true
+    shift
+fi
 if [ "${1:-}" = "--exists" ]; then
-    exit 0
+    [ "${MOCK_SVC_EXISTS:-1}" = 1 ] && exit 0
+    exit 1
+fi
+if [ "$is_user" = true ] && [ ! -f "${XDG_RUNTIME_DIR:-}/openrc/softlevel" ]; then
+    printf ' * You are attempting to run an openrc service on a system which openrc did not boot.\n * touch %s/openrc/softlevel\n' "${XDG_RUNTIME_DIR:-}" >&2
+    exit 1
 fi
 if [ "${2:-}" = status ]; then
-    if [ "${MOCK_SVC_STATE:-active}" = inactive ]; then
-        printf ' * status: stopped\n'
-        exit 3
-    fi
+    case "${MOCK_SVC_STATE:-active}" in
+        inactive)
+            printf ' * status: stopped\n'
+            exit 3
+            ;;
+        unsupervised)
+            printf ' * status: unsupervised\n'
+            exit 64
+            ;;
+    esac
     printf ' * status: started\n'
+    exit 0
+fi
+if [ -n "${MOCK_SUPERVISOR_PIDFILE:-}" ] && { [ "${2:-}" = start ] || [ "${2:-}" = restart ]; }; then
+    /bin/sleep 30 </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$MOCK_SUPERVISOR_PIDFILE"
 fi
 exit 0
 "#,
@@ -109,9 +129,22 @@ exit 0
             "rc-update",
             r#"#!/bin/sh
 [ -z "${MOCK_LOG:-}" ] || printf 'rc-update %s\n' "$*" >> "$MOCK_LOG"
-[ "${1:-}" = "--user" ] && shift
+is_user=false
+if [ "${1:-}" = "--user" ]; then
+    is_user=true
+    shift
+fi
+if [ "$is_user" = true ]; then
+    rc_default="${XDG_CONFIG_HOME:-${HOME:-}/.config}/rc/runlevels/default"
+    if [ ! -d "$rc_default" ]; then
+        printf " * rc-update: \`default' is not a valid runlevel\n" >&2
+        exit 1
+    fi
+fi
 if [ "${1:-}" = show ]; then
-    printf ' clashtui_mihomo | default\n'
+    if [ "${MOCK_RC_DEFAULT_ENABLED:-1}" = 1 ]; then
+        printf ' clashtui_mihomo | default\n'
+    fi
 fi
 exit 0
 "#,
@@ -882,4 +915,157 @@ fn unix_shell_named_args_and_script_entry_contracts() {
         );
         assert_fail(&no_desktop, "mode: \"interactive\"", "open.sh no desktop");
     }
+}
+
+#[test]
+fn openrc_user_service_requires_running_session_except_on_uninstall() {
+    let h = ShellHarness::new("clashtui-openrc-user");
+    let home = h.dir.join("home");
+    let xdg_cfg = home.join(".config");
+    let xdg_rt = h.dir.join("runtime");
+    let mock_log = h.dir.join("openrc.log");
+    let unit_file = xdg_cfg.join("rc/init.d/clashtui_mihomo");
+    let softlevel = xdg_rt.join("openrc/softlevel");
+    let default_runlevel = xdg_cfg.join("rc/runlevels/default");
+
+    std::fs::create_dir_all(unit_file.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&xdg_rt).unwrap();
+    std::fs::write(&unit_file, "#!/sbin/openrc-run\n").unwrap();
+
+    let run_openrc_user = |op: &str, svc_state: &str| -> ProcessOutput {
+        h.run_script(
+            "coresrvctrl/openrc/service.sh",
+            &[
+                "--operation",
+                op,
+                "--scope",
+                "user",
+                "--service-name",
+                "clashtui_mihomo",
+            ],
+            Some(h.manifest_scripts.as_path()),
+            &[
+                ("HOME", home.to_str().unwrap()),
+                ("XDG_CONFIG_HOME", xdg_cfg.to_str().unwrap()),
+                ("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap()),
+                ("MOCK_LOG", mock_log.to_str().unwrap()),
+                ("MOCK_SVC_STATE", svc_state),
+            ],
+            Input::Closed,
+        )
+    };
+
+    // 1. Without an OS-started OpenRC user session (no softlevel), runtime operations fail fast without creating files.
+    for op in [
+        "status",
+        "start",
+        "stop",
+        "restart",
+        "reload",
+        "enable-autostart",
+        "disable-autostart",
+    ] {
+        let res = run_openrc_user(op, "inactive");
+        assert_fail(
+            &res,
+            "OpenRC user session is not running",
+            &format!("unbooted openrc user {op}"),
+        );
+    }
+    assert!(!softlevel.exists());
+    assert!(!default_runlevel.exists());
+    assert!(!mock_log.exists());
+
+    // 2. Uninstall still cleans up unit and runlevel symlink even when the OpenRC user session is stopped.
+    std::fs::create_dir_all(&default_runlevel).unwrap();
+    let runlevel_link = default_runlevel.join("clashtui_mihomo");
+    std::os::unix::fs::symlink(&unit_file, &runlevel_link).unwrap();
+    let unbooted_uninstall = run_openrc_user("uninstall", "inactive");
+    assert_eq!(
+        unbooted_uninstall.status.code(),
+        Some(0),
+        "unbooted uninstall stderr={:?}",
+        String::from_utf8_lossy(&unbooted_uninstall.captured.stderr)
+    );
+    assert!(!unit_file.exists());
+    assert!(std::fs::symlink_metadata(&runlevel_link).is_err());
+
+    // 3. When the OS has initialized the OpenRC user session (softlevel + runlevels/default), lifecycle ops run natively.
+    std::fs::write(&unit_file, "#!/sbin/openrc-run\n").unwrap();
+    std::fs::create_dir_all(softlevel.parent().unwrap()).unwrap();
+    std::fs::write(&softlevel, "default\n").unwrap();
+
+    let status_inactive = run_openrc_user("status", "inactive");
+    assert_eq!(status_inactive.status.code(), Some(0));
+    assert_eq!(status_inactive.captured.stdout, b"inactive\n");
+
+    let status_unsupervised = run_openrc_user("status", "unsupervised");
+    assert_eq!(status_unsupervised.status.code(), Some(0));
+    assert_eq!(status_unsupervised.captured.stdout, b"inactive\n");
+
+    let _ = std::fs::remove_file(&mock_log);
+    let enable = run_openrc_user("enable-autostart", "inactive");
+    assert_eq!(enable.status.code(), Some(0));
+    assert!(
+        std::fs::read_to_string(&mock_log)
+            .unwrap()
+            .contains("rc-update --user add clashtui_mihomo default")
+    );
+
+    let _ = std::fs::remove_file(&mock_log);
+    let sup_pidfile = h.dir.join("supervisor.pid");
+    let start = h.run_script(
+        "coresrvctrl/openrc/service.sh",
+        &[
+            "--operation",
+            "start",
+            "--scope",
+            "user",
+            "--service-name",
+            "clashtui_mihomo",
+        ],
+        Some(h.manifest_scripts.as_path()),
+        &[
+            ("HOME", home.to_str().unwrap()),
+            ("XDG_CONFIG_HOME", xdg_cfg.to_str().unwrap()),
+            ("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap()),
+            ("MOCK_LOG", mock_log.to_str().unwrap()),
+            ("MOCK_SVC_STATE", "inactive"),
+            ("MOCK_SUPERVISOR_PIDFILE", sup_pidfile.to_str().unwrap()),
+        ],
+        Input::Closed,
+    );
+    assert_eq!(start.status.code(), Some(0));
+    assert!(
+        std::fs::read_to_string(&mock_log)
+            .unwrap()
+            .contains("rc-service --user clashtui_mihomo start")
+    );
+    #[cfg(target_os = "linux")]
+    {
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::Pid,
+        };
+        let sup_pid: i32 = std::fs::read_to_string(&sup_pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let pid = Pid::from_raw(sup_pid);
+        let alive = kill(pid, None).is_ok();
+        let _ = kill(pid, Signal::SIGKILL);
+        assert!(
+            alive,
+            "OpenRC supervise-daemon child must survive command process-group cleanup via setsid"
+        );
+    }
+
+    let _ = std::fs::remove_file(&mock_log);
+    let uninstall = run_openrc_user("uninstall", "active");
+    assert_eq!(uninstall.status.code(), Some(0));
+    let log = std::fs::read_to_string(&mock_log).unwrap();
+    assert!(log.contains("rc-service --user clashtui_mihomo stop"));
+    assert!(log.contains("rc-update --user del clashtui_mihomo default"));
+    assert!(!unit_file.exists());
 }
