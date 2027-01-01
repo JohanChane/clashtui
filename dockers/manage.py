@@ -327,8 +327,8 @@ def clean(args):
 # ── host build & container install/sync ──────────────────────────────
 
 
-def _build_clashtui(t: dict, debug: bool = False) -> tuple[str, str]:
-    """Cross-compile clashtui on the host for the target container."""
+def _build_clashtui(t: dict) -> str:
+    """Cross-compile clashtui (release) on the host for the target container."""
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64"):
         arch = "x86_64"
@@ -348,8 +348,6 @@ def _build_clashtui(t: dict, debug: bool = False) -> tuple[str, str]:
     else:
         print(f"Unsupported target libc: {libc}", file=sys.stderr)
         sys.exit(1)
-
-    profile_dir = "debug" if debug else "release"
 
     if not shutil.which("cargo") or not shutil.which("zig"):
         print(
@@ -388,61 +386,21 @@ def _build_clashtui(t: dict, debug: bool = False) -> tuple[str, str]:
             print(f"Adding rustup target: {rust_target}")
             run(["rustup", "target", "add", rust_target])
 
-    cmd = ["cargo", "zigbuild", "--target", zig_target, "--all-features"]
-    if not debug:
-        cmd.append("--release")
-    print(f"Building clashtui ({zig_target}, {profile_dir})...")
+    cmd = ["cargo", "zigbuild", "--target", zig_target, "--all-features", "--release"]
+    print(f"Building clashtui ({zig_target}, release)...")
     run(cmd, cwd=PROJECT_ROOT)
 
-    binary = PROJECT_ROOT / "target" / rust_target / profile_dir / "clashtui"
+    binary = PROJECT_ROOT / "target" / rust_target / "release" / "clashtui"
     if not binary.is_file() or binary.stat().st_size == 0:
         print(f"Expected built binary not found or empty: {binary}", file=sys.stderr)
         sys.exit(1)
 
-    return rust_target, profile_dir
+    return rust_target
 
 
-def _resolve_container_scope(t: dict, explicit_scope: str | None) -> str:
-    """Resolve install scope ('user' or 'system') from explicit flag or container config.yaml."""
-    if explicit_scope in ("user", "system"):
-        return explicit_scope
-
-    script = r"""
-cfg="${CLASHTUI_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/clashtui}/config.yaml"
-if [ -f "$cfg" ] && grep -q '/\.local/clashtui/' "$cfg"; then
-  printf user
-else
-  printf system
-fi
-"""
-    result = subprocess.run(
-        [
-            "docker",
-            "exec",
-            "-w",
-            CONTAINER_WORKDIR,
-            *_maybe_user_env(t),
-            t["container"],
-            "sh",
-            "-c",
-            script,
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        err = (
-            result.stderr.strip()
-            or f"Failed to detect install scope in {t['container']}"
-        )
-        print(err, file=sys.stderr)
-        sys.exit(result.returncode)
-    return result.stdout.strip()
-
-
-def _sync_container_binary(t: dict, rust_target: str, profile_dir: str, scope: str):
+def _sync_container_binary(t: dict, rust_target: str, scope: str):
     """Atomically replace the clashtui binary inside the container."""
-    src = f"{CONTAINER_WORKDIR}/target/{rust_target}/{profile_dir}/clashtui"
+    src = f"{CONTAINER_WORKDIR}/target/{rust_target}/release/clashtui"
     if scope == "user":
         home = f"/home/{t['user']}" if "user" in t else "/root"
         dest = f"{home}/.local/clashtui/bin/clashtui"
@@ -491,37 +449,21 @@ def install_clashtui(args):
     t = _resolve_target(args.target)
     _require_running_container(t, args.target)
 
-    install_args = list(args.extra or [])
-    passthrough_only = any(
-        a in ("-h", "--help", "-u", "--uninstall") for a in install_args
-    )
-    remote_release = any(
-        a in ("--prerelease", "--version") or a.startswith("--version=")
-        for a in install_args
-    )
-    use_local_build = not passthrough_only and not remote_release
+    scope = "user" if args.is_user else "system"
+    rust_target = _build_clashtui(t)
+    bin_dir = f"{CONTAINER_WORKDIR}/target/{rust_target}/release"
 
-    rust_target = ""
-    profile_dir = ""
-    if use_local_build:
-        rust_target, profile_dir = _build_clashtui(t, debug=args.debug)
-        bin_dir = f"{CONTAINER_WORKDIR}/target/{rust_target}/{profile_dir}"
-        has_contrib_dir = any(
-            a == "--contrib-dir" or a.startswith("--contrib-dir=") for a in install_args
-        )
-        if not has_contrib_dir:
-            install_args = ["--contrib-dir", "./contrib", *install_args]
-    else:
-        bin_dir = ""
+    install_args = ["--contrib-dir", "./contrib"]
+    if args.is_user:
+        install_args.append("--is-user")
+    install_args.append("-y")
 
     tty_args = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []
     script = f"""
 bin_dir="$1"; shift
 {_USER_RUNTIME_ENV_SH}
-if [ -n "$bin_dir" ]; then
-  export PATH="$bin_dir:$PATH"
-fi
-exec ./installs/install "$@"
+export PATH="$bin_dir:$PATH"
+exec bash ./installs/install "$@"
 """
     run(
         [
@@ -540,20 +482,7 @@ exec ./installs/install "$@"
             *install_args,
         ]
     )
-
-    if use_local_build:
-        explicit = "user" if "--is-user" in install_args else None
-        scope = _resolve_container_scope(t, explicit)
-        _sync_container_binary(t, rust_target, profile_dir, scope)
-
-
-def update_bin(args):
-    """Rebuild clashtui on the host and overwrite the binary inside the container."""
-    t = _resolve_target(args.target)
-    _require_running_container(t, args.target)
-    rust_target, profile_dir = _build_clashtui(t, debug=args.debug)
-    scope = _resolve_container_scope(t, args.scope)
-    _sync_container_binary(t, rust_target, profile_dir, scope)
+    _sync_container_binary(t, rust_target, scope)
 
 
 # ── main ─────────────────────────────────────────────────────────────
@@ -603,38 +532,12 @@ def main():
 
     p_install = sub.add_parser(
         "install",
-        help="Build clashtui on host and run ./installs/install in the container",
-        epilog="Extra arguments are forwarded to ./installs/install (use '-- --help' to view installer options).",
+        help="Build clashtui on host, run ./installs/install in the container, and sync binary",
     )
     p_install.add_argument(
-        "--debug",
-        action="store_true",
-        help="Build debug binary instead of release",
-    )
-
-    p_update_bin = sub.add_parser(
-        "update-bin",
-        help="Rebuild clashtui on host and overwrite binary in the container",
-    )
-    p_update_bin.add_argument(
-        "--debug",
-        action="store_true",
-        help="Build debug binary instead of release",
-    )
-    scope_group = p_update_bin.add_mutually_exclusive_group()
-    scope_group.add_argument(
         "--is-user",
-        dest="scope",
-        action="store_const",
-        const="user",
-        help="Update user installation (~/.local/clashtui/bin/clashtui)",
-    )
-    scope_group.add_argument(
-        "--system",
-        dest="scope",
-        action="store_const",
-        const="system",
-        help="Update system installation (/opt/clashtui/bin/clashtui)",
+        action="store_true",
+        help="Install in user mode (~/.local/clashtui; default: system mode /opt/clashtui)",
     )
 
     argv = sys.argv[1:]
@@ -650,7 +553,7 @@ def main():
 
     top.parse_args(argv[: argv.index(args.command)])
 
-    if args.command in ("start", "shell", "install"):
+    if args.command in ("start", "shell"):
         args.extra = extra
     elif extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
@@ -665,7 +568,6 @@ def main():
         "logs": logs,
         "clean": clean,
         "install": install_clashtui,
-        "update-bin": update_bin,
     }
 
     try:
