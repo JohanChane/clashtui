@@ -341,6 +341,31 @@ impl Signals {
         Ok(Self)
     }
 }
+
+/// Replace the saved `SIGHUP` restore disposition with `SIG_IGN` so final process exit
+/// transitions directly from the active signal handler to `SIG_IGN` without a `SIG_DFL` gap.
+pub fn ignore_sighup_on_restore() {
+    let mut registry = SIGNAL_REGISTRY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut ignore = unsafe { std::mem::zeroed::<libc::sigaction>() };
+    ignore.sa_sigaction = libc::SIG_IGN;
+    unsafe {
+        libc::sigemptyset(&mut ignore.sa_mask);
+    }
+    if registry.count == 0 {
+        unsafe {
+            libc::sigaction(libc::SIGHUP, &ignore, std::ptr::null_mut());
+        }
+    } else {
+        for (signal, old) in &mut registry.previous {
+            if *signal == libc::SIGHUP {
+                *old = ignore;
+            }
+        }
+    }
+}
+
 impl Drop for Signals {
     fn drop(&mut self) {
         let mut registry = SIGNAL_REGISTRY

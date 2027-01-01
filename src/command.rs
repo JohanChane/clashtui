@@ -604,6 +604,17 @@ fn signal_scope_inner(
         id,
     })
 }
+
+impl SignalGuard {
+    /// Tear down this guard for final process exit while keeping `SIGHUP` ignored (`SIG_IGN`),
+    /// preventing a late or duplicate terminal hangup signal from killing the process between
+    /// signal-handler restoration and `_exit(0)`.
+    pub(crate) fn finish_for_exit(self) {
+        platform::ignore_sighup_on_restore();
+        drop(self);
+    }
+}
+
 impl Drop for SignalGuard {
     fn drop(&mut self) {
         self.registration.take();

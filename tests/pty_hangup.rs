@@ -185,10 +185,19 @@ mod unix {
         wait_for_first_frame(&master, &mut child, Duration::from_secs(5));
         let pid = nix::unistd::Pid::from_raw(child.id() as libc::pid_t);
         drop(master);
-        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGCONT);
-        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGHUP);
-
-        let status = wait_with_timeout(&mut child, Duration::from_secs(5));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGCONT);
+            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGHUP);
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "clashtui did not exit within 5s after terminal loss"
+            );
+            std::thread::sleep(Duration::from_micros(100));
+        };
         assert_eq!(
             status.signal(),
             None,

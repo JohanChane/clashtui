@@ -649,6 +649,9 @@ impl Signals {
         Ok(Self)
     }
 }
+
+pub fn ignore_sighup_on_restore() {}
+
 impl Drop for Signals {
     fn drop(&mut self) {
         unsafe {

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish static Linux `musl` release archives (`clashtui-linux-amd64-musl-*.gz`, `clashtui-linux-arm64-musl-*.gz`) and automatically select `-musl` archives for `clashtui` and `sing-box` in the Unix installer on `musl`-based distributions such as Alpine Linux
 
 ### Fixed
+- Keep `SIGHUP` ignored across final TUI teardown until process exit so delayed or duplicate terminal hangup signals cannot kill `clashtui` after signal-guard cleanup
 - Support user-mode `systemd` (`--is-user`) in the Debian Docker test target and initialize OpenRC user `softlevel` and container network dependencies in the Alpine Docker test target
 
 ### Removed

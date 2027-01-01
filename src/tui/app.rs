@@ -100,15 +100,42 @@ impl App {
         let mut app = Self::new(core, scripts, monitor, commands, tx.clone(), keymaps());
         app.start_tabs();
 
-        let mut session = term::TerminalSession::enter()?;
-        let _signals = signals::Signals::start(
+        let signals = signals::Signals::start(
             cancel.clone(),
             tx.clone(),
             #[cfg(unix)]
             coordinator.external_flag(),
         )?;
+        let mut session = match term::TerminalSession::enter() {
+            Ok(session) => session,
+            Err(err)
+                if term::is_terminal_disconnected(&err) || crate::command::shutdown_requested() =>
+            {
+                signals.finish_for_exit();
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
         let mut events = input::InputReader::start();
-        let mut terminal = term::SyncTerminal::new()?;
+        let mut terminal = match term::SyncTerminal::new() {
+            Ok(terminal) => terminal,
+            Err(err)
+                if term::is_io_terminal_disconnected(&err)
+                    || crate::command::shutdown_requested() =>
+            {
+                events.begin_shutdown();
+                events.shutdown();
+                signals.finish_for_exit();
+                let _ = session.restore();
+                return Ok(());
+            }
+            Err(err) => {
+                events.begin_shutdown();
+                events.shutdown();
+                let _ = session.restore();
+                return Err(err.into());
+            }
+        };
 
         let result = Self::run_event_loop(
             &mut app,
@@ -125,7 +152,7 @@ impl App {
         app.commands.shutdown(&mut rx).await;
         rx.close();
         events.shutdown();
-        drop(_signals);
+        signals.finish_for_exit();
         drop(terminal);
         let restore_res = session.restore();
         log::trace!("App Exit");
