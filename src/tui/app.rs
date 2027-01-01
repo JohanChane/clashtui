@@ -89,6 +89,17 @@ impl App {
             #[cfg(unix)]
             coordinator.external_flag(),
         )?;
+        let mut session = match term::TerminalSession::enter() {
+            Ok(session) => session,
+            Err(err)
+                if term::is_startup_terminal_disconnected(&err)
+                    || crate::command::shutdown_requested() =>
+            {
+                signals.finish_for_exit();
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
 
         let core = crate::config::CONFIG.current_core();
         let sections = [
@@ -103,50 +114,32 @@ impl App {
             term_client,
             cancel.clone(),
         );
-        let mut app = Self::new(core, scripts, monitor, commands, tx.clone(), keymaps());
+        let mut app = Self::new(core, scripts, monitor, commands, tx, keymaps());
         app.start_tabs();
 
-        let mut session = match term::TerminalSession::enter() {
-            Ok(session) => session,
-            Err(err)
-                if term::is_startup_terminal_disconnected(&err)
-                    || crate::command::shutdown_requested() =>
-            {
-                signals.finish_for_exit();
-                return Ok(());
-            }
-            Err(err) => return Err(err),
-        };
         let mut events = input::InputReader::start();
-        let mut terminal = match term::SyncTerminal::new() {
-            Ok(terminal) => terminal,
+        let loop_res = match term::SyncTerminal::new() {
+            Ok(mut terminal) => {
+                let res = Self::run_event_loop(
+                    &mut app,
+                    &mut rx,
+                    &mut coordinator,
+                    &cancel,
+                    &mut events,
+                    &mut terminal,
+                )
+                .await;
+                drop(terminal);
+                res
+            }
             Err(err)
                 if term::is_io_terminal_disconnected(&err)
                     || crate::command::shutdown_requested() =>
             {
-                events.begin_shutdown();
-                events.shutdown();
-                signals.finish_for_exit();
-                let _ = session.restore();
-                return Ok(());
+                Ok(true)
             }
-            Err(err) => {
-                events.begin_shutdown();
-                events.shutdown();
-                let _ = session.restore();
-                return Err(err.into());
-            }
+            Err(err) => Err(err.into()),
         };
-
-        let result = Self::run_event_loop(
-            &mut app,
-            &mut rx,
-            &mut coordinator,
-            &cancel,
-            &mut events,
-            &mut terminal,
-        )
-        .await;
 
         events.begin_shutdown();
         coordinator.close();
@@ -154,19 +147,16 @@ impl App {
         rx.close();
         events.shutdown();
         signals.finish_for_exit();
-        drop(terminal);
         let restore_res = session.restore();
         log::trace!("App Exit");
-        let terminal_disconnected = result?;
-        if let Err(err) = restore_res {
-            if terminal_disconnected
-                || term::is_terminal_disconnected(&err)
-                || crate::command::shutdown_requested()
-            {
-                log::debug!("Ignored terminal restore error on disconnected terminal: {err:#}");
-            } else {
-                return Err(err);
-            }
+
+        let terminal_disconnected = loop_res?;
+        if let Err(err) = restore_res
+            && !terminal_disconnected
+            && !term::is_terminal_disconnected(&err)
+            && !crate::command::shutdown_requested()
+        {
+            return Err(err);
         }
         Ok(())
     }
@@ -302,10 +292,10 @@ impl App {
                         }
                         break;
                     }
+                    let mut reset_terminal = false;
                     if let Some(request) = lease_req {
                         coordinator.handoff(request, events, cancel).await?;
-                        terminal.autoresize()?;
-                        terminal.clear()?;
+                        reset_terminal = true;
                     } else {
                         #[cfg(unix)]
                         if suspend_req {
@@ -317,12 +307,14 @@ impl App {
                                 }
                                 log::warn!("Could not suspend terminal: {error:#}");
                             }
-                            terminal.autoresize()?;
-                            terminal.clear()?;
+                            reset_terminal = true;
                         } else if full_redraw {
-                            terminal.autoresize()?;
-                            terminal.clear()?;
+                            reset_terminal = true;
                         }
+                    }
+                    if reset_terminal {
+                        terminal.autoresize()?;
+                        terminal.clear()?;
                     }
                     dirty = true;
                 }
@@ -450,19 +442,13 @@ impl App {
                 let key = key_event.into();
                 self.handle_key_event(&key);
                 *dirty = true;
-                !self.quit
-                    && self.switched_core.is_none()
-                    && popup_depth > 0
-                    && self.popup.len() == popup_depth
+                self.keep_draining_popup(popup_depth)
             }
             Event::Paste(text) => {
                 if self.handle_paste(&text) {
                     *dirty = true;
                 }
-                !self.quit
-                    && self.switched_core.is_none()
-                    && popup_depth > 0
-                    && self.popup.len() == popup_depth
+                self.keep_draining_popup(popup_depth)
             }
             Event::Resize(..) => {
                 *resized = true;
@@ -471,6 +457,13 @@ impl App {
             }
             _ => true,
         }
+    }
+
+    fn keep_draining_popup(&self, initial_popup_depth: usize) -> bool {
+        !self.quit
+            && self.switched_core.is_none()
+            && initial_popup_depth > 0
+            && self.popup.len() == initial_popup_depth
     }
 
     fn handle_paste(&mut self, text: &str) -> bool {
