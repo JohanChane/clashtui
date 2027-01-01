@@ -7,6 +7,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     systemd \
     systemd-sysv \
     dbus \
+    dbus-user-session \
+    libpam-systemd \
     sudo \
     bash \
     curl \
@@ -17,11 +19,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Allow root to sudo without password
 RUN echo "root ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/root
 
-# Create user johan with passwordless sudo
+# Create user johan with passwordless sudo and lingering user-systemd support
 RUN useradd -m -s /bin/bash johan \
     && echo "johan:123" | chpasswd \
     && usermod -aG sudo johan \
-    && echo "johan ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/johan
+    && echo "johan ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/johan \
+    && mkdir -p /var/lib/systemd/linger \
+    && touch /var/lib/systemd/linger/johan \
+    && printf '\nexport XDG_RUNTIME_DIR="/run/user/$(id -u)"\nexport DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"\n' >> /home/johan/.bashrc \
+    && chown johan:johan /home/johan/.bashrc
 
 # Mask irrelevant systemd units that would fail in a container
 RUN systemctl mask \
@@ -35,7 +41,6 @@ RUN systemctl mask \
     systemd-modules-load.service \
     systemd-ask-password-console.path \
     systemd-ask-password-wall.path \
-    systemd-logind.service \
     systemd-random-seed.service \
     systemd-update-utmp.service \
     systemd-resolved.service \

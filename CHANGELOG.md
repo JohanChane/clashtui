@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2-beta.2] - 2027-01-01
+
+### Added
+- Publish static Linux `musl` release archives (`clashtui-linux-amd64-musl-*.gz`, `clashtui-linux-arm64-musl-*.gz`) and automatically select `-musl` archives for `clashtui` and `sing-box` in the Unix installer on `musl`-based distributions such as Alpine Linux
+
+### Fixed
+- Support user-mode `systemd` (`--is-user`) in the Debian Docker test target and initialize OpenRC user `softlevel` and container network dependencies in the Alpine Docker test target
+
+### Removed
+- Remove bundled `generating-sing-box-configs` and `migrating-sing-box-configs` agent skills from `.agents/skills/`
+
 ## [0.3.2-beta.1] - 2026-12-31
 
 ### Added
@@ -373,7 +384,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Profile switching
 - Service start/stop control
 
-[Unreleased]: https://github.com/JohanChane/clashtui/compare/v0.3.2-beta.1...HEAD
+[Unreleased]: https://github.com/JohanChane/clashtui/compare/v0.3.2-beta.2...HEAD
+[0.3.2-beta.2]: https://github.com/JohanChane/clashtui/compare/v0.3.2-beta.1...v0.3.2-beta.2
 [0.3.2-beta.1]: https://github.com/JohanChane/clashtui/compare/v0.3.2-alpha.2...v0.3.2-beta.1
 [0.3.2-alpha.2]: https://github.com/JohanChane/clashtui/compare/v0.3.2-alpha.1...v0.3.2-alpha.2
 [0.3.2-alpha.1]: https://github.com/JohanChane/clashtui/compare/v0.3.1...v0.3.2-alpha.1

@@ -7,6 +7,9 @@ RUN apk add --no-cache \
     curl \
     ca-certificates
 
+# Configure OpenRC for Docker containers (satisfies `need net` without networking)
+RUN printf '\nrc_sys="docker"\nrc_provide="loopback net"\nrc_controller_cgroups="NO"\n' >> /etc/rc.conf
+
 RUN echo "root ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/root
 
 # Create user johan with passwordless sudo and XDG_RUNTIME_DIR support

@@ -469,6 +469,25 @@ binary_platform() {
   printf '%s %s\n' "$os" "$arch"
 }
 
+is_linux_musl() {
+  local ldd_out loader root="${CLASHTUI_LIBC_ROOT:-}"
+  [ "$(uname -s)" = Linux ] || return 1
+  if command_exists ldd; then
+    ldd_out=$(ldd --version 2>&1 || true)
+    case "$ldd_out" in
+      *musl*) return 0 ;;
+      *GLIBC*|*'GNU libc'*|*glibc*) return 1 ;;
+    esac
+  fi
+  if command_exists getconf && getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+    return 1
+  fi
+  for loader in "$root"/lib/ld-musl-*.so.1 "$root"/usr/lib/ld-musl-*.so.1; do
+    if [ -e "$loader" ]; then return 0; fi
+  done
+  return 1
+}
+
 existing_binary() {
   local name="$1" destination="$2" candidate
   if [ -f "$destination" ] && [ -x "$destination" ]; then printf '%s' "$destination"; return; fi
@@ -518,7 +537,7 @@ version_matches_tag() {
 
 prepare_binary() {
   local name="$1" destination="$2" repo="$3" version="$4" work="$5" upgrade="${6:-false}" prerelease="${7:-false}"
-  local existing os arch tag asset upstream output platform installed_ver
+  local existing os arch tag asset upstream output platform installed_ver musl_suffix=
   if [ "$upgrade" != true ] && { [ "$name" != clashtui ] || { [ "$version" = latest ] && [ "$prerelease" != true ]; }; }; then
     existing=$(existing_binary "$name" "$destination")
     if [ -n "$existing" ]; then printf '%s' "$existing"; return; fi
@@ -547,15 +566,22 @@ prepare_binary() {
         ;;
     esac
   fi
+  if [ "$os" = linux ] && is_linux_musl; then
+    musl_suffix=-musl
+  fi
   output="$work/$name"
   if [ "$name" = sing-box ]; then
-    asset="sing-box-${tag#v}-$os-$arch"
+    if [ "$arch" = armv6 ]; then musl_suffix=; fi
+    asset="sing-box-${tag#v}-$os-$arch$musl_suffix"
     fetch "https://github.com/$upstream/releases/download/$tag/$asset.tar.gz" "$work/$asset.tar.gz"
     tar -xzf "$work/$asset.tar.gz" -C "$work"
     cp "$work/$asset/sing-box" "$output"
   else
-    if [ "$name:$arch" = mihomo:amd64 ]; then arch=amd64-v1; fi
-    asset="$name-$os-$arch-$tag.gz"
+    if [ "$name" = mihomo ]; then
+      musl_suffix=
+      if [ "$arch" = amd64 ]; then arch=amd64-v1; fi
+    fi
+    asset="$name-$os-$arch$musl_suffix-$tag.gz"
     fetch "https://github.com/$upstream/releases/download/$tag/$asset" "$work/$asset"
     gzip -dc "$work/$asset" > "$output"
   fi

@@ -39,7 +39,7 @@ The config directory (`$CLASHTUI_CONFIG_DIR`, defaulting to `${XDG_CONFIG_HOME:-
 - **Normal install (reuse first, download only if missing)**: Resolves each binary in three tiers:
   1. Executable already present at the `<install_dir>` target path: keep as-is (`Keep binary`);
   2. Executable found in `PATH`: copy into `<install_dir>`;
-  3. Download from GitHub Releases into the temp workspace and install: `clashtui` from `--repo` (default `JohanChane/clashtui`, `amd64` / `arm64`), and `mihomo` / `sing-box` from the latest stable releases (`latest`) of `MetaCubeX/mihomo` and `SagerNet/sing-box`.
+  3. Download from GitHub Releases into the temp workspace and install: `clashtui` from `--repo` (default `JohanChane/clashtui`, `amd64` / `arm64`), and `mihomo` / `sing-box` from the latest stable releases (`latest`) of `MetaCubeX/mihomo` and `SagerNet/sing-box` (automatically selecting `-musl` archives for `clashtui` and `sing-box` on `musl` Linux systems, while `mihomo` is already statically linked).
   - **Explicit version exception**: Passing a non-`latest` `--version <TAG>` (`-Version <TAG>`) or `--prerelease` (`-Prerelease`) during normal install skips local/`PATH` reuse for `clashtui` and downloads the requested release directly, while core binaries still follow three-tier reuse.
 - **Upgrade (`--upgrade` / `-Upgrade`)**:
   - Skips `<install_dir>` and `PATH` reuse, downloading fresh binaries from GitHub Releases to overwrite `<install_dir>/bin/clashtui` and selected cores (if an existing `mihomo` or `sing-box` binary already reports a version via `-v` / `version` matching the resolved upstream release tag, both installers keep it in place and skip downloading/extracting that core).

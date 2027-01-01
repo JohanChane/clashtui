@@ -6,12 +6,13 @@ if [ ! -f /run/openrc/softlevel ]; then
     touch /run/openrc/softlevel
 fi
 
-# Prepare XDG_RUNTIME_DIR for OpenRC --user testing
+# Prepare XDG_RUNTIME_DIR and user softlevel for OpenRC --user testing
 johan_uid=$(id -u johan 2>/dev/null || true)
 if [ -n "$johan_uid" ]; then
     runtime_dir="/run/user/$johan_uid"
-    mkdir -p "$runtime_dir"
-    chown johan:johan "$runtime_dir"
+    mkdir -p "$runtime_dir/openrc"
+    touch "$runtime_dir/openrc/softlevel"
+    chown -R johan:johan "$runtime_dir"
     chmod 700 "$runtime_dir"
 fi
 
