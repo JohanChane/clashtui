@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `Suspend` global action bound to `<C-z>` by default and bind `<C-c>` to dismiss active popups/help/pending chords or quit when no user command is running (yazi-style `Ctrl-Z` / `Ctrl-C` behavior)
 
 ### Changed
-- Merge `dockers/manage.py` `install` and `update-bin` into a single `install [--is-user]` command running local `installs/install --contrib-dir ./contrib [--is-user] -y` and syncing the host-built `clashtui` binary
+- Replace `dockers/manage.py` `update-bin` and passthrough `install` flags with opinionated `install [--is-user]` and `upgrade [--is-user] [--reset-config]` commands using local `./installs/install`, `./contrib`, and host-built `clashtui` binaries
 
 ### Fixed
 - Keep `SIGHUP` handled across final TUI teardown until process exit so delayed or duplicate terminal hangup signals cannot kill `clashtui` after signal-guard cleanup

@@ -444,20 +444,48 @@ fi
     print(f"Synced clashtui binary ({scope}): {dest}")
 
 
-def install_clashtui(args):
-    """Build clashtui on the host, run ./installs/install in the container, and sync binary."""
-    t = _resolve_target(args.target)
-    _require_running_container(t, args.target)
+def _detect_upgraded_scope(t: dict, is_user: bool) -> str:
+    """Match installs/install detect_existing_scope() after an --upgrade run."""
+    if is_user:
+        return "user"
+    script = r"""
+has_inst() { [ -f "$1/bin/clashtui" ] || [ -f "$1/mihomo/mihomo" ] || [ -f "$1/sing-box/sing-box" ]; }
+if has_inst /opt/clashtui; then
+  printf system
+elif has_inst "$HOME/.local/clashtui"; then
+  printf user
+else
+  printf system
+fi
+"""
+    result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-w",
+            CONTAINER_WORKDIR,
+            *_maybe_user_env(t),
+            t["container"],
+            "sh",
+            "-c",
+            script,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        err = (
+            result.stderr.strip()
+            or f"Failed to detect installed scope in {t['container']}"
+        )
+        print(err, file=sys.stderr)
+        sys.exit(result.returncode)
+    return result.stdout.strip()
 
-    scope = "user" if args.is_user else "system"
-    rust_target = _build_clashtui(t)
+
+def _run_container_installer(t: dict, rust_target: str, install_args: list[str]):
+    """Run bash ./installs/install inside the container with local built binary on PATH."""
     bin_dir = f"{CONTAINER_WORKDIR}/target/{rust_target}/release"
-
-    install_args = ["--contrib-dir", "./contrib"]
-    if args.is_user:
-        install_args.append("--is-user")
-    install_args.append("-y")
-
     tty_args = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []
     script = f"""
 bin_dir="$1"; shift
@@ -482,6 +510,41 @@ exec bash ./installs/install "$@"
             *install_args,
         ]
     )
+
+
+def install_clashtui(args):
+    """Build clashtui on the host, run ./installs/install in the container, and sync binary."""
+    t = _resolve_target(args.target)
+    _require_running_container(t, args.target)
+
+    scope = "user" if args.is_user else "system"
+    rust_target = _build_clashtui(t)
+
+    install_args = ["--contrib-dir", "./contrib"]
+    if args.is_user:
+        install_args.append("--is-user")
+    install_args.append("-y")
+
+    _run_container_installer(t, rust_target, install_args)
+    _sync_container_binary(t, rust_target, scope)
+
+
+def upgrade_clashtui(args):
+    """Build clashtui on the host, run ./installs/install --upgrade in the container, and sync binary."""
+    t = _resolve_target(args.target)
+    _require_running_container(t, args.target)
+
+    rust_target = _build_clashtui(t)
+
+    install_args = ["--upgrade", "--contrib-dir", "./contrib"]
+    if args.is_user:
+        install_args.append("--is-user")
+    if args.reset_config:
+        install_args.append("--reset-config")
+    install_args.append("-y")
+
+    _run_container_installer(t, rust_target, install_args)
+    scope = _detect_upgraded_scope(t, args.is_user)
     _sync_container_binary(t, rust_target, scope)
 
 
@@ -540,6 +603,21 @@ def main():
         help="Install in user mode (~/.local/clashtui; default: system mode /opt/clashtui)",
     )
 
+    p_upgrade = sub.add_parser(
+        "upgrade",
+        help="Build clashtui on host, run ./installs/install --upgrade in the container, and sync binary",
+    )
+    p_upgrade.add_argument(
+        "--is-user",
+        action="store_true",
+        help="Upgrade user installation (~/.local/clashtui; auto-detected when omitted)",
+    )
+    p_upgrade.add_argument(
+        "--reset-config",
+        action="store_true",
+        help="Reset existing config files to defaults (.bak.N)",
+    )
+
     argv = sys.argv[1:]
     args, extra = parser.parse_known_args(argv)
     if extra and extra[0] == "--":
@@ -568,6 +646,7 @@ def main():
         "logs": logs,
         "clean": clean,
         "install": install_clashtui,
+        "upgrade": upgrade_clashtui,
     }
 
     try:

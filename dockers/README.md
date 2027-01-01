@@ -12,7 +12,7 @@ Test containers for clashtui across Linux init systems and libcs. Select a targe
 
 ## Prerequisites
 
-Containers do not include a Rust toolchain. `install` cross-compiles `clashtui` on the host with [Zig](https://ziglang.org/) and `cargo-zigbuild` (`musl` for Alpine without `gcompat`; `gnu.2.17` for Debian and Gentoo to avoid host-glibc mismatches):
+Containers do not include a Rust toolchain. `install` and `upgrade` cross-compile `clashtui` on the host with [Zig](https://ziglang.org/) and `cargo-zigbuild` (`musl` for Alpine without `gcompat`; `gnu.2.17` for Debian and Gentoo to avoid host-glibc mismatches):
 
 ```bash
 cargo install cargo-zigbuild
@@ -39,11 +39,15 @@ cargo install cargo-zigbuild
 Start the target container first (`./dockers/manage.py -t <target> start`), then run from the host:
 
 ```bash
-# Build release binary, run `bash installs/install --contrib-dir ./contrib [--is-user] -y`, and sync clashtui
+# Install: build release binary, run `bash installs/install --contrib-dir ./contrib [--is-user] -y`, and sync clashtui
 ./dockers/manage.py -t debian install
 ./dockers/manage.py -t alpine install --is-user
+
+# Upgrade: build release binary, run `bash installs/install --upgrade --contrib-dir ./contrib [--is-user] [--reset-config] -y`, and sync clashtui
+./dockers/manage.py -t debian upgrade
+./dockers/manage.py -t alpine upgrade --is-user --reset-config
 ```
 
-- Default is `system` mode (`/opt/clashtui`); pass `--is-user` for `user` mode (`~/.local/clashtui`).
-- Re-running `install` rebuilds and atomically overwrites the installed `clashtui` binary while keeping existing downloaded cores, `rules-dat`, and user configs. For other `installs/install` flags (such as `-u` or `--reset-config`), open `./dockers/manage.py -t <target> shell` and run `bash installs/install ...` directly.
+- `install` defaults to `system` mode (`/opt/clashtui`); pass `--is-user` for `user` mode (`~/.local/clashtui`).
+- `upgrade` auto-detects the installed scope when `--is-user` is omitted (matching `installs/install --upgrade`), supports `--reset-config`, and atomically overwrites `clashtui` with the freshly built host binary. For other `installs/install` flags (such as `-u`), open `./dockers/manage.py -t <target> shell` and run `bash installs/install ...` directly.
 - Verify in `./dockers/manage.py -t <target> shell` (`clashtui --version`, `clashtui service status`, `clashtui`; use `~/.local/clashtui/bin/clashtui` in user mode). In system mode, re-enter any shell opened before `install` so `mihomo`/`sing-box` group memberships apply.
