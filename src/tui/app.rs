@@ -601,6 +601,10 @@ impl App {
             AppAction::Suspend => {
                 #[cfg(unix)]
                 self.tx.signal(SignalEvent::Suspend);
+                #[cfg(windows)]
+                self.show_notice("Suspend is not supported on Windows");
+                #[cfg(not(any(unix, windows)))]
+                self.show_notice("Suspend is not supported on this platform");
             }
             AppAction::Help => self.help.toggle(),
             AppAction::OpenClashtuiCoreDir

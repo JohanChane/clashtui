@@ -682,7 +682,7 @@ fn ctrl_c_cancels_active_layers_before_quitting_and_ctrl_z_requests_suspend() {
     assert!(input_rx.try_recv().is_err());
     assert!(!h.app.quit);
 
-    // 4. <C-z> emits SignalEvent::Suspend on Unix without quitting.
+    // 4. <C-z> emits SignalEvent::Suspend on Unix (or shows an unsupported notice on Windows) without quitting.
     h.app.handle_key_event(&ctrl_z);
     assert!(!h.app.quit);
     #[cfg(unix)]
@@ -693,6 +693,11 @@ fn ctrl_c_cancels_active_layers_before_quitting_and_ctrl_z_requests_suspend() {
             UiMsg::Signal(crate::tui::event::SignalEvent::Suspend)
         ));
     }
+    #[cfg(windows)]
+    assert_eq!(
+        h.app.notice.as_ref().map(|(m, _)| m.as_str()),
+        Some("Suspend is not supported on Windows")
+    );
 
     // 5. Idle main view: <C-c> executes AppAction::Quit.
     h.app.handle_key_event(&ctrl_c);
