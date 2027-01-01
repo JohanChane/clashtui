@@ -44,6 +44,14 @@ TARGETS = {
 
 DEFAULT_TARGET = "alpine"
 CONTAINER_WORKDIR = "/home/johan/workspace/clashtui"
+_USER_RUNTIME_ENV_SH = r"""
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+""".strip()
 
 
 def _find_project_root(start: Path) -> Path:
@@ -153,7 +161,40 @@ def start_container(args):
 
     print(f"Starting container: {t['container']}")
     run(cmd)
+    if t["service_controller"] == "systemd":
+        _wait_systemd_ready(t)
     print(f"Container {t['container']} is running.")
+
+
+def _wait_systemd_ready(t: dict):
+    """Wait for container systemd (and lingered user manager, if any) to finish startup."""
+    user = t.get("user", "")
+    script = r"""
+user="$1"
+uid=""
+if [ -n "$user" ]; then
+  uid=$(id -u "$user")
+fi
+i=0
+while [ "$i" -lt 60 ]; do
+  state=$(systemctl is-system-running 2>/dev/null || true)
+  case "$state" in
+    running|degraded)
+      if [ -z "$uid" ] || { systemctl is-active --quiet "user@$uid.service" && [ -S "/run/user/$uid/bus" ]; }; then
+        exit 0
+      fi
+      ;;
+  esac
+  i=$((i + 1))
+  sleep 0.25
+done
+echo "Timed out waiting for systemd readiness in container (state=${state:-unknown})" >&2
+if [ -n "$uid" ]; then
+  systemctl status "user@$uid.service" --no-pager >&2 || true
+fi
+exit 1
+"""
+    run(["docker", "exec", t["container"], "sh", "-c", script, "_", user])
 
 
 def _stop_existing(t: dict):
@@ -242,6 +283,11 @@ def shell(args):
     """Open a shell in the running container."""
     t = _resolve_target(args.target)
     extra_args = args.extra or []
+    shell_cmd = (
+        ["sh", "-c", f'{_USER_RUNTIME_ENV_SH}\nexec "$@"', "_", t["shell"]]
+        if "user" in t
+        else [t["shell"]]
+    )
     cmd = [
         "docker",
         "exec",
@@ -251,7 +297,7 @@ def shell(args):
         *_maybe_user_env(t),
         *extra_args,
         t["container"],
-        t["shell"],
+        *shell_cmd,
     ]
     os.execvp("docker", cmd)
 
@@ -461,8 +507,7 @@ def install_clashtui(args):
         rust_target, profile_dir = _build_clashtui(t, debug=args.debug)
         bin_dir = f"{CONTAINER_WORKDIR}/target/{rust_target}/{profile_dir}"
         has_contrib_dir = any(
-            a == "--contrib-dir" or a.startswith("--contrib-dir=")
-            for a in install_args
+            a == "--contrib-dir" or a.startswith("--contrib-dir=") for a in install_args
         )
         if not has_contrib_dir:
             install_args = ["--contrib-dir", "./contrib", *install_args]
@@ -470,11 +515,9 @@ def install_clashtui(args):
         bin_dir = ""
 
     tty_args = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []
-    script = r"""
+    script = f"""
 bin_dir="$1"; shift
-if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
-  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-fi
+{_USER_RUNTIME_ENV_SH}
 if [ -n "$bin_dir" ]; then
   export PATH="$bin_dir:$PATH"
 fi
