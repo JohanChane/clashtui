@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Keep `SIGHUP` handled across final TUI teardown until process exit so delayed or duplicate terminal hangup signals cannot kill `clashtui` after signal-guard cleanup
-- Fix OpenRC `--is-user` service management by omitting system-only `need net` from user init scripts and initializing `${XDG_CONFIG_HOME:-~/.config}/rc/runlevels/default` and `$XDG_RUNTIME_DIR/openrc/softlevel` during install and on-demand service actions
-- Support user-mode `systemd` (`--is-user`) in the Debian Docker test target and initialize OpenRC user runtime, default runlevel, and container network dependencies in the Alpine and Gentoo Docker test targets
+- Omit system-only `need net` from OpenRC `--is-user` init scripts and require an active OpenRC user session (`pam_openrc` or `/etc/init.d/user.<user>`) before user-mode install and service operations
+- Support user-mode `systemd` (`--is-user`) in the Debian Docker test target and boot native OpenRC user sessions (`openrc-user.sh`) alongside container network dependencies in the Alpine and Gentoo Docker test targets
 
 ### Removed
 - Remove bundled `generating-sing-box-configs` and `migrating-sing-box-configs` agent skills from `.agents/skills/`

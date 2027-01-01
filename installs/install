@@ -305,6 +305,9 @@ preflight() {
       if [ "$scope" = user ]; then
         [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -x "$XDG_RUNTIME_DIR" ] || die 'OpenRC user services require XDG_RUNTIME_DIR'
         [[ "$(rc-service --help 2>&1)" == *--user* ]] || die 'This OpenRC version does not support user services'
+        if [ "$action" = install ] && [ ! -f "$XDG_RUNTIME_DIR/openrc/softlevel" ]; then
+          die "OpenRC user session is not running ($XDG_RUNTIME_DIR/openrc/softlevel missing); enable pam_openrc or /etc/init.d/user.$(login_user_name) first"
+        fi
       fi
       ;;
   esac
@@ -997,23 +1000,12 @@ remove_service() {
   as_scope "$scope" rm -f -- "$unit_path"
 }
 
-prepare_openrc_user_env() {
-  ensure_dir "${XDG_CONFIG_HOME:-$HOME/.config}/rc/runlevels/default" user
-  if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
-    mkdir -p "$XDG_RUNTIME_DIR/openrc"
-    [ -f "$XDG_RUNTIME_DIR/openrc/softlevel" ] || : > "$XDG_RUNTIME_DIR/openrc/softlevel"
-  fi
-}
-
 create_service() {
   local core="$1" scope="$2" backend="$3" work="$4" file
   file=$(service_filename "$backend" "$core")
   render_service "$backend" "$core" "$scope" "$(installation_dir "$scope" "$backend")" > "$work/$file"
   local mode=644
-  if [ "$backend" = openrc ]; then
-    mode=755
-    if [ "$scope" = user ]; then prepare_openrc_user_env; fi
-  fi
+  if [ "$backend" = openrc ]; then mode=755; fi
   publish_file "$work/$file" "$(service_dir "$scope" "$backend")/$file" "$mode" "$scope"
 }
 

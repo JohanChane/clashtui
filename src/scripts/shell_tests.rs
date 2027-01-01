@@ -907,7 +907,7 @@ fn unix_shell_named_args_and_script_entry_contracts() {
 }
 
 #[test]
-fn openrc_user_service_handles_unbooted_runtime_and_missing_default_runlevel() {
+fn openrc_user_service_requires_running_session_except_on_uninstall() {
     let h = ShellHarness::new("clashtui-openrc-user");
     let home = h.dir.join("home");
     let xdg_cfg = home.join(".config");
@@ -944,85 +944,71 @@ fn openrc_user_service_handles_unbooted_runtime_and_missing_default_runlevel() {
         )
     };
 
-    // 1. Read-only status and no-op stop/reload/disable-autostart succeed without softlevel or default runlevel.
-    let status_unbooted = run_openrc_user("status", "active");
-    assert_eq!(
-        status_unbooted.status.code(),
-        Some(0),
-        "stderr={:?}",
-        String::from_utf8_lossy(&status_unbooted.captured.stderr)
-    );
-    assert_eq!(status_unbooted.captured.stdout, b"inactive\n");
-    assert!(!softlevel.exists());
-
-    for op in ["stop", "reload", "disable-autostart"] {
+    // 1. Without an OS-started OpenRC user session (no softlevel), runtime operations fail fast without creating files.
+    for op in [
+        "status",
+        "start",
+        "stop",
+        "restart",
+        "reload",
+        "enable-autostart",
+        "disable-autostart",
+    ] {
         let res = run_openrc_user(op, "inactive");
-        assert_eq!(
-            res.status.code(),
-            Some(0),
-            "{op} stderr={:?}",
-            String::from_utf8_lossy(&res.captured.stderr)
+        assert_fail(
+            &res,
+            "OpenRC user session is not running",
+            &format!("unbooted openrc user {op}"),
         );
     }
     assert!(!softlevel.exists());
     assert!(!default_runlevel.exists());
+    assert!(!mock_log.exists());
 
-    // 2. enable-autostart creates rc/runlevels/default before invoking rc-update --user add.
+    // 2. Uninstall still cleans up unit and runlevel symlink even when the OpenRC user session is stopped.
+    std::fs::create_dir_all(&default_runlevel).unwrap();
+    let runlevel_link = default_runlevel.join("clashtui_mihomo");
+    std::os::unix::fs::symlink(&unit_file, &runlevel_link).unwrap();
+    let unbooted_uninstall = run_openrc_user("uninstall", "inactive");
+    assert_eq!(
+        unbooted_uninstall.status.code(),
+        Some(0),
+        "unbooted uninstall stderr={:?}",
+        String::from_utf8_lossy(&unbooted_uninstall.captured.stderr)
+    );
+    assert!(!unit_file.exists());
+    assert!(std::fs::symlink_metadata(&runlevel_link).is_err());
+
+    // 3. When the OS has initialized the OpenRC user session (softlevel + runlevels/default), lifecycle ops run natively.
+    std::fs::write(&unit_file, "#!/sbin/openrc-run\n").unwrap();
+    std::fs::create_dir_all(softlevel.parent().unwrap()).unwrap();
+    std::fs::write(&softlevel, "default\n").unwrap();
+
+    let status_inactive = run_openrc_user("status", "inactive");
+    assert_eq!(status_inactive.status.code(), Some(0));
+    assert_eq!(status_inactive.captured.stdout, b"inactive\n");
+
     let _ = std::fs::remove_file(&mock_log);
     let enable = run_openrc_user("enable-autostart", "inactive");
-    assert_eq!(
-        enable.status.code(),
-        Some(0),
-        "enable-autostart stderr={:?}",
-        String::from_utf8_lossy(&enable.captured.stderr)
-    );
-    assert!(default_runlevel.is_dir());
+    assert_eq!(enable.status.code(), Some(0));
     assert!(
         std::fs::read_to_string(&mock_log)
             .unwrap()
             .contains("rc-update --user add clashtui_mihomo default")
     );
 
-    // 3. start initializes $XDG_RUNTIME_DIR/openrc/softlevel on demand before rc-service --user start.
     let _ = std::fs::remove_file(&mock_log);
     let start = run_openrc_user("start", "inactive");
-    assert_eq!(
-        start.status.code(),
-        Some(0),
-        "start stderr={:?}",
-        String::from_utf8_lossy(&start.captured.stderr)
-    );
-    assert!(softlevel.is_file());
+    assert_eq!(start.status.code(), Some(0));
     assert!(
         std::fs::read_to_string(&mock_log)
             .unwrap()
             .contains("rc-service --user clashtui_mihomo start")
     );
 
-    // 4. Once softlevel exists, status queries rc-service --user status and uninstall stops + removes membership.
-    let status_active = run_openrc_user("status", "active");
-    assert_eq!(status_active.status.code(), Some(0));
-    assert_eq!(status_active.captured.stdout, b"active\n");
-
-    // 5. After a simulated reboot wiping $XDG_RUNTIME_DIR/openrc, restart re-initializes softlevel.
-    std::fs::remove_dir_all(xdg_rt.join("openrc")).unwrap();
-    let restart = run_openrc_user("restart", "inactive");
-    assert_eq!(
-        restart.status.code(),
-        Some(0),
-        "restart stderr={:?}",
-        String::from_utf8_lossy(&restart.captured.stderr)
-    );
-    assert!(softlevel.is_file());
-
     let _ = std::fs::remove_file(&mock_log);
     let uninstall = run_openrc_user("uninstall", "active");
-    assert_eq!(
-        uninstall.status.code(),
-        Some(0),
-        "uninstall stderr={:?}",
-        String::from_utf8_lossy(&uninstall.captured.stderr)
-    );
+    assert_eq!(uninstall.status.code(), Some(0));
     let log = std::fs::read_to_string(&mock_log).unwrap();
     assert!(log.contains("rc-service --user clashtui_mihomo stop"));
     assert!(log.contains("rc-update --user del clashtui_mihomo default"));

@@ -994,7 +994,7 @@ fn unix_installer_selects_musl_release_assets_for_clashtui_and_singbox() {
 }
 
 #[test]
-fn unix_installer_openrc_scopes_net_dependency_and_initializes_user_runlevel() {
+fn unix_installer_openrc_scopes_net_dependency_and_requires_running_user_session() {
     let h = UnixInstallerHarness::new("installer-openrc");
     let xdg_rt = h.dir.join("xdg-runtime");
     std::fs::create_dir_all(&xdg_rt).unwrap();
@@ -1030,7 +1030,36 @@ fn unix_installer_openrc_scopes_net_dependency_and_initializes_user_runlevel() {
         }
     }
 
-    // 2. User OpenRC install omits system-only pidfile/`need net` and prepares runlevels/default + softlevel.
+    // 2. User OpenRC install rejects unbooted OpenRC user session instead of faking softlevel/runlevels.
+    let unbooted_out = h.run_with_envs(
+        &[
+            "--is-user",
+            "--service-controller",
+            "openrc",
+            "--contrib-dir",
+            h.contrib_arg(),
+            "--rules-dat",
+            "no",
+            "--no-prompt",
+        ],
+        "v2",
+        &[("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap())],
+    );
+    assert_ne!(unbooted_out.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&unbooted_out.stderr)
+            .contains("OpenRC user session is not running"),
+        "expected unbooted OpenRC user session error, got: {}",
+        String::from_utf8_lossy(&unbooted_out.stderr)
+    );
+    assert!(!xdg_rt.join("openrc/softlevel").exists());
+    assert!(!h.xdg_cfg.join("rc/runlevels/default").exists());
+
+    // 3. When the OS has initialized the OpenRC user session, user install omits system-only pidfile/`need net`.
+    std::fs::create_dir_all(xdg_rt.join("openrc")).unwrap();
+    std::fs::write(xdg_rt.join("openrc/softlevel"), "default\n").unwrap();
+    std::fs::create_dir_all(h.xdg_cfg.join("rc/runlevels/default")).unwrap();
+
     let user_out = h.run_with_envs(
         &[
             "--is-user",
@@ -1051,8 +1080,6 @@ fn unix_installer_openrc_scopes_net_dependency_and_initializes_user_runlevel() {
         "openrc user stderr: {}",
         String::from_utf8_lossy(&user_out.stderr)
     );
-    assert!(h.xdg_cfg.join("rc/runlevels/default").is_dir());
-    assert!(xdg_rt.join("openrc/softlevel").is_file());
     for svc in ["clashtui_mihomo", "clashtui_singbox"] {
         let path = h.xdg_cfg.join("rc/init.d").join(svc);
         let body = std::fs::read_to_string(&path).unwrap();
@@ -1068,9 +1095,8 @@ fn unix_installer_openrc_scopes_net_dependency_and_initializes_user_runlevel() {
         }
     }
 
-    // 3. Uninstall succeeds cleanly even if softlevel and runlevels/default are absent (e.g. after reboot).
+    // 4. Uninstall succeeds cleanly even if the OpenRC user session is currently stopped.
     std::fs::remove_dir_all(xdg_rt.join("openrc")).unwrap();
-    std::fs::remove_dir_all(h.xdg_cfg.join("rc/runlevels")).unwrap();
     let uninst_out = h.run_with_envs(
         &["-u", "--is-user", "--service-controller", "openrc", "-y"],
         "v2",
