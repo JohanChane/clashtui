@@ -334,11 +334,7 @@ mod tests {
             })
             .unwrap();
         (0..height)
-            .map(|y| {
-                (0..width)
-                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
-                    .collect()
-            })
+            .map(|y| crate::tui::buffer_row(&terminal, y))
             .collect()
     }
 

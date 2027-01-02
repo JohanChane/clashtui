@@ -85,10 +85,10 @@ file:
 - **Global (`app`) actions**: `OpenClashtuiCoreDir`, `OpenCoreConfigDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Suspend`, `Help`, `TabNext`, `TabPrev`, `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, `TabCoreSrvCtl`.
 - **Chords, Which?, and Help**:
   - Pressing a chord's first key opens the bottom **Which?** panel (combining `app` and page candidates when prefixes overlap, e.g. `gp` and `gg`). `Esc` or an unmatched key cancels and consumes that input (plain `<Esc>` cannot be a chord's second key; while pending, `q`, `?`, and `Tab` belong to the chord). Input and confirmation popups take priority.
-  - Global chords also work inside `?` Help (global candidates only). Scroll long Help with `↑`/`↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`; any other non-scrolling key or `Esc` closes it. Narrow or short terminals switch to one column and show hidden candidate counts.
+  - `?` Help is modal: scroll long lists with `↑`/`↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`; any other key or `Esc` closes it. Narrow or short terminals switch to one column and show hidden candidate counts.
 - **Conflicts and key matching**:
   - Startup rejects duplicate sequences and single-key vs chord-prefix overlaps (such as `d` and `dd`) within a scope or between `app` and any page, naming both scopes, keys, and actions. Separate pages may reuse keys, and chords may share a prefix (`gg` and `ge`).
-  - Keys match the terminal's reported character and modifiers without layout translation (`<S-1>`, `1`, and `!` are distinct). Linux/macOS match exact events (requesting Kitty keyboard disambiguation when available; traditional terminals may conflate `Ctrl+i`/`Tab` or `Ctrl+m`/`Enter`). On Windows native input, a non-whitespace, non-control character reported with Shift alone checks exact bindings/prefixes first (`action: null` also blocks fallback, and a disabled chord with no active sibling blocks without opening Which), retrying without Shift only if undefined (so `Char('?') + Shift` matches `?`, and `Char('/') + Shift` matches `/`, never a guessed `?`). See [Keymap Design](feature_design/keymap_en.md) for details.
+  - Keys match the terminal's reported character and modifiers without layout translation: shifted printable non-letter symbols normalize to the bare character across platforms (`Char('?') + Shift` matches `"?"`; redundant `<S-1>` or `<S-?>` in `keymap.yaml` is rejected in favor of `"!"` or `"?"`, while `"<S-g>"` equals `"G"`, and `<S-Space>`, `<S-Tab>`, and `<C-S-*>` remain distinct). Kitty keyboard disambiguation is requested on Unix when available; traditional terminals may conflate `Ctrl+i`/`Tab` or `Ctrl+m`/`Enter`. See [Keymap Design](feature_design/keymap_en.md) for details.
 
 ### Custom Themes (`theme.yaml`)
 
@@ -148,7 +148,7 @@ iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/d
 
 - **Auto-detection**: When `--is-user` or `--core` / `-Core` is omitted, the installer reuses an unambiguous Unix system/user installation (pass `--is-user` if both exist) or the default Windows `%LOCALAPPDATA%\ClashTui` directory (pass `-InstallDir` for custom directories; preflight aborts if `config.yaml` points elsewhere), and upgrades only the cores already installed there.
 - **Release versions**: `clashtui` and `contrib.tar.gz` always use the same release tag (`--version <tag>` / `-Version <tag>` pins a tag and cannot be combined with `--prerelease` / `-Prerelease`). Upgraded cores always fetch their latest stable upstream releases.
-- **Running services**: On Linux and macOS, run `clashtui service restart` after upgrading cores to load the new binary. On Windows, exit `clashtui` before upgrading; active core services (`clashtui_mihomo` / `clashtui_singbox`) stay running during downloads and automatically restart when their core binary or `rules-dat` is updated.
+- **Running services**: On Linux and macOS, run `clashtui service restart` after upgrading cores to load the new binary. On Windows, exit `clashtui` before upgrading if a newer `clashtui` release is available (if `clashtui -V` already matches the target release, it is skipped in place); active core services (`clashtui_mihomo` / `clashtui_singbox`) stay running during downloads and automatically restart when their core binary or `rules-dat` is updated.
 
 ### Config Preservation and Reset
 
@@ -186,7 +186,7 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 
 From a local checkout, run `bash installs/install [OPTIONS]` or `.\installs\install.ps1 [OPTIONS]` with the same flags (`--help` / `-Help` for full usage):
 
-- **`contrib` resolution**: Downloads `contrib.tar.gz` from the matching release tag by default; pass `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`; errors without fallback if missing or incomplete) to use local `contrib` resources instead.
+- **Local `contrib` and binary**: Downloads `contrib.tar.gz` and `clashtui` from the matching release tag by default; pass `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`) to use local `contrib` resources, and `--clashtui-bin <PATH>` / `-ClashtuiBin <PATH>` to install a locally built `clashtui` binary directly.
 - **Service controller and repository**: `--service-controller auto-detect|systemd|openrc|launchd` on Unix (OpenRC user services write to `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without `sudo`); `--repo <owner/repo>` / `-Repo <owner/repo>` changes the ClashTui download repository.
 
 ## Profile Types
@@ -269,7 +269,7 @@ See [File Actions](script/files_clipboard_en.md#editing-files-and-opening-direct
 
 ## Permissions and Logging
 
-- **Unix group permissions**: System installations on Linux/macOS manage core `config_dir` access via Unix group permissions; ClashTui checks permissions at startup and prompts to repair them if needed.
+- **Unix group permissions**: System installations on Linux/macOS manage core `config_dir` access via Unix group permissions; if writing `config_path` or provider files hits `PermissionDenied`, ClashTui prompts on demand to repair group permissions on the affected paths (or advises re-logging in if group membership has not taken effect yet).
 - **Logging**: Written to `CONFIG_ROOT/clashtui.log`. Pass `-v` (info) or `-vv` (debug) to increase verbosity.
 
 ## FAQ

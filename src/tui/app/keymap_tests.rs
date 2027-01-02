@@ -3,10 +3,8 @@ use std::collections::HashSet;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::actions::{Action, AppAction, keymaps_from_config};
-use crate::tui::key::{ChordView, Key, KeySequence, Keymaps, Match, Matcher, Scope, config};
+use crate::tui::key::{Key, KeySequence, Keymaps, Match, Matcher, Scope, config, hint_rows};
 use crate::tui::tab::{files, logs};
-
-type DocList = Vec<(String, String)>;
 
 fn try_maps(yaml: &str) -> anyhow::Result<Keymaps<Action>> {
     keymaps_from_config(serde_yml::from_str(yaml)?, "mihomo")
@@ -30,12 +28,6 @@ fn resolve_in(map: &Keymaps<Action>, scope: Scope, keys: &[&str]) -> Option<Acti
         };
     }
     action
-}
-
-fn hint_rows<A>(view: &ChordView<'_, A>) -> DocList {
-    view.rows()
-        .map(|(key, desc)| (key, desc.to_owned()))
-        .collect()
 }
 
 #[test]

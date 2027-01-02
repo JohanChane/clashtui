@@ -114,7 +114,7 @@ mihomo:
 关键约定与操作：
 - **文件映射与原始性**：按名称对应 `profiles/<profile_name>.{yaml | json}`。Profile 不支持重命名（改名需删除后重新导入）。`profiles/` 下始终保存原始文件，不受 `no_pp`、`update_with_proxy` 等选项影响。
 - **导入（File / Url）**：输入文件路径记为 `File`，输入 URL 记为 `Url`。
-- **更新（File / Url / Template）**：`Url` 类型按 `update_with_proxy` 决定是否走当前核心本地代理拉取最新内容，仅 HTTP 2xx 才覆盖本地文件；随后并行下载其中引用的网络资源（Mihomo 的 `proxy-providers`/`rule-providers`，或 sing-box 的远程 `rule_set` 及订阅节点缓存）到 Core 配置目录对应路径。sing-box 的 `Template` Profile 更新时会重新拉取并解析代理订阅节点写入缓存，再基于最新缓存重展开模板 JSON。
+- **更新（File / Url / Template）**：`Url` 类型按 `update_with_proxy` 决定是否走当前核心本地代理拉取最新内容，并行下载引用的网络资源（Mihomo 的 `proxy-providers`/`rule-providers`，或 sing-box 的远程 `rule_set` 及订阅节点缓存）到 Core 配置目录对应路径；单条资源拉取失败时，若本地已有合法缓存则带 `WARN (using cached copy)` 告警回退复用，无合法缓存则直接报错终止且不覆盖原 Profile 文件。双核在由模板生成 Profile 时均会将当时的 `clashtui.proxy_provider_groups` 快照记入 `profiles/<name>`：Mihomo 模板 Profile 更新时刷新对应 provider 缓存文件，sing-box 模板 Profile 更新时刷新订阅节点缓存并重展开模板 JSON。
 - **选择（File / Url / Template）**：Mihomo 仅补齐缺失的网络资源缓存（不重复全量下载已有缓存），再按上方配置合并流程先校验配置、原子写入目标配置并仅在服务在线时重载核心。
 - **不走 API 更新的原因**：Clash API 的 Profile 更新接口无返回值，无法获知更新结果及需同步的资源，由 ClashTui 自行更新体验更可控。
 - **默认资源路径兼容**：Mihomo 的 `proxy-providers` 和 `rule-providers` 未指定 `path` 时默认路径为 `proxies/<url 的 md5>`；sing-box 无 `path` 的远程 `rule_set` 按格式与哈希映射到独立缓存路径，避免同名覆盖。

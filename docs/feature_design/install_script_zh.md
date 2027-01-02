@@ -13,7 +13,7 @@
 
 **设计决策：`<install_dir>` 内的二进制始终为独立实体文件（拷贝而非软链接）**
 
-- **从 `PATH` 复用时执行拷贝**：即使系统中已通过 `apt`、`pacman`、`brew`、`scoop` 等安装了同名程序，脚本也会解引用后将其**复制**为 `<install_dir>` 下的实体文件（Unix 查找 `mihomo` 未果时兼容回退 `clash-meta`；Windows 若装有 Scoop 则通过 `scoop which` 解析真实 `.exe`，避免复制 shim 壳程序）。
+- **从 `PATH` 复用时执行拷贝**：即使系统中已通过 `apt`、`pacman`、`brew`、`scoop` 等安装了同名程序，脚本也会解引用后将其**复制**为 `<install_dir>` 下的实体文件（Windows 若装有 Scoop 则通过 `scoop which` 解析真实 `.exe`，避免复制 shim 壳程序）。
 - **CLI 入口软链接与 `PATH` 提示（不改 shell 配置与注册表）**：
   - **Unix**：系统模式与用户模式分别在 `/usr/local/bin/clashtui`、`~/.local/bin/clashtui` 既无文件也无软链接（`! -e && ! -L`）时，创建指向 `<install_dir>/bin/clashtui` 的软链接（若已被已有文件或外部软链接占用则保留原状不覆盖）；用户模式下不自动改写 `.bashrc` / `.zshrc`，仅提示用户自行将 `~/.local/bin` 加入 `PATH`。
   - **Windows**：不创建软链接（避免要求管理员权限或开发者模式），也不自动修改注册表环境变量；`<install_dir>\bin` 仅含 `clashtui.exe`（不暴露核心二进制），安装后提示用户并给出将其加入 `PATH` 的命令，由用户自行运行。
@@ -29,7 +29,7 @@
   - 未显式传参时，交互模式按默认值提示用户选择安装位置、核心（`all` / `mihomo` / `sing-box`）、模板与 `rules-dat`；免询问模式（`--no-prompt` / `-NoPrompt`）直接使用默认值（Unix 为 `system` 模式，Windows 为 `%LOCALAPPDATA%\ClashTui` 或显式传入的 `-InstallDir`）。
 - **升级（`--upgrade` / `-Upgrade`）、重置配置（`--reset-config` / `-ResetConfig`）与卸载（`--uninstall` / `-Uninstall`）**：
   - **Unix 安装位置探测**：未传 `--is-user` 时直接检查系统目录与 `~/.local/clashtui` 两个固定路径。仅一处存在已装二进制（`bin/clashtui`、`mihomo/mihomo` 或 `sing-box/sing-box`）时自动沿用；两处同时存在时，交互模式询问 `system/user`，`--no-prompt` 默认选 `system` 并打印告警提示用 `--is-user` 指定用户目录。
-  - **Windows 安装位置定位**：未传 `-InstallDir` 时检查默认目录 `%LOCALAPPDATA%\ClashTui`——若已存在安装且不与现有 `config.yaml` 冲突（或传入 `-ResetConfig` 且 `config.yaml` 指向的路径并无其他已安装实例）则免询问直接沿用；否则若检测到 `$CLASHTUI_CONFIG_DIR\config.yaml` 指向其他目录，预检阶段（Preflight）直接报错退出并提示显式传入 `-InstallDir <PATH>`（交互模式下可在目录提示中输入该自定义目录）。
+  - **Windows 安装位置定位**：未传 `-InstallDir` 时检查默认目录 `%LOCALAPPDATA%\ClashTui`——若已存在安装且 `config.yaml` 包含该安装目录路径（或对已有默认目录安装传入 `-ResetConfig`）则免询问直接沿用；否则若检测到 `$CLASHTUI_CONFIG_DIR\config.yaml` 未引用默认安装目录，预检阶段（Preflight）直接报错退出并提示显式传入 `-InstallDir <PATH>`（交互模式下可在目录提示中输入该自定义目录）。
   - **已装核心自动收窄（双端一致）**：未显式传 `--core` / `-Core` 时，检查目标 `<install_dir>` 下已有的核心二进制。若仅安装了单个核心（如只有 `sing-box`），自动只处理该核心；若两个核心均已安装，升级与重置配置免询问按 `all` 处理（交互式卸载仍保留 `all/mihomo/sing-box` 提问以便仅卸载单个核心）；若均未安装则按 `all` 处理。
 
 ## 二进制与 `contrib` 资源获取策略
@@ -40,10 +40,10 @@
   1. `<install_dir>` 目标路径已存在可执行文件：原样保留（`Keep binary`），不下载、不覆盖；
   2. 系统 `PATH` 中存在同名可执行文件：拷贝至 `<install_dir>` 目标路径；
   3. 从 GitHub Releases 下载至临时目录后安装：`clashtui` 从 `--repo`（默认 `JohanChane/clashtui`，仅 `amd64` / `arm64`）下载；`mihomo` 与 `sing-box` 分别从 `MetaCubeX/mihomo`、`SagerNet/sing-box` 下载最新正式版（`latest`）。在 `musl` Linux 系统上，脚本自动为 `clashtui` 与 `sing-box` 选用 `-musl` 归档包（`mihomo` 官方二进制本身为静态链接）。
-  - **指定版本例外**：普通安装时若显式传入非 `latest` 的 `--version <TAG>`（`-Version <TAG>`）或 `--prerelease`（`-Prerelease`），`clashtui` 会跳过前两步本地复用、直接下载对应版本覆盖 `<install_dir>/bin/clashtui`；核心二进制仍走上述三级复用逻辑。
+  - **本地二进制或指定版本例外**：显式传入 `--clashtui-bin <PATH>` / `-ClashtuiBin <PATH>` 时，安装与升级模式均直接校验并复制该本地可执行文件，跳过从 GitHub 下载 `clashtui`。未传该参数但显式传入非 `latest` 的 `--version <TAG>`（`-Version <TAG>`）或 `--prerelease`（`-Prerelease`）时，`clashtui` 跳过 `PATH` 复用并按目标版本比对（仅在本地非 `dirty` 的 `clashtui -V` 已与 `<TAG>` 一致时直接保留），核心二进制仍走三级复用逻辑。
 - **升级（`--upgrade` / `-Upgrade`）**：
-  - 跳过 `<install_dir>` 与 `PATH` 复用，从 GitHub Releases 下载并覆盖 `<install_dir>` 下的 `clashtui` 与目标核心二进制（若本地已装 `mihomo` / `sing-box` 通过 `-v` / `version` 报告的版本已与上游最新正式版标签一致，则双端均直接保留并跳过该核心的下载与解压）。
-  - 附加 `--no-core-upgrade` / `-NoCoreUpgrade`（仅限与升级参数配合）时，仅强制下载覆盖 `clashtui`，核心二进制退回普通安装的保留/复用逻辑。
+  - 跳过 `PATH` 复用，在下载前统一比对三个二进制的版本（未传 `--clashtui-bin` / `-ClashtuiBin` 时检查不含 `dirty` 的 `clashtui -V`，核心分别检查 `mihomo -v` 与 `sing-box version`）：若本地版本已与对应 GitHub Release 标签一致，双端均直接保留并跳过该归档包的下载与解压。
+  - 附加 `--no-core-upgrade` / `-NoCoreUpgrade`（仅限与升级参数配合）时，仅升级 `clashtui`，核心二进制退回普通安装的保留/复用逻辑。
 
 ### 2. `contrib` 资源选择顺序（双端一致）
 
@@ -57,9 +57,9 @@
 
 脚本先在暂存目录中完成全部外部依赖准备（Unix 使用系统临时目录 `$work`，Windows 使用 `<install_dir>\.staging` 并以 `.staging.lock` 互斥并在退出时清理；包括解压并校验 `contrib`、下载并直接流式提取二进制、按需下载 Mihomo `geoip.metadb` / `GeoSite.dat`、渲染 `config.yaml`），全部成功后才开始写入 `<install_dir>` 与配置目录，避免网络或校验失败留下半成品目录。
 
-Windows 下运行中的 `.exe`（及核心内存映射的 `geoip.metadb` 等数据文件）持有文件锁无法原地覆写，而下载阶段又往往依赖运行中的核心服务提供代理网络访问，因此 `install.ps1` 将锁检查、重命名替换与服务重启分阶段处理：
-- **预检阶段（Preflight）**：若本次需要覆盖 `clashtui.exe` 且文件被占用则立即报错提示先退出 `clashtui.exe`；对于核心二进制与 Mihomo `rules-dat`，仅在对应 Windows 服务（`clashtui_mihomo` / `clashtui_singbox`）未安装或已停止（`Stopped`）时检查文件锁以拦截外部手动启动的独立进程。运行中的核心服务在第一阶段下载期间保持运行（传入 `-NoPrompt` 时预检会校验当前用户是否具备该服务的启停权限，避免第二阶段弹出交互式 UAC）。
-- **落盘阶段（Phase 2）**：全部资源准备就绪后，若所选核心的二进制发生变更，`install.ps1` 优先利用 Windows 允许重命名运行中 `.exe` 的特性，先将旧 `<core>.exe` 挪为 `<core>.exe.old` 并移入同目录暂存的新 `.exe`；若核心二进制或 `rules-dat` 实际发生变更且对应服务正在运行，脚本自动停止该服务、等待旧进程与数据文件句柄释放、写入更新后的 `rules-dat` 并清理 `.old`（中途失败则由 `.old` 回滚），随后在 `finally` 中自动重新启动该服务（原本未运行的服务保持停止状态）。
+Windows 下运行中的 `.exe`（及核心内存映射的 `geoip.metadb` 等数据文件）持有文件锁无法原地覆写，而下载阶段又往往依赖运行中的核心服务提供代理网络访问，因此 `install.ps1` 将锁检查与服务重启分阶段处理：
+- **预检阶段（Preflight）**：若本次需要替换 `clashtui.exe` 且文件被占用则立即报错提示先退出 `clashtui.exe`（若本地非 `dirty` 的 `clashtui -V` 已与目标版本一致则无需覆盖，不拦截）；对于核心二进制与 Mihomo `rules-dat`，仅在对应 Windows 服务（`clashtui_mihomo` / `clashtui_singbox`）未安装或已停止（`Stopped`）时检查文件锁以拦截外部手动启动的独立进程。运行中的核心服务在第一阶段下载期间保持运行（传入 `-NoPrompt` 时预检会校验当前用户是否具备该服务的启停权限，避免第二阶段弹出交互式 UAC）。
+- **落盘阶段（Phase 2）**：全部资源准备就绪后，若所选核心的二进制或 `rules-dat` 实际发生变更且对应服务正在运行，`install.ps1` 委托 `service.ps1` 停止该服务、等待进程与数据文件句柄释放、原子写入更新后的二进制与 `rules-dat`，随后在 `finally` 中通过 `service.ps1` 重新启动该服务（原本未运行的服务保持停止状态）。
 
 ### 2. 同目录临时文件原子替换
 

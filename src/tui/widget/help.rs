@@ -248,13 +248,7 @@ mod tests {
         terminal
             .draw(|f| panel.render_content(f, "Proxies", page, globals))
             .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        crate::tui::buffer_text(&terminal)
     }
 
     #[test]

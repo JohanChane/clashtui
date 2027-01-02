@@ -6,15 +6,15 @@ See [README.md](README.md) for the framework diagram index.
 
 Module dependencies flow strictly bottom-up with no reverse references (`tui/` likewise maintains a strict acyclic DAG internally):
 
-(`stdio` | `command`) → `config` → `scripts` → (`api` | `http` | `core_check` | `profile` | `service`) → (`cli` | `tui` | `perms` | `darwin_dns`) → `main`
+(`stdio` | `command`) → `config` → (`scripts` | `http`) → `api` → (`core_check` | `profile`) → (`perms` | `service`) → (`cli` | `tui` | `darwin_dns`) → `main`
 
 - **`stdio`**: policy-free stdio write macros (`out!` / `outln!` / `errln!`, returning `io::Result` instead of panicking standard print macros) and `BrokenPipe` detection; zero internal dependencies.
 - **`command`**: pure cross-platform synchronous process execution and process-group / Job primitives; unaware of config, cores, scripts, or UI.
 - **`config`**: symmetric dual-core configuration model (`"mihomo"` / `"sing-box"`), single-pass path normalization (`CONFIG_ROOT`-relative resolution, `\\?\` stripping), and persistence (`clashtui.db`); never spawns external commands, touches the interactive terminal, or references `tui`.
 - **`scripts`**: `scripts.json` schema validation (dual-core `status_core`, `ExecMode` / `OutputMode` / `refresh_core`), single-pass variable expansion, and action protocol; zero global static state.
-- **`api` / `http` / `core_check` / `profile` / `service`**: synchronous UI-free domain layer (local Clash REST API client, external HTTP 2xx downloads with thread-pool concurrency, dual-core config syntax validation, Profile/Template rendering and subscription traffic parsing, `switch_core`, and on-demand reload state machine); independent of `tokio`.
-- **`cli` / `tui` / `perms` / `darwin_dns`**: synchronous CLI subcommands, single-threaded event-driven TUI runtime, and platform permission/daemon wrappers (single-threaded `current_thread` `tokio` is strictly confined inside `tui/`).
-- **`main`**: startup orchestration (CLI parsing → Config init → logger init → CLI dispatch or permission check → `tui::run()` pre-flight validation of `scripts.json` / `keymap.yaml` / `theme.yaml`) and unified `ExitCode` / `BrokenPipe` exit handling.
+- **`api` / `http` / `core_check` / `profile` / `perms` / `service`**: synchronous UI-free domain layer (external HTTP 2xx downloads with thread-pool concurrency, local Clash REST API client, dual-core config syntax validation, Profile/Template rendering and subscription traffic parsing, on-demand Unix core-directory permission repair, `switch_core`, and on-demand reload state machine); independent of `tokio`.
+- **`cli` / `tui` / `darwin_dns`**: synchronous CLI subcommands, single-threaded event-driven TUI runtime, and macOS DNS daemon wrapper (single-threaded `current_thread` `tokio` is strictly confined inside `tui/`).
+- **`main`**: startup orchestration (CLI parsing → Config init → logger init → CLI dispatch or `tui::run()` pre-flight validation of `scripts.json` / `keymap.yaml` / `theme.yaml`) and unified `ExitCode` / `BrokenPipe` exit handling.
 
 ## `src/` Directory Tree
 
@@ -24,7 +24,7 @@ The repository uses `foo.rs` + `foo/` module layout throughout (no `mod.rs`):
 src/
 ├── main.rs                          # Startup orchestration, single ExitCode exit, zero-dep UTC log timestamps, and umask
 ├── stdio.rs                         # Non-panicking stdio write macros (out! / outln! / errln!) and BrokenPipe detection
-├── command.rs                       # Synchronous process execution engine (CommandSpec / run / capture / inherit / signal_scope / format_error)
+├── command.rs                       # Synchronous process execution engine (CommandSpec / run / capture / signal_scope / format_error)
 ├── command/
 │   ├── unix.rs                      # POSIX process groups, tcsetpgrp foreground handover, wake pipes, signals, and non-blocking pipes
 │   ├── windows.rs                   # Win32 Job Object, suspended creation/resume, UAC Job injection, and named pipes
@@ -42,11 +42,12 @@ src/
 │   ├── variables.rs                 # ScriptEnv and single-pass non-recursive variable expansion (9 built-in vars + lazy port lookup callback)
 │   ├── action.rs                    # ActionRequest/Result, menu filtering, forward_completed_output, and status_core protocol parsing
 │   └── shell_tests.rs               # Contract tests for Unix contrib/scripts/**/*.sh elevation protocol, named options, and service dispatch
-├── perms.rs                         # Unix startup core-directory group permission check and batched sudo repair
+├── perms.rs                         # Unix on-demand targeted group permission check and batched sudo repair on PermissionDenied
 ├── darwin_dns.rs                    # macOS launchd sing-box TUN DNS daemon wrapper (clashtui singbox-darwin-run)
 ├── api.rs                           # Synchronous local Clash REST API client (enforces HTTP 2xx)
 ├── api/
 │   ├── types.rs                     # ClashConfig / LogLevel / TunStack and other API data models
+│   ├── connection.rs                # Active connection listing and single/all connection termination
 │   ├── core_detect.rs               # /version core type identification and ensure_core_matches cross-core guard
 │   ├── proxies.rs                   # Proxy group/node catalog and latency testing (+ proxies/tests.rs)
 │   └── utils.rs                     # Synchronous HTTP requests, 2xx status validation, and Bearer auth wrapper
@@ -72,10 +73,10 @@ src/
     ├── key.rs                       # Generic key engine entry (Key / KeySequence / DefaultBindings<A>)
     ├── key/
     │   ├── config.rs                # keymap.yaml schema, file.{profile,template} parsing, and override merging
-    │   ├── matcher.rs               # Chord state machine and WindowsNative fallback matching
-    │   ├── notation.rs              # Key notation parsing and formatting
+    │   ├── matcher.rs               # Single-scope chord state machine and prefix hint lookup
+    │   ├── notation.rs              # Key notation parsing, formatting, and shifted printable key normalization
     │   ├── runtime.rs               # Generic conflict-free binding lookup table (Keymaps<A> / Scope)
-    │   └── tests.rs                 # Unit tests for key notation, conflict detection, and Windows fallback
+    │   └── tests.rs                 # Unit tests for key notation, conflict detection, and chord matching
     ├── event.rs                     # Reverse-dep-free event and cross-thread message bus (UiBus / UiTx / UiRx / UiMsg)
     ├── popup.rs                     # Modal popup stack container (PopUp), MsgBuilder, and type-erased wrappers
     ├── popup/
@@ -114,7 +115,7 @@ src/
     │   ├── logs.rs                  # VecDeque log buffer and lazy on-demand WebSocket log thread (delivering via UiMsg::Logs)
     │   ├── settings.rs              # Live core parameter editing and inline error display
     │   └── srvctl.rs                # Service control menu and dual-core status display
-    ├── app.rs                       # Event-driven on-demand redraw loop, tabs: [Tab; 7] container, and footer notices
+    ├── app.rs                       # Event-driven 0Hz-idle redraw loop, tabs: [Tab; 7] container, and footer notices
     └── app/
         ├── actions.rs               # Flat top-level AppAction / Action enums and 8-scope Keymaps assembly
         ├── keymap_tests.rs          # 8-scope keymap assembly and authoritative default_keymap.yaml reconciliation tests

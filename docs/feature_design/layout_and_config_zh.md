@@ -90,8 +90,8 @@ timeout: null
 
 ## Core 文件权限管理（Linux / macOS）
 
-ClashTui 在 Linux 与 macOS 上统一采用 Unix 组权限管理 Core 配置目录（`src/perms.rs`），普通用户只需属于对应 Core 目录所属用户组即可读写文件。
+ClashTui 在 Linux 与 macOS 上统一采用 Unix 组权限管理 Core 配置目录（`src/perms.rs`）：普通用户属于对应 Core 目录所属用户组即可读写文件，`atomic_write` 在已设置 SGID（`g+s`）的目录下自动保持组读写位（`0664`）。
 
-启动期检测与修复流程：
-1. 读取各 Core 配置目录（如 `/opt/clashtui/mihomo/config`）的所属组，递归检查目录下所有文件的组归属、组写权限，并确认目录已设置 SGID（Group sticky bit，`g+s`）。
-2. 若当前用户已具备写权限且归属一致则直接跳过；否则在进入 TUI 前于 CLI 模式列出待修复项，经用户确认后按类别批量调用 `sudo` 执行修复（`chmod g+s` / `chown :<group>` / `chmod g+w`），减少逐文件提权开销并让用户清楚具体的修改范围。
+按需精准修复（启动期不递归扫盘）：
+1. 仅在写入 `core.config_dir` 下的 `config_path` 或缓存资源文件触发 `PermissionDenied` 时，沿已知目标文件及其通向 `core.config_dir` 的祖先目录检查组归属、组读写执行位与目录 `g+s`（忽略 `0600` 的 `cache.db` 等无关运行态文件）。
+2. 若当前进程尚未加入 `core.config_dir` 所属组，直接返回重登录提示而不反复请求 `sudo`；否则按类别批量执行 `sudo` 修复（`chmod g+s` / `chown :<group>` / `chmod g+rwX`，CLI 下先列出路径并确认，TUI 下通过 `TerminalClient` 临时交接终端），修复成功后自动重试写入。

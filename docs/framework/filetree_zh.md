@@ -6,15 +6,15 @@
 
 模块依赖严格自底向上，禁止反向引用（`tui/` 内部同样严格保持 DAG 拓扑无环）：
 
-(`stdio` | `command`) → `config` → `scripts` → (`api` | `http` | `core_check` | `profile` | `service`) → (`cli` | `tui` | `perms` | `darwin_dns`) → `main`
+(`stdio` | `command`) → `config` → (`scripts` | `http`) → `api` → (`core_check` | `profile`) → (`perms` | `service`) → (`cli` | `tui` | `darwin_dns`) → `main`
 
 - **`stdio`**：无策略标准流写入宏（`out!` / `outln!` / `errln!`，返回 `io::Result` 替代会 panic 的标准打印宏）与 `BrokenPipe` 判定；零内部依赖。
 - **`command`**：纯跨平台同步进程执行与进程组/Job 原语；不感知配置、核心、脚本或 UI。
 - **`config`**：双核对称配置模型（`"mihomo"` / `"sing-box"`）、路径一次归一化（`CONFIG_ROOT` 相对解析、`\\?\` 剥离）与持久化（`clashtui.db`）；不执行外部命令、不读写交互终端、不引用 `tui`。
 - **`scripts`**：`scripts.json` 必填契约校验（双核 `status_core`、`ExecMode` / `OutputMode` / `refresh_core`）、变量模板展开与动作协议，无全局静态状态。
-- **`api` / `http` / `core_check` / `profile` / `service`**：纯同步无 UI 业务领域层（本地 Clash REST API 客户端、外部 HTTP 2xx 下载与线程池并发、双核配置语法校验、Profile/Template 渲染与订阅流量解析、`switch_core` 与按需重载状态机），不依赖 `tokio`。
-- **`cli` / `tui` / `perms` / `darwin_dns`**：同步命令行子命令、单线程事件驱动 TUI 运行时及平台权限/守护包装器（单线程 `current_thread` `tokio` 严格收敛在 `tui/` 内）。
-- **`main`**：启动编排（CLI 解析 → Config 初始化 → 日志初始化 → CLI 分派或权限自检 → `tui::run()` 前置校验 `scripts.json` / `keymap.yaml` / `theme.yaml`）与统一 `ExitCode` / `BrokenPipe` 出口兜底。
+- **`api` / `http` / `core_check` / `profile` / `perms` / `service`**：纯同步无 UI 业务领域层（外部 HTTP 2xx 下载与线程池并发、本地 Clash REST API 客户端、双核配置语法校验、Profile/Template 渲染与订阅流量解析、按需精准修复 Unix 核心目录组权限、`switch_core` 与按需重载状态机），不依赖 `tokio`。
+- **`cli` / `tui` / `darwin_dns`**：同步命令行子命令、单线程事件驱动 TUI 运行时及 macOS DNS 守护包装器（单线程 `current_thread` `tokio` 严格收敛在 `tui/` 内）。
+- **`main`**：启动编排（CLI 解析 → Config 初始化 → 日志初始化 → CLI 分派或 `tui::run()` 前置校验 `scripts.json` / `keymap.yaml` / `theme.yaml`）与统一 `ExitCode` / `BrokenPipe` 出口兜底。
 
 ## `src/` 目录树
 
@@ -24,7 +24,7 @@
 src/
 ├── main.rs                          # 启动编排、单一 ExitCode 出口、零外部依赖 UTC 日志时间戳与 umask
 ├── stdio.rs                         # 非 panic 标准流写入宏（out! / outln! / errln!）与 BrokenPipe 判定
-├── command.rs                       # 同步进程执行引擎（CommandSpec / run / capture / inherit / signal_scope / format_error）
+├── command.rs                       # 同步进程执行引擎（CommandSpec / run / capture / signal_scope / format_error）
 ├── command/
 │   ├── unix.rs                      # POSIX 进程组、tcsetpgrp 前台交接、唤醒管道、信号与非阻塞管道
 │   ├── windows.rs                   # Win32 Job Object、挂起创建恢复、UAC Job 注入与命名管道
@@ -42,11 +42,12 @@ src/
 │   ├── variables.rs                 # ScriptEnv 与单次非递归变量展开（9 个内置变量 + 回调按需查端口）
 │   ├── action.rs                    # ActionRequest/Result、菜单过滤、forward_completed_output 与 status_core 协议解析
 │   └── shell_tests.rs               # Unix contrib/scripts/**/*.sh 提权协议、具名参数与服务调度契约测试
-├── perms.rs                         # Unix 启动核心目录组权限检测与批量 sudo 修复
+├── perms.rs                         # Unix 写失败（PermissionDenied）时目标路径组权限检测与批量 sudo 修复
 ├── darwin_dns.rs                    # macOS launchd sing-box TUN DNS 守护包装器（clashtui singbox-darwin-run）
 ├── api.rs                           # 同步本地核心 Clash REST API 客户端（强制 HTTP 2xx）
 ├── api/
 │   ├── types.rs                     # ClashConfig / LogLevel / TunStack 等 API 数据模型
+│   ├── connection.rs                # 活动连接拉取与单条/全部连接断开
 │   ├── core_detect.rs               # /version 核心类型识别与 ensure_core_matches 异核守卫
 │   ├── proxies.rs                   # 代理组/节点目录与测速（+ proxies/tests.rs）
 │   └── utils.rs                     # 同步 HTTP 请求、2xx 状态校验与 Bearer 认证封装
@@ -72,10 +73,10 @@ src/
     ├── key.rs                       # 泛型按键引擎入口（Key / KeySequence / DefaultBindings<A>）
     ├── key/
     │   ├── config.rs                # keymap.yaml 配置结构、file.{profile,template} 解析与覆盖合并
-    │   ├── matcher.rs               # 组合键状态机与 WindowsNative 回退匹配
-    │   ├── notation.rs              # 按键记法解析与格式化
+    │   ├── matcher.rs               # 单作用域组合键状态机与前缀候选查询
+    │   ├── notation.rs              # 按键记法解析、格式化与可打印符号 Shift 归一化
     │   ├── runtime.rs               # 泛型无冲突绑定查找表（Keymaps<A> / Scope）
-    │   └── tests.rs                 # 按键引擎记法、冲突检测与 Windows 回退单测
+    │   └── tests.rs                 # 按键引擎记法、冲突检测与组合键匹配单测
     ├── event.rs                     # 底层零反向依赖事件与跨线程消息总线（UiBus / UiTx / UiRx / UiMsg）
     ├── popup.rs                     # 模态弹窗栈容器（PopUp）、MsgBuilder 与类型擦除包装
     ├── popup/
@@ -114,7 +115,7 @@ src/
     │   ├── logs.rs                  # VecDeque 日志缓冲与按需懒启动 WebSocket 日志线程（经 UiMsg::Logs 投递）
     │   ├── settings.rs              # 运行中内核参数在线修改与内联错误展示
     │   └── srvctl.rs                # 服务控制菜单与双核状态展示
-    ├── app.rs                       # 事件驱动按需重绘主循环、tabs: [Tab; 7] 容器与底栏通知
+    ├── app.rs                       # 事件驱动空闲 0Hz 重绘主循环、tabs: [Tab; 7] 容器与底栏通知
     └── app/
         ├── actions.rs               # 顶层平铺 AppAction / Action 汇总枚举与 8 作用域 Keymaps 装配
         ├── keymap_tests.rs          # 全应用 8 作用域键位装配与 default_keymap.yaml 权威对账单测

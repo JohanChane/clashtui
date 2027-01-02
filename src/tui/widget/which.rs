@@ -113,13 +113,7 @@ mod tests {
                 }
             })
             .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        crate::tui::buffer_text(&terminal)
     }
 
     #[test]

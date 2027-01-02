@@ -44,7 +44,7 @@ fn runtime_maps(
     Keymaps::from_bindings([(Scope::Logs, bindings)].into())
 }
 
-type DocList = Vec<(String, String)>;
+pub(in crate::tui) type DocList = Vec<(String, String)>;
 
 fn docs<A>(view: BindingView<'_, A>) -> DocList {
     view.iter()
@@ -52,7 +52,7 @@ fn docs<A>(view: BindingView<'_, A>) -> DocList {
         .collect()
 }
 
-fn hint_rows<A>(view: &ChordView<'_, A>) -> DocList {
+pub(in crate::tui) fn hint_rows<A>(view: &ChordView<'_, A>) -> DocList {
     view.rows()
         .map(|(key, desc)| (key, desc.to_owned()))
         .collect()

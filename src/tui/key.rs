@@ -10,6 +10,8 @@ pub(in crate::tui) use runtime::{BindingView, ChordView, Keymaps};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::tui) use tests::hint_rows;
 
 pub(in crate::tui) trait Document {
     fn get_doc(&self) -> &'static str;
