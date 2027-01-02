@@ -28,7 +28,7 @@ pub(in crate::tui) enum PollScope {
 struct MonitorSnapshot {
     status: CoreStatus,
     service_status: [Option<Result<ServiceState, ()>>; 2],
-    api_unreachable: bool,
+    api_error: Option<String>,
 }
 
 /// Lightweight read-only handle shared with pages to query core and service status.
@@ -46,7 +46,7 @@ impl MonitorView {
 
     #[cfg(test)]
     pub fn api_unreachable(&self) -> bool {
-        self.0.read().unwrap().api_unreachable
+        self.0.read().unwrap().api_error.is_some()
     }
 
     #[cfg(test)]
@@ -56,7 +56,7 @@ impl MonitorView {
 
     #[cfg(test)]
     pub fn set_api_unreachable(&self, unreachable: bool) {
-        self.0.write().unwrap().api_unreachable = unreachable;
+        self.0.write().unwrap().api_error = unreachable.then(|| "API unreachable".to_owned());
     }
 
     #[cfg(test)]
@@ -83,6 +83,18 @@ enum Wake {
     Status,
 }
 
+#[derive(Default)]
+pub(in crate::tui) struct ProbeApply {
+    pub status_changed: Option<CoreStatus>,
+    pub became_unreachable: bool,
+}
+
+#[derive(Default)]
+pub(in crate::tui) struct StatusRecord {
+    pub status_changed: Option<CoreStatus>,
+    pub service_changed: bool,
+}
+
 /// Foreground handle for CoreMonitor, owned by App. The run task probes in the background.
 pub(in crate::tui) struct CoreMonitor {
     core: CoreType,
@@ -91,7 +103,6 @@ pub(in crate::tui) struct CoreMonitor {
     task: Option<JoinHandle<()>>,
     status_due: [Instant; 2],
     next_status: usize,
-    last_error: Option<String>,
 }
 
 impl CoreMonitor {
@@ -115,7 +126,6 @@ impl CoreMonitor {
             task,
             status_due: [Instant::now(); 2],
             next_status: core.index(),
-            last_error: None,
         }
     }
 
@@ -129,7 +139,6 @@ impl CoreMonitor {
             task: None,
             status_due: [Instant::now(); 2],
             next_status: core.index(),
-            last_error: None,
         }
     }
 
@@ -148,11 +157,10 @@ impl CoreMonitor {
     /// Returns `Some(CoreStatus::Unknown)` if status transitioned.
     pub fn invalidate(&mut self, core: CoreType) -> Option<CoreStatus> {
         self.status_due[core.index()] = Instant::now();
-        self.last_error = None;
         let changed = {
             let mut snap = self.view.0.write().unwrap();
             snap.service_status[core.index()] = None;
-            snap.api_unreachable = false;
+            snap.api_error = None;
             if snap.status != CoreStatus::Unknown {
                 snap.status = CoreStatus::Unknown;
                 true
@@ -164,50 +172,58 @@ impl CoreMonitor {
         changed.then_some(CoreStatus::Unknown)
     }
 
-    /// Apply a background probe result on the UI thread; returns `Some(new_status)` on transition.
-    pub fn apply_probe(&mut self, outcome: ProbeOutcome) -> Option<CoreStatus> {
+    /// Apply a background probe result on the UI thread.
+    pub fn apply_probe(&mut self, outcome: ProbeOutcome) -> ProbeApply {
         let mut snap = self.view.0.write().unwrap();
+        let was_unreachable = snap.api_error.is_some();
         let next_status = match outcome.result {
             Ok((running, _)) if running != self.core => {
-                snap.api_unreachable = false;
-                self.last_error = None;
+                snap.api_error = None;
                 CoreStatus::Mismatch {
                     running,
                     expected: self.core,
                 }
             }
             Ok((_, version)) => {
-                snap.api_unreachable = false;
-                self.last_error = None;
+                snap.api_error = None;
                 CoreStatus::Ready { version }
             }
             Err(reason) => {
-                snap.api_unreachable = true;
-                self.last_error = Some(reason.clone());
+                snap.api_error = Some(reason.clone());
                 match snap.service_status[self.core.index()] {
                     Some(Ok(ServiceState::Inactive | ServiceState::Missing)) => CoreStatus::Stopped,
                     _ => CoreStatus::Unreachable { reason },
                 }
             }
         };
+        let became_unreachable = !was_unreachable && snap.api_error.is_some();
         // During confirmation, treat a running/unknown service with unreachable API as still starting.
         if outcome.settling && matches!(next_status, CoreStatus::Unreachable { .. }) {
-            return None;
+            return ProbeApply {
+                status_changed: None,
+                became_unreachable,
+            };
         }
         if snap.status == next_status {
-            return None;
+            return ProbeApply {
+                status_changed: None,
+                became_unreachable,
+            };
         }
         snap.status = next_status.clone();
-        Some(next_status)
+        ProbeApply {
+            status_changed: Some(next_status),
+            became_unreachable,
+        }
     }
 
-    /// Record a `status_core` result. Returns `Some(new_status)` if `CoreStatus` immediately transitions.
+    /// Record a `status_core` result, reporting service-cache and `CoreStatus` transitions.
     pub fn record_status(
         &mut self,
         core: CoreType,
         scope: PollScope,
         result: &anyhow::Result<StatusReport>,
-    ) -> Option<CoreStatus> {
+    ) -> StatusRecord {
         match result {
             Ok(report) => report.log_diagnostic(core),
             Err(error) => {
@@ -218,32 +234,35 @@ impl CoreMonitor {
             }
         }
         let mut snap = self.view.0.write().unwrap();
-        if !should_keep_cache(core, scope, self.core, snap.api_unreachable) {
-            return None;
+        if !should_keep_cache(core, scope, self.core, snap.api_error.is_some()) {
+            return StatusRecord::default();
         }
         let status = Some(result.as_ref().map(|report| report.state).map_err(|_| ()));
         let slot = &mut snap.service_status[core.index()];
         if *slot == status {
-            return None;
+            return StatusRecord::default();
         }
         *slot = status;
-        if core == self.core && snap.api_unreachable {
+        let mut status_changed = None;
+        if core == self.core
+            && let Some(ref reason) = snap.api_error
+        {
             let next_status = match status {
                 Some(Ok(ServiceState::Inactive | ServiceState::Missing)) => CoreStatus::Stopped,
                 _ => CoreStatus::Unreachable {
-                    reason: self
-                        .last_error
-                        .clone()
-                        .unwrap_or_else(|| "API unreachable".to_owned()),
+                    reason: reason.clone(),
                 },
             };
             let _ = self.wake.send(Wake::Status);
             if snap.status != next_status {
                 snap.status = next_status.clone();
-                return Some(next_status);
+                status_changed = Some(next_status);
             }
         }
-        None
+        StatusRecord {
+            status_changed,
+            service_changed: true,
+        }
     }
 
     pub fn sync_cache(&mut self, now: Instant, scope: PollScope) {
@@ -251,8 +270,9 @@ impl CoreMonitor {
             self.next_status = self.core.index();
         }
         let mut snap = self.view.0.write().unwrap();
+        let api_unreachable = snap.api_error.is_some();
         for core in CoreType::ALL {
-            if !should_keep_cache(core, scope, self.core, snap.api_unreachable) {
+            if !should_keep_cache(core, scope, self.core, api_unreachable) {
                 snap.service_status[core.index()] = None;
                 self.status_due[core.index()] = now;
             }
@@ -261,6 +281,7 @@ impl CoreMonitor {
 
     pub fn next_due_poll(&mut self, now: Instant, scope: PollScope) -> Option<CoreType> {
         let snap = self.view.0.read().unwrap();
+        let api_unreachable = snap.api_error.is_some();
         let core = (0..2)
             .map(|offset| CoreType::ALL[(self.next_status + offset) % 2])
             .find(|&core| {
@@ -268,7 +289,7 @@ impl CoreMonitor {
                     core,
                     scope,
                     self.core,
-                    snap.api_unreachable,
+                    api_unreachable,
                     &snap.service_status,
                 ) && self.status_due[core.index()] <= now
             })?;
@@ -280,6 +301,7 @@ impl CoreMonitor {
 
     pub fn next_poll_due(&self, scope: PollScope) -> Option<Instant> {
         let snap = self.view.0.read().unwrap();
+        let api_unreachable = snap.api_error.is_some();
         CoreType::ALL
             .into_iter()
             .filter(|&core| {
@@ -287,7 +309,7 @@ impl CoreMonitor {
                     core,
                     scope,
                     self.core,
-                    snap.api_unreachable,
+                    api_unreachable,
                     &snap.service_status,
                 )
             })

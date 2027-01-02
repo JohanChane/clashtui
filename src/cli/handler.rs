@@ -77,23 +77,34 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 let is_active = current_name.as_deref() == Some(pf_name.as_str());
                 let no_pp_override = (without_proxyprovider && is_active).then_some(true);
                 outln!("Updating profile: {pf_name}")?;
-                match crate::profile::update_profile_files(&pf, with_proxy) {
+                let update_res = match crate::profile::update_profile_files(&pf, with_proxy) {
+                    Ok(ok) => Ok(ok),
+                    Err(err) => {
+                        let config_dir = &CONFIG.cfg_file.section(pf.core).core.config_dir;
+                        let targets = crate::profile::core_write_targets_for_profile(&CONFIG, &pf);
+                        match crate::perms::try_repair_cli(config_dir, &targets, err) {
+                            Ok(true) => crate::profile::update_profile_files(&pf, with_proxy),
+                            Ok(false) => unreachable!(),
+                            Err(e) => Err(e),
+                        }
+                    }
+                };
+                match update_res {
                     Ok(net_updates) => {
-                        let failed_resources: Vec<_> =
-                            net_updates.iter().filter(|u| !u.ok).collect();
                         outln!("  Updated: {pf_name} ({} resources)", net_updates.len())?;
-                        if !failed_resources.is_empty() {
+                        if net_updates.iter().any(|u| u.used_cache || !u.ok) {
                             let details =
                                 crate::profile::net_resource::format_net_updates(&net_updates);
                             let _ = errln!("{details}");
-                            failures.push(format!(
-                                "{pf_name}: {} resource(s) failed",
-                                failed_resources.len()
-                            ));
+                        }
+                        let failed_count = net_updates.iter().filter(|u| !u.ok).count();
+                        if failed_count > 0 {
+                            failures.push(format!("{pf_name}: {failed_count} resource(s) failed"));
                         }
                         if is_active
+                            && failed_count == 0
                             && let Err(sel_err) =
-                                crate::profile::select_profile_with_override(pf, no_pp_override)
+                                crate::service::select_profile_with_override(pf, no_pp_override)
                         {
                             let _ = errln!("  Apply error: {sel_err:#}");
                             failures.push(format!("{pf_name}: apply failed: {sel_err:#}"));
@@ -116,12 +127,12 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 let Some(pf) = CONFIG.profile_for_core(&name) else {
                     bail!("Profile not found in database: {name}");
                 };
-                let outcome = crate::profile::select_profile(pf)?;
+                let outcome = crate::service::select_profile(pf)?;
                 match outcome {
-                    crate::profile::SelectionOutcome::Reloaded => {
+                    crate::service::SelectionOutcome::Reloaded => {
                         outln!("Profile selected: {name}")?;
                     }
-                    crate::profile::SelectionOutcome::Saved => {
+                    crate::service::SelectionOutcome::Saved => {
                         outln!("Profile selected: {name} (saved; service is not running)")?;
                     }
                 }
@@ -158,11 +169,16 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 if name_only {
                     outln!("{}", pf.name)?;
                 } else {
-                    outln!(
-                        "{}: {}",
-                        pf.name,
-                        pf.kind.get_domain().as_deref().unwrap_or("Unknown")
-                    )?;
+                    let source = match &pf.kind {
+                        crate::config::database::ProfileType::File => "local".to_owned(),
+                        crate::config::database::ProfileType::Url(_) => {
+                            pf.kind.get_domain().unwrap_or_else(|| "unknown".to_owned())
+                        }
+                        crate::config::database::ProfileType::Template { template } => {
+                            format!("template ({template})")
+                        }
+                    };
+                    outln!("{}: {source}", pf.name)?;
                 }
             }
             Ok(())

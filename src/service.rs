@@ -28,6 +28,29 @@ pub enum CoreReloadOutcome {
     ReloadedScript(ActionResult),
 }
 
+pub fn execute_in(
+    cfg: &config::Config,
+    config: &ScriptConfig,
+    core: CoreType,
+    section: &crate::config::CoreSection,
+    request: ActionRequest,
+    cancel: &AtomicBool,
+    run: impl FnMut(ExecPhase, CommandSpec) -> CommandResult<ProcessOutput>,
+) -> Result<ActionResult> {
+    let env = ScriptEnv {
+        core,
+        section,
+        stdin_is_terminal: std::io::stdin().is_terminal(),
+    };
+    config.execute(
+        env,
+        request,
+        cancel,
+        || api::resolve_core_proxy_port_in(cfg, core),
+        run,
+    )
+}
+
 pub fn execute_script(
     config: &ScriptConfig,
     core: CoreType,
@@ -53,12 +76,7 @@ pub fn execute_script_in(
     cancel: &AtomicBool,
     run: impl FnMut(ExecPhase, CommandSpec) -> CommandResult<ProcessOutput>,
 ) -> Result<ActionResult> {
-    let env = ScriptEnv {
-        core,
-        section,
-        stdin_is_terminal: std::io::stdin().is_terminal(),
-    };
-    config.execute(env, request, cancel, || resolve_core_proxy_port(core), run)
+    execute_in(&CONFIG, config, core, section, request, cancel, run)
 }
 
 /// Run a script command with uniform CLI/TUI interactive banners and exit status notices.
@@ -82,108 +100,6 @@ pub fn run_with_banners(
             result
         }
     }
-}
-
-/// Resolve the active or configured HTTP proxy address (`http://host:port`) for `core`.
-///
-/// Prefers live `/configs` (`mixed-port`, then `port`) when `core`'s API is running and
-/// confirmed to serve `core`; otherwise falls back to sing-box runtime `inbounds` or
-/// `cfg.proxy_addr(core)`.
-pub fn resolve_proxy_addr(cfg: &config::Config, core: CoreType) -> Result<String> {
-    resolve_proxy_endpoint_for(cfg, core).map(|(addr, _)| addr)
-}
-
-/// Resolve the active or configured HTTP proxy port for `core`.
-pub fn resolve_core_proxy_port(core: CoreType) -> Result<u16> {
-    resolve_proxy_endpoint_for(&CONFIG, core).map(|(_, port)| port)
-}
-
-fn resolve_proxy_endpoint_for(cfg: &config::Config, core: CoreType) -> Result<(String, u16)> {
-    let path = &cfg.cfg_file.section(core).core.config_path;
-    let singbox_config =
-        (core == CoreType::Singbox && !path.as_os_str().is_empty()).then_some(path.as_path());
-    resolve_proxy_endpoint_with(
-        core,
-        || {
-            let matches = matches!(
-                api::core_detect::probe_from(
-                    cfg.controller(core),
-                    cfg.secret(core),
-                    cfg.http_timeout(),
-                ),
-                Ok((running, _)) if running == core
-            );
-            if !matches {
-                return None;
-            }
-            api::config::fetch_from(cfg.controller(core), cfg.secret(core)).ok()
-        },
-        singbox_config,
-        cfg.proxy_addr(core),
-    )
-}
-
-fn resolve_proxy_endpoint_with(
-    core: CoreType,
-    fetch_live_config: impl FnOnce() -> Option<serde_json::Value>,
-    singbox_config_path: Option<&Path>,
-    configured_proxy_addr: Option<&str>,
-) -> Result<(String, u16)> {
-    if let Some(response) = fetch_live_config()
-        && let Ok(port) = select_proxy_port(
-            valid_port(response.get("mixed-port")),
-            valid_port(response.get("port")),
-        )
-    {
-        return Ok((format!("http://127.0.0.1:{port}"), port));
-    }
-
-    if core == CoreType::Singbox
-        && let Some(path) = singbox_config_path.filter(|p| !p.as_os_str().is_empty())
-        && let Ok(inbounds) = crate::config::singbox::load_inbounds(path)
-        && let Some(addr) = crate::config::singbox::proxy_addr(&inbounds)
-        && let Some(port) = crate::config::singbox::proxy_port(&inbounds)
-    {
-        return Ok((addr, port));
-    }
-
-    if let Some(addr) = configured_proxy_addr
-        && let Some(port) = parse_addr_port(addr)
-    {
-        return Ok((addr.to_owned(), port));
-    }
-
-    bail!("No proxy port configured or running for {core}")
-}
-
-fn parse_addr_port(addr: &str) -> Option<u16> {
-    addr.rsplit_once(':')?
-        .1
-        .parse::<u16>()
-        .ok()
-        .filter(|&port| port != 0)
-}
-
-fn valid_port(value: Option<&serde_json::Value>) -> Option<u16> {
-    value?.as_u64()?.try_into().ok().filter(|port| *port != 0)
-}
-
-fn select_proxy_port(mixed_port: Option<u16>, port: Option<u16>) -> Result<u16> {
-    mixed_port
-        .filter(|v| *v != 0)
-        .or(port.filter(|v| *v != 0))
-        .context("Target core has no valid mixed-port or port")
-}
-
-pub fn core_api_running(core: CoreType) -> bool {
-    matches!(
-        api::core_detect::probe_core(core),
-        Ok((running, _)) if running == core
-    )
-}
-
-pub fn reload_mihomo_api(out_path: &Path) -> Result<()> {
-    api::config::reload(out_path.display().to_string())
 }
 
 /// Stop `src`, confirm via `status_core` that it is `Inactive` or `Missing`, and persist switch.
@@ -234,13 +150,33 @@ pub fn reload_core_if_running(
     cancel: &AtomicBool,
     execute: impl FnMut(&ScriptConfig, ActionRequest) -> Result<ActionResult>,
 ) -> Result<CoreReloadOutcome> {
+    reload_core_if_running_in(&CONFIG, core, scripts_config, out_path, cancel, execute)
+}
+
+pub fn reload_core_if_running_in(
+    cfg: &config::Config,
+    core: CoreType,
+    scripts_config: &ScriptConfig,
+    out_path: &Path,
+    cancel: &AtomicBool,
+    execute: impl FnMut(&ScriptConfig, ActionRequest) -> Result<ActionResult>,
+) -> Result<CoreReloadOutcome> {
     reload_core_if_running_with(
         core,
         scripts_config,
         cancel,
         execute,
-        core_api_running,
-        || reload_mihomo_api(out_path),
+        |target| api::core_api_running_in(cfg, target),
+        || {
+            let controller = cfg.controller(core);
+            let secret = cfg.secret(core);
+            api::config::reload_to(
+                &controller,
+                secret.as_deref(),
+                cfg.http_timeout(),
+                out_path.display().to_string(),
+            )
+        },
     )
 }
 
@@ -354,6 +290,61 @@ pub fn status_current() -> Result<StatusReport> {
     Ok(report)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SelectionOutcome {
+    Reloaded,
+    Saved,
+}
+
+/// Select a profile (CLI path): validates merged config if core binary is configured, writes
+/// atomically to `config_path` (offering targeted `sudo` group repair on `PermissionDenied`),
+/// updates `clashtui.db`, and reloads only if the service is running.
+pub fn select_profile(profile: config::database::Profile) -> Result<SelectionOutcome> {
+    select_profile_with_override(profile, None)
+}
+
+pub fn select_profile_with_override(
+    profile: config::database::Profile,
+    no_pp_override: Option<bool>,
+) -> Result<SelectionOutcome> {
+    select_profile_in(&CONFIG, profile, no_pp_override)
+}
+
+pub(crate) fn select_profile_in(
+    cfg: &config::Config,
+    profile: config::database::Profile,
+    no_pp_override: Option<bool>,
+) -> Result<SelectionOutcome> {
+    let cancel = AtomicBool::new(false);
+    let (core, out_path) = match crate::profile::save_profile_selection_with(
+        cfg,
+        profile.clone(),
+        false,
+        no_pp_override,
+        &cancel,
+    ) {
+        Ok(saved) => saved,
+        Err(err) => {
+            let config_dir = &cfg.cfg_file.section(profile.core).core.config_dir;
+            let targets = crate::profile::core_write_targets_for_profile(cfg, &profile);
+            crate::perms::try_repair_cli(config_dir, &targets, err)?;
+            crate::profile::save_profile_selection_with(
+                cfg,
+                profile,
+                false,
+                no_pp_override,
+                &cancel,
+            )?
+        }
+    };
+    let reloaded = reload_core_cli(cfg, core, &out_path)?;
+    Ok(if reloaded {
+        SelectionOutcome::Reloaded
+    } else {
+        SelectionOutcome::Saved
+    })
+}
+
 pub(crate) fn reload_core_cli(
     cfg: &config::Config,
     core: CoreType,
@@ -361,41 +352,23 @@ pub(crate) fn reload_core_cli(
 ) -> Result<bool> {
     let config = scripts::config::load(cfg.root())?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let outcome = reload_core_if_running_with(
+    let section = cfg.cfg_file.section(core);
+    let outcome = reload_core_if_running_in(
+        cfg,
         core,
         &config,
+        out_path,
         &cancel,
         |script_cfg, request| {
             let id = request.id().to_owned();
-            let env = ScriptEnv {
+            execute_in(
+                cfg,
+                script_cfg,
                 core,
-                section: cfg.cfg_file.section(core),
-                stdin_is_terminal: std::io::stdin().is_terminal(),
-            };
-            script_cfg.execute(
-                env,
+                section,
                 request,
                 &cancel,
-                || resolve_proxy_endpoint_for(cfg, core).map(|(_, port)| port),
                 |mode, spec| run_cli_spec(core, &id, mode, spec, &cancel),
-            )
-        },
-        |target| {
-            matches!(
-                api::core_detect::probe_from(
-                    cfg.controller(target),
-                    cfg.secret(target),
-                    cfg.http_timeout(),
-                ),
-                Ok((running, _)) if running == target
-            )
-        },
-        || {
-            api::config::reload_to(
-                cfg.controller(core),
-                cfg.secret(core),
-                cfg.http_timeout(),
-                out_path.display().to_string(),
             )
         },
     )?;
@@ -446,99 +419,6 @@ mod tests {
             state,
             diagnostic: None,
         })
-    }
-
-    #[test]
-    fn port_fallback_and_validation() {
-        assert_eq!(select_proxy_port(Some(0), Some(7890)).unwrap(), 7890);
-        assert_eq!(select_proxy_port(Some(7891), Some(7890)).unwrap(), 7891);
-        assert!(select_proxy_port(None, Some(0)).is_err());
-        for value in [
-            serde_json::json!(-1),
-            serde_json::json!(65536),
-            serde_json::json!("bad"),
-        ] {
-            assert!(valid_port(Some(&value)).is_none());
-        }
-    }
-
-    #[test]
-    fn resolve_proxy_endpoint_prefers_live_then_inbounds_then_configured_addr() {
-        let dir = TempDir::new("clashtui-var-port");
-        let cfg = dir.join("config.json");
-        std::fs::write(
-            &cfg,
-            r#"{"inbounds":[{"type":"tun","address":["172.18.0.1/30"]},{"type":"mixed","listen":"127.0.0.1","listen_port":2080}]}"#,
-        )
-        .unwrap();
-
-        // Live API with port wins over config/inbounds
-        let live_port = Some(serde_json::json!({"port": 7891, "mixed-port": 7890}));
-        assert_eq!(
-            resolve_proxy_endpoint_with(
-                CoreType::Singbox,
-                || live_port.clone(),
-                Some(&cfg),
-                Some("http://127.0.0.1:9999"),
-            )
-            .unwrap(),
-            ("http://127.0.0.1:7890".to_owned(), 7890)
-        );
-
-        // Zero live API ports fall back to sing-box inbounds
-        let zero_api = Some(serde_json::json!({"port": 0, "mixed-port": 0}));
-        assert_eq!(
-            resolve_proxy_endpoint_with(
-                CoreType::Singbox,
-                || zero_api.clone(),
-                Some(&cfg),
-                Some("http://127.0.0.1:9999"),
-            )
-            .unwrap(),
-            ("http://127.0.0.1:2080".to_owned(), 2080)
-        );
-
-        // Offline mihomo falls back to CONFIG.proxy_addr
-        assert_eq!(
-            resolve_proxy_endpoint_with(
-                CoreType::Mihomo,
-                || None,
-                None,
-                Some("http://127.0.0.1:7890"),
-            )
-            .unwrap(),
-            ("http://127.0.0.1:7890".to_owned(), 7890)
-        );
-
-        // Offline mihomo with no configured port fails
-        assert!(resolve_proxy_endpoint_with(CoreType::Mihomo, || None, None, None).is_err());
-
-        // HTTP inbound fallback for sing-box
-        std::fs::write(
-            &cfg,
-            r#"{"inbounds":[{"type":"http","listen":"127.0.0.1","listen_port":8080}]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            resolve_proxy_endpoint_with(CoreType::Singbox, || zero_api.clone(), Some(&cfg), None)
-                .unwrap(),
-            ("http://127.0.0.1:8080".to_owned(), 8080)
-        );
-
-        // Socks-only inbound without configured fallback fails
-        std::fs::write(
-            &cfg,
-            r#"{"inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":1080}]}"#,
-        )
-        .unwrap();
-        assert!(
-            resolve_proxy_endpoint_with(CoreType::Singbox, || zero_api.clone(), Some(&cfg), None)
-                .is_err()
-        );
-        assert!(
-            resolve_proxy_endpoint_with(CoreType::Singbox, || zero_api.clone(), None, None)
-                .is_err()
-        );
     }
 
     #[test]
@@ -839,5 +719,206 @@ mod tests {
         let cfg = config::Config::load_for_test(dir.path().to_path_buf()).unwrap();
         let err = reload_core_cli(&cfg, CoreType::Singbox, &dir.join("out.json")).unwrap_err();
         assert!(format!("{err:#}").contains("Config saved, but failed to check sing-box"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn select_validates_merged_config_writes_atomically_and_reloads_only_when_active() {
+        use crate::config::database::ProfileType;
+        use std::io::{Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempDir::new("clashtui-select");
+        let mihomo_runtime = root.join("mihomo-runtime");
+        let singbox_runtime = root.join("singbox-runtime");
+        std::fs::create_dir_all(&mihomo_runtime).unwrap();
+        std::fs::create_dir_all(&singbox_runtime).unwrap();
+
+        let fake_checker = root.join("fake-core.sh");
+        let status_file = root.join("service-status.txt");
+        let reload_log = root.join("reload.log");
+        let service_script = root.join("service.sh");
+
+        let checker_script = r#"#!/bin/sh
+set -eu
+cfg=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-c" ] || [ "$1" = "-f" ]; then
+        shift
+        cfg="$1"
+    fi
+    shift
+done
+if grep -q 'clashtui' "$cfg"; then
+    echo "unexpected clashtui field" >&2
+    exit 1
+fi
+if grep -q 'bad-marker' "$cfg"; then
+    echo "invalid profile content" >&2
+    exit 1
+fi
+exit 0
+"#;
+        std::fs::write(&fake_checker, checker_script).unwrap();
+        std::fs::set_permissions(&fake_checker, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_service = format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+    status) cat "{}" ;;
+    reload) printf '%s\n' "singbox-reloaded" >> "{}" ;;
+    *) exit 1 ;;
+esac
+"#,
+            status_file.display(),
+            reload_log.display()
+        );
+        std::fs::write(&service_script, fake_service).unwrap();
+        std::fs::set_permissions(&service_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mihomo_target = mihomo_runtime.join("config.yaml");
+        let singbox_target = singbox_runtime.join("config.json");
+        std::fs::write(&mihomo_target, "old: true\n").unwrap();
+        std::fs::write(&singbox_target, r#"{"old": true}"#).unwrap();
+        std::fs::set_permissions(&mihomo_target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::fs::set_permissions(&singbox_target, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let api_log = reload_log.clone();
+        let api_status = status_file.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let active = std::fs::read_to_string(&api_status)
+                    .map(|s| s.trim() == "active")
+                    .unwrap_or(false);
+                if req.starts_with("GET /version") {
+                    let response: &[u8] = if active {
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"version\":\"v1.18.0\"}"
+                    } else {
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    };
+                    let _ = stream.write_all(response);
+                } else if req.starts_with("PUT /configs") {
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&api_log)
+                        .unwrap();
+                    writeln!(f, "mihomo-reloaded").unwrap();
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+
+        let config_json = serde_json::json!({
+            "mihomo": {
+                "core": {
+                    "bin_path": fake_checker,
+                    "config_dir": mihomo_runtime,
+                    "config_path": mihomo_target,
+                },
+                "core_service": { "service_name": "clashtui_mihomo" }
+            },
+            "sing-box": {
+                "core": {
+                    "bin_path": fake_checker,
+                    "config_dir": singbox_runtime,
+                    "config_path": singbox_target,
+                },
+                "core_service": { "service_name": "clashtui_singbox" }
+            }
+        });
+        std::fs::write(root.join("config.yaml"), config_json.to_string()).unwrap();
+        let scripts_json = serde_json::json!({
+            "root": ".",
+            "actions": [
+                {"id": "status_core", "cmd": {"program": "/bin/sh", "args": ["service.sh", "status"]}},
+                {"id": "reload_core", "cores": ["sing-box"], "cmd": {"program": "/bin/sh", "args": ["service.sh", "reload"], "output": "silent"}}
+            ]
+        });
+        std::fs::write(root.join("scripts.json"), scripts_json.to_string()).unwrap();
+        std::fs::create_dir_all(root.join("mihomo")).unwrap();
+        std::fs::write(
+            root.join("mihomo/core_override_config.yaml"),
+            format!("mixed-port: 7890\nexternal-controller: '{addr}'\n"),
+        )
+        .unwrap();
+
+        let cfg = config::Config::load_for_test(root.path().to_path_buf()).unwrap();
+        std::fs::write(
+            cfg.profiles_dir(CoreType::Mihomo).join("good.yaml"),
+            "rules:\n  - MATCH,DIRECT\nclashtui:\n  meta: true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            cfg.profiles_dir(CoreType::Mihomo).join("bad.yaml"),
+            "rules:\n  - bad-marker\n",
+        )
+        .unwrap();
+        std::fs::write(
+            cfg.profiles_dir(CoreType::Singbox).join("good.json"),
+            serde_json::json!({
+                "outbounds": [{"type": "direct", "tag": "direct"}],
+                "route": {"final": "direct"},
+                "clashtui": {"meta": true}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg.profiles_dir(CoreType::Singbox).join("bad.json"),
+            serde_json::json!({
+                "outbounds": [{"type": "direct", "tag": "direct"}],
+                "route": {"final": "bad-marker"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        for (core, target, expected_old, expected_reload) in [
+            (
+                CoreType::Mihomo,
+                &mihomo_target,
+                "old: true\n",
+                "mihomo-reloaded\n",
+            ),
+            (
+                CoreType::Singbox,
+                &singbox_target,
+                r#"{"old": true}"#,
+                "mihomo-reloaded\nsingbox-reloaded\n",
+            ),
+        ] {
+            let good = cfg.upsert_profile(core, "good", ProfileType::File).unwrap();
+            let bad = cfg.upsert_profile(core, "bad", ProfileType::File).unwrap();
+
+            std::fs::write(&status_file, "active\n").unwrap();
+            let err = select_profile_in(&cfg, bad, None).unwrap_err();
+            assert!(format!("{err:#}").contains("invalid profile content"));
+            assert_eq!(std::fs::read_to_string(target).unwrap(), expected_old);
+            assert_eq!(cfg.current_profile_name(core), None);
+
+            std::fs::write(&status_file, "inactive\n").unwrap();
+            let outcome = select_profile_in(&cfg, good.clone(), None).unwrap();
+            assert_eq!(outcome, SelectionOutcome::Saved);
+            assert_eq!(cfg.current_profile_name(core).as_deref(), Some("good"));
+            let mode = std::fs::metadata(target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o640);
+
+            std::fs::write(&status_file, "active\n").unwrap();
+            let outcome = select_profile_in(&cfg, good, None).unwrap();
+            assert_eq!(outcome, SelectionOutcome::Reloaded);
+            assert_eq!(
+                std::fs::read_to_string(&reload_log).unwrap(),
+                expected_reload
+            );
+        }
     }
 }

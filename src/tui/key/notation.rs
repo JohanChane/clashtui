@@ -42,11 +42,19 @@ impl FromStr for Key {
                 "insert" => KeyCode::Insert,
                 "esc" => KeyCode::Esc,
                 _ if name.chars().count() == 1 => {
+                    let ch = name.chars().next().unwrap();
                     anyhow::ensure!(
                         !modifiers.is_empty(),
                         "invalid key `{text}`; write `{name}` without angle brackets"
                     );
-                    KeyCode::Char(name.chars().next().unwrap())
+                    anyhow::ensure!(
+                        !(modifiers == KeyModifiers::SHIFT
+                            && !ch.is_ascii_alphabetic()
+                            && !ch.is_whitespace()
+                            && !ch.is_control()),
+                        "invalid key `{text}`; write `{ch}` directly"
+                    );
+                    KeyCode::Char(ch)
                 }
                 _ => {
                     let number = name.strip_prefix('F').or_else(|| name.strip_prefix('f'));

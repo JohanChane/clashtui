@@ -68,8 +68,8 @@ fn timeout_retains_partial_output_and_cancels_blocked_input() {
         (dir, spec)
     };
     spec.stdin = Input::Bytes(vec![b'x'; 1024 * 1024]);
-    let timeout = Duration::from_secs(2);
-    let max_elapsed = Duration::from_secs(if cfg!(windows) { 8 } else { 5 });
+    let timeout = Duration::from_millis(250);
+    let max_elapsed = Duration::from_secs(if cfg!(windows) { 6 } else { 3 });
     spec.timeout = Some(timeout);
     spec.keep_children_on_success = true;
     let start = Instant::now();
@@ -135,40 +135,101 @@ fn early_stdin_close_preserves_nonzero_exit() {
 }
 
 #[cfg(unix)]
+fn open_nonblocking_fifo(path: &std::path::Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    nix::unistd::mkfifo(
+        path,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .unwrap();
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn wait_fifo_bytes(reader: &mut std::fs::File, expected: &[u8]) {
+    use std::io::Read;
+    let mut got = Vec::with_capacity(expected.len());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while got.len() < expected.len() {
+        let mut byte = [0u8; 1];
+        match reader.read(&mut byte) {
+            Ok(1) => got.push(byte[0]),
+            Ok(0) => thread::sleep(Duration::from_millis(5)),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "timed out waiting for FIFO data");
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => panic!("unexpected FIFO read: {other:?}"),
+        }
+    }
+    assert_eq!(got, expected);
+}
+
+#[cfg(unix)]
+fn wait_fifo_eof(reader: &mut std::fs::File) {
+    use std::io::Read;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match reader.read(&mut [0]) {
+            Ok(0) => break,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                assert!(
+                    Instant::now() < deadline,
+                    "child still holds the FIFO after cleanup"
+                );
+                thread::sleep(POLL_INTERVAL);
+            }
+            result => panic!("unexpected FIFO read after cleanup: {result:?}"),
+        }
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn cancellation_retains_diagnostics_and_reaps_managed_children() {
     let dir = crate::test_support::TempDir::new("clashtui-cancel");
-    let marker = dir.join("marker");
-    let mut spec = command("printf ready; (sleep 0.6; printf escaped > \"$1\") & wait");
-    spec.args.extend(["test".into(), marker.as_os_str().into()]);
+    let fifo = dir.join("fifo");
+    let mut reader = open_nonblocking_fifo(&fifo);
+    let mut spec = command("exec 3>\"$1\"; printf ready; printf go >&3; sleep 30 & wait");
+    spec.args.extend(["test".into(), fifo.as_os_str().into()]);
     let cancel = AtomicBool::new(false);
     let error = thread::scope(|scope| {
         scope.spawn(|| {
-            thread::sleep(Duration::from_millis(150));
+            wait_fifo_bytes(&mut reader, b"go");
+            // Wait briefly for stdout "ready" to hit the pipe buffer before cancelling.
+            thread::sleep(Duration::from_millis(20));
             cancel.store(true, Ordering::Release);
         });
         run(spec, &cancel).unwrap_err()
     });
     assert_eq!(error.kind, CommandErrorKind::Cancelled);
     assert_eq!(error.captured.stdout, b"ready");
-    thread::sleep(Duration::from_millis(650));
-    assert!(!marker.exists());
+    wait_fifo_eof(&mut reader);
 }
 
 #[cfg(unix)]
 #[test]
 fn retained_children_do_not_extend_output_collection() {
+    use std::io::Read;
+
     for keep in [false, true] {
         for exit in [0, 7] {
             let dir = crate::test_support::TempDir::new("clashtui-owner");
-            let marker = dir.join("marker");
+            let fifo = dir.join("fifo");
+            let pid_file = dir.join("bg.pid");
+            let mut reader = open_nonblocking_fifo(&fifo);
             let mut spec = command(
-                "cat >/dev/null; (sleep 0.5; printf alive > \"$1\") & printf parent; exit \"$2\"",
+                "cat >/dev/null; exec 3>\"$1\"; sleep 30 & printf '%s' \"$!\" > \"$2\"; printf go >&3; printf parent; exit \"$3\"",
             );
             spec.stdin = Input::Bytes(b"input".to_vec());
             spec.args.extend([
                 "test".into(),
-                marker.as_os_str().into(),
+                fifo.as_os_str().into(),
+                pid_file.as_os_str().into(),
                 exit.to_string().into(),
             ]);
             spec.keep_children_on_success = keep;
@@ -176,8 +237,24 @@ fn retained_children_do_not_extend_output_collection() {
             let output = execute(spec).unwrap();
             assert!(start.elapsed() < Duration::from_millis(450));
             assert_eq!(output.captured.stdout, b"parent");
-            thread::sleep(Duration::from_millis(600));
-            assert_eq!(marker.exists(), keep && exit == 0);
+            wait_fifo_bytes(&mut reader, b"go");
+            if keep && exit == 0 {
+                // Background child still holds fd 3 open (WouldBlock, not EOF).
+                assert_eq!(
+                    reader.read(&mut [0]).unwrap_err().kind(),
+                    io::ErrorKind::WouldBlock
+                );
+                if let Ok(raw_pid) = std::fs::read_to_string(&pid_file)
+                    && let Ok(pid) = raw_pid.trim().parse::<i32>()
+                {
+                    let _ = nix::sys::signal::kill(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
+            } else {
+                wait_fifo_eof(&mut reader);
+            }
         }
     }
 }
@@ -201,20 +278,9 @@ fn large_output_is_captured_without_truncation() {
 #[cfg(unix)]
 #[test]
 fn output_overflow_cleans_children() {
-    use std::{io::Read, os::unix::fs::OpenOptionsExt};
-
     let dir = crate::test_support::TempDir::new("clashtui-overflow");
     let fifo = dir.join("fifo");
-    nix::unistd::mkfifo(
-        &fifo,
-        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-    )
-    .unwrap();
-    let mut reader = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&fifo)
-        .unwrap();
+    let mut reader = open_nonblocking_fifo(&fifo);
     // Open before forking so the background child holds the FIFO throughout
     // output collection. EOF then proves cleanup without racing a timer
     // against the time needed to transfer more than 2 MiB on a busy runner.
@@ -230,23 +296,8 @@ fn output_overflow_cleans_children() {
     let error = execute(spec).unwrap_err();
     assert_eq!(error.kind, CommandErrorKind::OutputLimit);
     assert!(error.captured.stdout_truncated);
-    let mut ready = [0; 5];
-    reader.read_exact(&mut ready).unwrap();
-    assert_eq!(&ready, b"ready");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match reader.read(&mut [0]) {
-            Ok(0) => break,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                assert!(
-                    Instant::now() < deadline,
-                    "child still holds the FIFO after cleanup"
-                );
-                thread::sleep(POLL_INTERVAL);
-            }
-            result => panic!("unexpected FIFO read after cleanup: {result:?}"),
-        }
-    }
+    wait_fifo_bytes(&mut reader, b"ready");
+    wait_fifo_eof(&mut reader);
 }
 
 #[test]

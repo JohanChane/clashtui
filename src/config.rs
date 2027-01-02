@@ -7,20 +7,20 @@
 //! * `mihomo/profiles/`, `mihomo/templates/`
 //! * `sing-box/profiles/`, `sing-box/templates/`, `sing-box/proxy-providers/`
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use core::*;
 use database::*;
 use fs::*;
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, RwLock},
 };
 
 mod core;
 mod fs;
 
 pub use core::{CoreSection, CoreType};
-pub use fs::{atomic_write, create_unique_temp_file};
+pub use fs::{TempFileGuard, atomic_write, create_unique_private_temp_file};
 pub mod database;
 pub mod singbox;
 
@@ -28,6 +28,10 @@ pub mod singbox;
 pub const CONFIG: Wrapper = Wrapper;
 
 static _CONFIG: OnceLock<Config> = OnceLock::new();
+
+pub(crate) fn try_config() -> Option<&'static Config> {
+    _CONFIG.get()
+}
 
 /// Wrapper around [`Config`], only purpose is to deref as [`Config`].
 ///
@@ -42,10 +46,16 @@ impl std::ops::Deref for Wrapper {
     }
 }
 
+#[derive(Clone)]
 struct CoreEndpoint {
     controller: String,
     secret: Option<String>,
     proxy_addr: Option<String>,
+}
+
+struct OverrideState {
+    endpoints: [CoreEndpoint; 2],
+    mihomo_ua: Option<String>,
 }
 
 /// Do not use directly; use [`CONFIG`] instead.
@@ -54,8 +64,7 @@ pub struct Config {
     pub cfg_file: ConfigFile,
     data: Mutex<ProfileManager>,
     session_core: CoreType,
-    endpoints: [CoreEndpoint; 2],
-    pub mihomo_ua: Option<String>,
+    overrides: RwLock<OverrideState>,
 }
 
 #[derive(Debug)]
@@ -122,18 +131,12 @@ impl Config {
 
         let singbox_override_path =
             core_subdir(&root, CoreType::Singbox).join(defs::CORE_OVERRIDE_SINGBOX_FILE);
-        let (controller, secret, override_proxy) =
+        let (controller, secret, proxy_addr) =
             singbox::SingboxOverride::load(&singbox_override_path)?.into_endpoints();
         let singbox_endpoint = CoreEndpoint {
             controller,
             secret,
-            proxy_addr: override_proxy.or_else(|| {
-                let path = &cfg_file.singbox.core.config_path;
-                (!path.as_os_str().is_empty())
-                    .then(|| singbox::load_inbounds(path).ok())
-                    .flatten()
-                    .and_then(|inbounds| singbox::proxy_addr(&inbounds))
-            }),
+            proxy_addr,
         };
 
         Ok(Self {
@@ -141,8 +144,10 @@ impl Config {
             cfg_file,
             data,
             session_core,
-            endpoints: [mihomo_endpoint, singbox_endpoint],
-            mihomo_ua: mihomo_override.global_ua,
+            overrides: RwLock::new(OverrideState {
+                endpoints: [mihomo_endpoint, singbox_endpoint],
+                mihomo_ua: mihomo_override.global_ua,
+            }),
         })
     }
 
@@ -227,30 +232,42 @@ impl Config {
             .switch_next_core(dst, &self.db_path())
     }
 
-    pub fn controller(&self, core: CoreType) -> &str {
-        &self.endpoints[core.index()].controller
+    pub fn controller(&self, core: CoreType) -> String {
+        self.overrides.read().unwrap().endpoints[core.index()]
+            .controller
+            .clone()
     }
 
-    pub fn secret(&self, core: CoreType) -> Option<&str> {
-        self.endpoints[core.index()].secret.as_deref()
+    pub fn secret(&self, core: CoreType) -> Option<String> {
+        self.overrides.read().unwrap().endpoints[core.index()]
+            .secret
+            .clone()
     }
 
-    pub fn proxy_addr(&self, core: CoreType) -> Option<&str> {
-        self.endpoints[core.index()].proxy_addr.as_deref()
+    pub fn proxy_addr(&self, core: CoreType) -> Option<String> {
+        self.overrides.read().unwrap().endpoints[core.index()]
+            .proxy_addr
+            .clone()
     }
 
-    pub fn controller_for_core(&self) -> &str {
+    pub fn controller_for_core(&self) -> String {
         self.controller(self.current_core())
     }
 
-    pub fn secret_for_core(&self) -> Option<&str> {
+    pub fn secret_for_core(&self) -> Option<String> {
         self.secret(self.current_core())
     }
 
-    pub fn user_agent(&self, core: CoreType) -> &str {
+    pub fn user_agent(&self, core: CoreType) -> String {
         match core {
-            CoreType::Mihomo => self.mihomo_ua.as_deref().unwrap_or("clash.meta"),
-            CoreType::Singbox => "sing-box",
+            CoreType::Mihomo => self
+                .overrides
+                .read()
+                .unwrap()
+                .mihomo_ua
+                .clone()
+                .unwrap_or_else(|| "clash.meta".to_owned()),
+            CoreType::Singbox => "sing-box".to_owned(),
         }
     }
 
@@ -298,23 +315,55 @@ impl Config {
 
     pub fn load_mihomo_override(&self) -> Result<serde_yml::Mapping> {
         let path = self.core_override_path(CoreType::Mihomo);
-        Ok(read_yaml::<Option<serde_yml::Mapping>>(&path)?.unwrap_or_default())
+        let mapping = read_yaml::<Option<serde_yml::Mapping>>(&path)?.unwrap_or_default();
+        let typed: MihomoOverride =
+            serde_yml::from_value(serde_yml::Value::Mapping(mapping.clone()))
+                .with_context(|| format!("Failed to parse {}", path.display()))?;
+        let mut state = self.overrides.write().unwrap();
+        state.endpoints[CoreType::Mihomo.index()] = CoreEndpoint {
+            controller: typed.external_controller(),
+            secret: typed.secret.clone().filter(|s| !s.is_empty()),
+            proxy_addr: typed.proxy_addr(),
+        };
+        state.mihomo_ua = typed.global_ua;
+        Ok(mapping)
     }
 
     pub fn load_singbox_override(&self) -> Result<serde_json::Value> {
         let path = self.core_override_path(CoreType::Singbox);
+        if !path.exists() {
+            return Ok(serde_json::Value::Object(serde_json::Map::new()));
+        }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("Failed to read {}", path.display()))?;
         if text.trim().is_empty() {
+            let mut state = self.overrides.write().unwrap();
+            let (controller, secret, proxy_addr) =
+                singbox::SingboxOverride::default().into_endpoints();
+            state.endpoints[CoreType::Singbox.index()] = CoreEndpoint {
+                controller,
+                secret,
+                proxy_addr,
+            };
             return Ok(serde_json::Value::Object(serde_json::Map::new()));
         }
         let value: serde_json::Value = serde_json::from_str(&text)
             .with_context(|| format!("Failed to parse {}", path.display()))?;
-        if value.is_null() {
-            Ok(serde_json::Value::Object(serde_json::Map::new()))
-        } else {
-            Ok(value)
+        if !value.is_object() {
+            bail!(
+                "Failed to parse {}: override config must be a JSON object",
+                path.display()
+            );
         }
+        let typed: singbox::SingboxOverride = serde_json::from_value(value.clone())
+            .with_context(|| format!("Failed to parse {}", path.display()))?;
+        let (controller, secret, proxy_addr) = typed.into_endpoints();
+        self.overrides.write().unwrap().endpoints[CoreType::Singbox.index()] = CoreEndpoint {
+            controller,
+            secret,
+            proxy_addr,
+        };
+        Ok(value)
     }
 
     #[cfg(test)]
@@ -410,19 +459,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn core_subdir_uses_expected_directory_names() {
-        let base = Path::new("/tmp/clashtui");
-        assert_eq!(
-            core_subdir(base, CoreType::Mihomo),
-            PathBuf::from("/tmp/clashtui/mihomo")
-        );
-        assert_eq!(
-            core_subdir(base, CoreType::Singbox),
-            PathBuf::from("/tmp/clashtui/sing-box")
-        );
-    }
-
-    #[test]
     fn init_is_idempotent_and_resolves_relative_paths_and_endpoints() {
         let dir = crate::test_support::TempDir::new("clashtui-cfg-load");
         let root = normalize_dir(&dir).unwrap();
@@ -448,13 +484,24 @@ mod tests {
         let cfg = Config::load_from_root(root.clone()).unwrap();
         assert_eq!(cfg.controller(CoreType::Mihomo), "http://127.0.0.1:9090");
         assert_eq!(cfg.controller(CoreType::Singbox), "http://127.0.0.1:9095");
-        assert_eq!(cfg.secret(CoreType::Singbox), Some("s3cr3t"));
+        assert_eq!(cfg.secret(CoreType::Singbox).as_deref(), Some("s3cr3t"));
         assert_eq!(
-            cfg.proxy_addr(CoreType::Singbox),
+            cfg.proxy_addr(CoreType::Singbox).as_deref(),
             Some("http://127.0.0.1:2080")
         );
         assert_eq!(cfg.user_agent(CoreType::Mihomo), "clash.meta");
         assert_eq!(cfg.user_agent(CoreType::Singbox), "sing-box");
+
+        // Editing override files at runtime refreshes cached endpoints on reload.
+        std::fs::write(
+            root.join("mihomo/core_override_config.yaml"),
+            "external-controller: 127.0.0.1:9099\nsecret: new-sec\nglobal-ua: custom-ua\n",
+        )
+        .unwrap();
+        cfg.load_mihomo_override().unwrap();
+        assert_eq!(cfg.controller(CoreType::Mihomo), "http://127.0.0.1:9099");
+        assert_eq!(cfg.secret(CoreType::Mihomo).as_deref(), Some("new-sec"));
+        assert_eq!(cfg.user_agent(CoreType::Mihomo), "custom-ua");
         assert_eq!(cfg.cfg_file.mihomo.core.bin_path, root.join("bin/mihomo"));
         assert_eq!(
             cfg.cfg_file.mihomo.core.config_dir,

@@ -1,7 +1,5 @@
 //! Global actions, top-level `Action` registry, and compiled `Keymaps<Action>`.
 
-use std::sync::OnceLock;
-
 use anyhow::Context;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use serde::de::DeserializeOwned;
@@ -246,14 +244,6 @@ pub(in crate::tui) fn keymaps_from_config(
     )
 }
 
-static KEYMAPS: OnceLock<Keymaps<Action>> = OnceLock::new();
-
-pub(in crate::tui) fn keymaps() -> &'static Keymaps<Action> {
-    KEYMAPS
-        .get()
-        .expect("keymaps must be loaded before starting the TUI")
-}
-
 #[cfg(test)]
 pub(in crate::tui) fn default_keymaps() -> &'static Keymaps<Action> {
     static DEFAULT: std::sync::LazyLock<Keymaps<Action>> =
@@ -261,7 +251,7 @@ pub(in crate::tui) fn default_keymaps() -> &'static Keymaps<Action> {
     &DEFAULT
 }
 
-pub(in crate::tui) fn load_keymaps() -> anyhow::Result<()> {
+pub(in crate::tui) fn load_keymaps() -> anyhow::Result<Keymaps<Action>> {
     let path = crate::config::CONFIG.keymap_path();
     let core = crate::config::CONFIG.current_core().as_str();
     let raw = key::read_keymap(&path).map_err(crate::config::mark_config_error)?;
@@ -271,7 +261,5 @@ pub(in crate::tui) fn load_keymaps() -> anyhow::Result<()> {
     for scope in Scope::ALL {
         log::debug!("keymap {}:\n{}", scope.name(), maps.describe(scope));
     }
-    KEYMAPS
-        .set(maps)
-        .map_err(|_| anyhow::anyhow!("keymaps initialized twice"))
+    Ok(maps)
 }

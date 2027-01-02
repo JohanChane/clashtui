@@ -131,6 +131,7 @@ impl ProcessGroup {
         if foreground
             && io::stdin().is_terminal()
             && let Ok(previous) = tcgetpgrp(io::stdin())
+            && previous == nix::unistd::getpgrp()
         {
             set_foreground(group.pid).context("Failed to give command the foreground terminal")?;
             group.previous_foreground = Some(previous);

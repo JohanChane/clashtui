@@ -4,7 +4,8 @@ use crate::config::{
 };
 use crate::http::{self, DEFAULT_CONCURRENCY};
 use crate::profile::net_resource::mihomo_provider_cache_rel_path;
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, bail, ensure};
+use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -17,7 +18,7 @@ use std::path::Path;
 /// Returns the resolved names/tags as a Vec (may be multiple for group-level refs).
 pub fn resolve_template_placeholder(
     value: &str,
-    pg_names: &HashMap<String, Vec<String>>,
+    pg_names: &IndexMap<String, Vec<String>>,
     ppg_data: &ProxyProviderGroups,
 ) -> anyhow::Result<Vec<String>> {
     let inner = if value.starts_with("${") && value.ends_with('}') {
@@ -84,20 +85,21 @@ pub fn resolve_template_placeholder(
 mod mihomo;
 pub mod singbox;
 
-/// Deduplicate proxy names across proxy-providers in deterministic provider order.
+/// Deduplicate proxy names/tags across providers in deterministic provider order.
 ///
 /// Providers are processed in lexicographical order by provider name; the first
-/// occurrence of a proxy name wins and subsequent collisions are renamed to
-/// `<origin_name>-<provider_name>`.
-pub(super) fn dedup_mihomo_proxy_names(
-    mut providers: HashMap<String, Vec<serde_yml::Value>>,
-) -> HashMap<String, Vec<serde_yml::Value>> {
+/// occurrence of a name wins and subsequent collisions are renamed to
+/// `<origin_name>-<provider_name>` (appending `-<n>` if that suffixed name also collides).
+pub(super) fn dedup_provider_items<T>(
+    mut providers: HashMap<String, Vec<T>>,
+    get_name: impl Fn(&T) -> Option<&str>,
+    mut set_name: impl FnMut(&mut T, String),
+) -> HashMap<String, Vec<T>> {
     let mut keys: Vec<String> = providers.keys().cloned().collect();
     keys.sort();
 
     let mut seen: HashSet<String> = HashSet::new();
-    let mut result: HashMap<String, Vec<serde_yml::Value>> =
-        HashMap::with_capacity(providers.len());
+    let mut result: HashMap<String, Vec<T>> = HashMap::with_capacity(providers.len());
 
     for pp_name in keys {
         let Some(proxies) = providers.remove(&pp_name) else {
@@ -105,14 +107,19 @@ pub(super) fn dedup_mihomo_proxy_names(
         };
         let mut renamed_proxies = Vec::with_capacity(proxies.len());
         for mut proxy in proxies {
-            if let Some(serde_yml::Value::String(name)) = proxy.get("name") {
-                let name_str = name.clone();
-                if seen.contains(&name_str) {
-                    let new_name = format!("{name_str}-{pp_name}");
-                    seen.insert(new_name.clone());
-                    proxy["name"] = serde_yml::Value::String(new_name);
+            if let Some(name) = get_name(&proxy).map(str::to_owned) {
+                if seen.contains(&name) {
+                    let base = format!("{name}-{pp_name}");
+                    let mut candidate = base.clone();
+                    let mut idx = 2usize;
+                    while seen.contains(&candidate) {
+                        candidate = format!("{base}-{idx}");
+                        idx += 1;
+                    }
+                    seen.insert(candidate.clone());
+                    set_name(&mut proxy, candidate);
                 } else {
-                    seen.insert(name_str);
+                    seen.insert(name);
                 }
             }
             renamed_proxies.push(proxy);
@@ -123,17 +130,28 @@ pub(super) fn dedup_mihomo_proxy_names(
     result
 }
 
+pub(super) fn dedup_mihomo_proxy_names(
+    providers: HashMap<String, Vec<serde_yml::Value>>,
+) -> HashMap<String, Vec<serde_yml::Value>> {
+    dedup_provider_items(
+        providers,
+        |proxy| proxy.get("name").and_then(serde_yml::Value::as_str),
+        |proxy, new_name| {
+            proxy["name"] = serde_yml::Value::String(new_name);
+        },
+    )
+}
+
 pub fn get_all_templates() -> std::io::Result<Vec<String>> {
     let dir = CONFIG.templates_dir(CONFIG.current_core());
-    Ok(std::fs::read_dir(dir)?
+    let mut names: Vec<String> = std::fs::read_dir(dir)?
         .collect::<std::io::Result<Vec<std::fs::DirEntry>>>()?
         .into_iter()
-        .map(|p| {
-            p.file_name()
-                .into_string()
-                .unwrap_or("Containing non UTF-8 char".to_owned())
-        })
-        .collect())
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
 fn parse_ppg_from_content(
@@ -315,9 +333,19 @@ pub fn apply_template(
             crate::config::atomic_write(&output_path, yaml.as_bytes())?;
         }
         CoreType::Singbox => {
+            let proxy_addr = if with_proxy {
+                Some(crate::api::resolve_proxy_addr(&CONFIG, CoreType::Singbox)?)
+            } else {
+                None
+            };
             let map: serde_json::Value = serde_json::from_reader(file)?;
-            let (gened, _) =
-                singbox::render_singbox_template_in(&CONFIG, &map, &groups, with_proxy, true)?;
+            let (gened, _) = singbox::render_singbox_template_in(
+                &CONFIG,
+                &map,
+                &groups,
+                proxy_addr.as_deref(),
+                true,
+            )?;
             let output_path = CONFIG
                 .profiles_dir(CoreType::Singbox)
                 .join(format!("{profile_name}.json"));
@@ -346,7 +374,7 @@ const PROXIES: &str = "proxies";
 pub(crate) fn update_profile_without_pp_in(
     cfg: &Config,
     mut tpl: serde_yml::Mapping,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
 ) -> anyhow::Result<serde_yml::Mapping> {
     let cfg_dir = &cfg.cfg_file.mihomo.core.config_dir;
 
@@ -386,7 +414,7 @@ pub(crate) fn update_profile_without_pp_in(
                     return (pp_name, Ok(yaml));
                 }
             }
-            match http::download_profile_with(cfg, &url, with_proxy) {
+            match http::download_profile_with(cfg, &url, proxy_addr) {
                 Ok(buf) => match serde_yml::from_slice::<serde_yml::Mapping>(&buf) {
                     Ok(yaml) => {
                         let cache_rel = if !pp_path.is_empty() {
@@ -404,15 +432,24 @@ pub(crate) fn update_profile_without_pp_in(
         });
 
         let mut pp_proxies: HashMap<String, Vec<serde_yml::Value>> = HashMap::new();
+        let mut failures: Vec<String> = Vec::new();
         for (pp_name, result) in fetched {
-            if let Ok(mut loaded) = result {
-                let loaded_proxies: Vec<serde_yml::Value> = loaded
-                    .remove(PROXIES)
-                    .and_then(|v| serde_yml::from_value(v).ok())
-                    .unwrap_or_default();
-                pp_proxies.insert(pp_name, loaded_proxies);
+            match result {
+                Ok(mut loaded) => {
+                    let loaded_proxies: Vec<serde_yml::Value> = loaded
+                        .remove(PROXIES)
+                        .and_then(|v| serde_yml::from_value(v).ok())
+                        .unwrap_or_default();
+                    pp_proxies.insert(pp_name, loaded_proxies);
+                }
+                Err(err) => failures.push(format!("  {pp_name}: {err}")),
             }
         }
+        ensure!(
+            failures.is_empty(),
+            "Failed to load proxy-providers for no_pp:\n{}",
+            failures.join("\n")
+        );
         dedup_mihomo_proxy_names(pp_proxies)
     } else {
         HashMap::new()
@@ -462,11 +499,15 @@ pub fn inline_proxy_providers(
                 );
             }
         }
-        pg.proxies = if proxies.is_empty() {
-            Some(vec!["COMPATIBLE".to_owned()])
-        } else {
-            Some(proxies)
-        };
+        if proxies.is_empty() {
+            let group_name = pg
+                .__others
+                .get("name")
+                .and_then(serde_yml::Value::as_str)
+                .unwrap_or("<unnamed>");
+            bail!("Proxy group '{group_name}' has no proxies after inlining proxy-providers");
+        }
+        pg.proxies = Some(proxies);
     }
     tpl.insert(PROXY_GROUPS.into(), serde_yml::to_value(pgs)?);
 
@@ -514,7 +555,7 @@ mod tests {
     #[test]
     fn resolve_template_placeholder_expands_ppg_and_pgg() {
         let ppg = make_ppg();
-        let mut pg_names = HashMap::new();
+        let mut pg_names = IndexMap::new();
         pg_names.insert(
             "auto".to_string(),
             vec!["auto-pvd0".to_string(), "auto-pvd1".to_string()],
@@ -534,7 +575,7 @@ mod tests {
     #[test]
     fn resolve_template_placeholder_rejects_invalid_or_missing_targets() {
         let ppg = make_ppg();
-        let pg_names = HashMap::new();
+        let pg_names = IndexMap::new();
         for placeholder in [
             "${XYZ.thing}",
             "${PPG.nonexistent}",
@@ -627,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_pp_empty_use_gets_compatible() {
+    fn inline_pp_rejects_empty_group_after_inlining() {
         let pp_proxies = make_pp_proxies();
         let pg_str = r#"
 - name: Empty
@@ -638,15 +679,8 @@ mod tests {
         let pgs = serde_yml::from_str(pg_str).unwrap();
         let tpl = make_profile_yaml(pgs, serde_yml::Value::Sequence(vec![]));
 
-        let result = inline_proxy_providers(tpl, pp_proxies).unwrap();
-
-        let result_pgs: Vec<serde_yml::Value> =
-            serde_yml::from_value(result.get("proxy-groups").unwrap().clone()).unwrap();
-        let proxies: Vec<String> = result_pgs[0]
-            .get("proxies")
-            .and_then(|v| serde_yml::from_value(v.clone()).ok())
-            .unwrap();
-        assert_eq!(proxies, vec!["COMPATIBLE"]);
+        let err = inline_proxy_providers(tpl, pp_proxies).unwrap_err();
+        assert!(err.to_string().contains("Empty"));
     }
 
     #[test]

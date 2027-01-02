@@ -5,13 +5,13 @@ mod matcher;
 pub(in crate::tui) mod notation;
 mod runtime;
 
-#[cfg(test)]
-pub(in crate::tui) use matcher::InputPolicy;
 pub(in crate::tui) use matcher::{Match, Matcher};
 pub(in crate::tui) use runtime::{BindingView, ChordView, Keymaps};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::tui) use tests::hint_rows;
 
 pub(in crate::tui) trait Document {
     fn get_doc(&self) -> &'static str;
@@ -82,10 +82,14 @@ impl Key {
         };
         if c.is_ascii_uppercase() {
             self.modifiers.insert(KeyModifiers::SHIFT);
-        } else if self.modifiers.contains(KeyModifiers::SHIFT) {
+        } else if c.is_ascii_lowercase() && self.modifiers.contains(KeyModifiers::SHIFT) {
             self.code = KeyCode::Char(c.to_ascii_uppercase());
+        } else if self.modifiers == KeyModifiers::SHIFT && !c.is_whitespace() && !c.is_control() {
+            // Printable non-letter characters already reflect any layout-specific Shift
+            // (e.g. `?` on US or `/` on German), whereas Windows Console and some enhanced
+            // terminal protocols attach a redundant `SHIFT` flag alongside the character.
+            self.modifiers = KeyModifiers::NONE;
         }
-        // Preserve Shift on non-letter characters; do not infer a keyboard layout.
         self
     }
 

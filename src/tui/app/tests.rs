@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 struct TestHarness {
-    app: App,
+    app: App<'static>,
     rx: UiRx,
     _coordinator: Coordinator,
 }
@@ -54,7 +54,7 @@ impl TestHarness {
 }
 
 #[test]
-fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
+fn core_switch_failure_stays_open_and_success_exits_immediately() {
     let mut h = TestHarness::idle(
         CoreType::Mihomo,
         crate::scripts::ScriptConfig::test_config(),
@@ -64,7 +64,7 @@ fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
         CoreType::Singbox,
         &Err(anyhow::anyhow!("disk full")),
     );
-    assert!(h.app.switched_core.is_none());
+    assert!(h.app.switched_to.is_none());
     assert!(!h.app.quit);
     h.drain_bus();
     assert!(h.app.popup.check());
@@ -76,19 +76,8 @@ fn core_switch_failure_stays_open_and_success_exits_on_any_key() {
 
     h.app
         .core_switch_done(CoreType::Mihomo, CoreType::Singbox, &Ok(()));
-    assert_eq!(h.app.switched_core, Some(CoreType::Singbox));
-    assert!(!h.app.quit);
-    terminal
-        .draw(|f| render_core_switched(CoreType::Singbox, f))
-        .unwrap();
-    let switched = buffer_text(&terminal);
-    assert!(switched.contains("Switched to sing-box."));
-    assert!(switched.contains("Press any key to exit clashtui."));
-    for key in ["x", "q", "<Esc>", "<Tab>", "<C-c>", "<Enter>"] {
-        h.app.quit = false;
-        h.app.handle_key_event(&key.parse().unwrap());
-        assert!(h.app.quit, "did not exit for {key}");
-    }
+    assert_eq!(h.app.switched_to, Some(CoreType::Singbox));
+    assert!(h.app.quit);
     assert!(
         h.app
             .commands
@@ -184,7 +173,7 @@ fn monitor_wakes_immediately_on_service_status_and_avoids_stale_stopped() {
         );
 
         async fn pump_until_status(
-            app: &mut App,
+            app: &mut App<'_>,
             rx: &mut UiRx,
             view: &MonitorView,
             mut pred: impl FnMut(&CoreStatus) -> bool,
@@ -702,4 +691,109 @@ fn ctrl_c_cancels_active_layers_before_quitting_and_ctrl_z_requests_suspend() {
     // 5. Idle main view: <C-c> executes AppAction::Quit.
     h.app.handle_key_event(&ctrl_c);
     assert!(h.app.quit);
+}
+
+#[test]
+fn unchanged_background_probes_and_stale_logs_do_not_redraw_terminal() {
+    use crate::tui::event::{LogEntry, ProbeOutcome, SignalEvent};
+    use crate::tui::input::InputReader;
+    use crate::tui::term::{FrameSink, SyncTerminal};
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Clone, Default)]
+    struct CountingSink(Arc<AtomicUsize>);
+
+    impl FrameSink for CountingSink {
+        fn write_chunk(&mut self, _data: &[u8]) -> std::io::Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    block_on(async {
+        let scripts = crate::scripts::ScriptConfig::test_config();
+        let (tx, mut rx) = UiBus::channel();
+        let (mut coordinator, client) = Coordinator::new(tx.clone());
+        let cancel = CancelToken::new();
+        let commands = commands::Commands::new(
+            Arc::clone(&scripts),
+            [CoreSection::default(), CoreSection::default()],
+            tx.clone(),
+            client,
+            cancel.clone(),
+        );
+        let monitor = CoreMonitor::idle(CoreType::Mihomo);
+        // Show `Settings` (`TICK = None`, `PollScope::CurrentOnFailure`) so no periodic tick fires.
+        let mut app = App::new(
+            CoreType::Mihomo,
+            scripts,
+            monitor,
+            commands,
+            tx.clone(),
+            default_keymaps(),
+        );
+        app.shown = 5;
+
+        // Prime initial Ready status so subsequent Ready probes are steady-state no-ops.
+        app.monitor
+            .view()
+            .set_status(crate::tui::event::CoreStatus::Ready {
+                version: "v1.18.0".into(),
+            });
+        assert!(matches!(
+            app.handle_ui_msg(UiMsg::CoreProbed(ProbeOutcome {
+                result: Ok((CoreType::Mihomo, "v1.18.0".into())),
+                settling: false,
+            })),
+            MsgOutcome::Unchanged
+        ));
+
+        let sink = CountingSink::default();
+        let mut terminal = SyncTerminal::with_fixed_viewport(sink.clone(), 80, 24).unwrap();
+        let mut events = InputReader::with_source(|timeout| {
+            std::thread::sleep(timeout.min(Duration::from_millis(5)));
+            Ok(None)
+        });
+
+        let sink_watch = sink.clone();
+        let tx_bg = tx.clone();
+        std::thread::spawn(move || {
+            while sink_watch.0.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for _ in 0..3 {
+                tx_bg.core_probed(ProbeOutcome {
+                    result: Ok((CoreType::Mihomo, "v1.18.0".into())),
+                    settling: false,
+                });
+                tx_bg.logs(
+                    999,
+                    vec![LogEntry {
+                        level: "info".into(),
+                        payload: "stale".into(),
+                        time: "00:00:00".into(),
+                    }],
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            tx_bg.signal(SignalEvent::Shutdown);
+        });
+
+        let res = App::run_event_loop(
+            &mut app,
+            &mut rx,
+            &mut coordinator,
+            &cancel,
+            &mut events,
+            &mut terminal,
+        )
+        .await;
+        assert!(matches!(res, Ok(false)));
+        assert_eq!(
+            sink.0.load(Ordering::SeqCst),
+            1,
+            "unchanged CoreProbed and discarded Logs must not trigger extra terminal draws"
+        );
+        events.shutdown();
+    });
 }

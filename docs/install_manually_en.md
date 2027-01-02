@@ -52,7 +52,9 @@ Using **Linux (`amd64`, `systemd`)** as the baseline, deploy ClashTui in either 
 
 ## 1. Download Binaries and `contrib.tar.gz`
 
-Download `clashtui` and its matching `contrib.tar.gz` from the same release tag, along with `mihomo` and `sing-box` (if any binary is already installed via your package manager, you can copy it from `PATH` in Step 2 instead; on `musl` distributions such as Alpine, replace `linux-amd64` with `linux-amd64-musl` for `clashtui` and `sing-box`):
+Download `clashtui` and its matching `contrib.tar.gz` from the same release tag, along with `mihomo` and `sing-box`:
+- If a binary is already installed via your package manager, skip its download here and copy it from `PATH` in Step 2.
+- On `musl` distributions (such as Alpine), replace `linux-amd64` below with `linux-amd64-musl` for `clashtui` and `sing-box`.
 
 ```sh
 work=/tmp/clashtui-manual

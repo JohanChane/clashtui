@@ -223,14 +223,14 @@ mod tests {
         let page = ('a'..='z')
             .map(|ch| ResolvedBinding {
                 on: KeySequence::Single(ch.to_string().parse().unwrap()),
-                action: Some(Stub::Page),
+                action: Stub::Page,
                 desc: format!("Page action {ch}"),
             })
             .collect();
         let globals = (1..=15)
             .map(|n| ResolvedBinding {
                 on: KeySequence::Single(format!("<F{n}>").parse().unwrap()),
-                action: Some(Stub::Global),
+                action: Stub::Global,
                 desc: format!("Global action {n}"),
             })
             .collect();
@@ -248,13 +248,7 @@ mod tests {
         terminal
             .draw(|f| panel.render_content(f, "Proxies", page, globals))
             .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        crate::tui::buffer_text(&terminal)
     }
 
     #[test]

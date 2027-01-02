@@ -14,7 +14,7 @@
 
 ## 内置服务动作说明
 
-Clashtui 通过固定的 `id` 识别以下内置服务动作（如果你从 `scripts.json` 里删掉某一项，对应功能会提示不支持）：
+ClashTui 通过固定的 `id` 识别以下内置服务动作（如果你从 `scripts.json` 里删掉某一项，对应功能会提示不支持）：
 
 | 动作 `id` | 用途与规则 |
 | --- | --- |
@@ -32,7 +32,7 @@ Windows 默认配置还额外提供 4 个菜单项：
 
 ## 在菜单里添加你自己的命令
 
-你可以在 `scripts.json` 的 `actions` 数组里直接加新条目，无需修改程序本身。只要起一个不重复的 `id`（小写字母开头，仅含小写字母、数字、`_`、`-`）并填上 `label`，重启 Clashtui 后就会出现在菜单中。
+你可以在 `scripts.json` 的 `actions` 数组里直接加新条目，无需修改程序本身。只要起一个不重复的 `id`（小写字母开头，仅含小写字母、数字、`_`、`-`）并填上 `label`，重启 ClashTui 后就会出现在菜单中。
 
 ### 示例：添加一个“查看核心服务日志”菜单项
 
@@ -62,13 +62,13 @@ Windows 默认配置还额外提供 4 个菜单项：
 ### 终端切换与按键
 - **Linux / macOS 默认服务动作（`"mode": "auto"` + 默认 `"output": "error_only"`）**：优先留在 TUI 内后台执行。处于 `user` 模式、目标状态已满足、命中免密规则或在 `sudo` 凭据缓存有效期内时，会直接静默完成，不切出界面也不展示输出。仅在真正需要输入密码或 Touch ID 等交互认证时，才会暂时切出界面、先打印 `<core>: <id>` 提示来源再交给 `sudo`；认证并执行成功后自动回到 TUI，**无需多按一次回车**；若执行失败，则保留输出并等待按一次回车（Enter）再返回。
 - **Windows 默认服务与系统代理动作（默认 `"mode": "background"` + `"output": "error_only"`）**：直接在后台运行，不切出 TUI；需要提权时由系统弹出独立的 UAC 窗口，失败时在界面中展示报错诊断。
-- **显式交互动作（`"mode": "interactive"`，如日志查看器、`nvim`）**：每次都会暂时让出终端屏幕，命令结束后按一次回车键（Enter）返回 Clashtui（命令行模式下不额外等待回车）。
+- **显式交互动作（`"mode": "interactive"`，如日志查看器、`nvim`）**：每次都会暂时让出终端屏幕，命令结束后按一次回车键（Enter）返回 ClashTui（命令行模式下不额外等待回车）。
 - 命令运行过程中，按 **`Ctrl-C`** 可随时中断当前命令。
 
 ### Linux / macOS 的 `sudo` 权限规则
 - **按需提权**：默认脚本只在系统级服务（`system`）执行写操作（启动、停止、改自启等）时调用 `sudo`。用户级服务（`user`）从不使用 `sudo`；如果已经用 `root` 身份运行也不会重复调用 `sudo`。
 - **查状态不输密码**：`systemd`、`OpenRC`、`launchd` 下的状态检测（`status_core`）都不使用 `sudo`，不会在后台莫名弹出密码提示。
-- **密码缓存**：是否需要重复输密码完全由系统 `sudo` 决定。在同一个终端会话有效期内通常免输；如果你的系统开启了按进程隔离的 `sudo` 策略（`tty_tickets` / `ppid`），每次运行新脚本可能都需要输一次密码。Clashtui 不会保存密码、不会后台续期，也不会修改 `sudoers`。如果你在 `sudoers` 配置了免密码规则，请确保规则匹配脚本里实际执行的命令。
+- **密码缓存**：是否需要重复输密码完全由系统 `sudo` 决定。在同一个终端会话有效期内通常免输；如果你的系统开启了按进程隔离的 `sudo` 策略（`tty_tickets` / `ppid`），每次运行新脚本可能都需要输一次密码。ClashTui 不会保存密码、不会后台续期，也不会修改 `sudoers`。如果你在 `sudoers` 配置了免密码规则，请确保规则匹配脚本里实际执行的命令。
 
 ### Windows 的 UAC 权限规则
 - 安装核心服务时（一次 UAC 确认）会自动为当前用户授予该服务的启停权限，此后日常启动、停止、重启与切换配置重载（`reload_core`）均无需再弹 UAC（旧版已安装服务若尚未写入该权限，首次启停会自动回退 UAC，重新执行一次“Install Core Service”即可原地补齐）。
@@ -80,5 +80,5 @@ Windows 默认配置还额外提供 4 个菜单项：
 - **Linux (systemd)**：开启/关闭自启只改开机设置（不带 `--now`）；用户级服务（`user`）不会自动为你开启 `loginctl enable-linger`。服务运行中触发 `reload_core` 时执行 `systemctl reload`（发送 `SIGHUP`）。
 - **Linux (OpenRC)**：用户级模式（`user`）的所有操作都会带上 `--user`，要求系统 OpenRC 版本支持用户服务且存在环境变量 `XDG_RUNTIME_DIR`；自启设置只修改 `default` 运行级别。运行中重载执行 `rc-service <服务名> reload`。
 - **macOS (launchd)**：手动启动和重启使用 `launchctl load -F`（即使关闭了自启也能正常手动启动，且不改动原有的自启开关），停止与卸载使用 `launchctl bootout`，登录或开机自启使用 `launchctl enable` / `disable`。服务状态以当前用户权限读取域和 `plist`，无权限读取时会记为状态查询错误。运行中重载发送 `launchctl kill SIGHUP`。
-- **Windows (NSSM)**：通过 NSSM 注册并托管核心服务，通过系统服务管理器（SCM / `.NET ServiceController`）查询状态并执行启停与重载（由于 Windows 没有 `SIGHUP` 信号，`reload_core` 在服务运行时通过 SCM 重启服务）。新安装的服务默认设为“手动启动”，开关自启会在“自动启动”与“手动启动”之间切换。自带的 `.ps1` 脚本文件以 UTF-8 BOM 保存，但输出的状态文本不带 BOM；若系统组策略（Group Policy）禁止运行 PowerShell 脚本，默认参数里的 `-ExecutionPolicy Bypass` 无法绕过组策略限制。
+- **Windows (NSSM)**：通过 NSSM 注册并托管核心服务，通过系统服务管理器（SCM）查询状态并执行启停与重载（Windows 无 `SIGHUP` 信号，`reload_core` 在服务运行时会重启服务）。新安装的服务默认设为“手动启动”，开关自启在“自动启动”与“手动启动”之间切换。若系统组策略（Group Policy）禁止运行 PowerShell 脚本，默认参数里的 `-ExecutionPolicy Bypass` 无法绕过组策略限制。
 - **Windows 系统代理**：修改当前用户的系统代理注册表项（`HKCU`）并通知系统刷新；开启代理时会自动查询并填入当前核心的本地代理端口（`${proxy_port}`），关闭代理时不需要核心在线也能正常关闭。

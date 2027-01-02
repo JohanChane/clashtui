@@ -22,10 +22,11 @@ pub fn request(
     payload: Option<String>,
 ) -> Result<minreq::Response> {
     let controller = CONFIG.controller_for_core();
+    let secret = CONFIG.secret_for_core();
     request_to(
         method,
-        controller,
-        CONFIG.secret_for_core(),
+        &controller,
+        secret.as_deref(),
         sub_url,
         payload,
         CONFIG.http_timeout(),

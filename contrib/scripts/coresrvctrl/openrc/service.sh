@@ -20,39 +20,43 @@ check_environment() {
 }
 
 run_detached() {
+    # Upstream OpenRC `supervise-daemon` backgrounds itself without calling `setsid()` on the
+    # supervisor process (only on its child), leaving `supervise-daemon` in `service.sh`'s
+    # process group where ClashTui's command runner would terminate it on exit.
+    # Wrapping in `sh -c 'setsid "$@"; exit $?'` ensures `setsid` is never a process-group
+    # leader (even under `sudo` `use_pty`), so BusyBox/util-linux `setsid` never forks away
+    # and propagates `rc-service`'s exact exit status synchronously.
     if command -v setsid >/dev/null 2>&1; then
-        # Upstream OpenRC `supervise-daemon` backgrounds itself without calling `setsid()` on the
-        # supervisor process (only on its child), leaving `supervise-daemon` in `service.sh`'s
-        # process group where ClashTui's command runner would terminate it on exit.
-        # Wrapping in `sh -c 'setsid "$@"; exit $?'` ensures `setsid` is never a process-group
-        # leader (even under `sudo` `use_pty`), so BusyBox/util-linux `setsid` never forks away
-        # and propagates `rc-service`'s exact exit status synchronously.
-        sh -c 'setsid "$@"; exit $?' _ "$@"
-    else
+        if [ "$scope" = user ]; then
+            sh -c 'setsid "$@"; exit $?' _ "$@"
+        else
+            run_privileged sh -c 'setsid "$@"; exit $?' _ "$@"
+        fi
+    elif [ "$scope" = user ]; then
         "$@"
+    else
+        run_privileged "$@"
     fi
 }
 
 run_service_command() {
+    op=${2:-}
     if [ "$scope" = user ]; then
-        case "${2:-}" in
-            status) LC_ALL=C RC_NOCOLOR=YES rc-service --user "$@" ;;
-            start|restart) run_detached rc-service --user "$@" ;;
-            *) rc-service --user "$@" ;;
-        esac
+        set -- rc-service --user "$@"
     else
-        case "${2:-}" in
-            status) LC_ALL=C RC_NOCOLOR=YES rc-service "$@" ;;
-            start|restart)
-                if command -v setsid >/dev/null 2>&1; then
-                    run_privileged sh -c 'setsid "$@"; exit $?' _ rc-service "$@"
-                else
-                    run_privileged rc-service "$@"
-                fi
-                ;;
-            *) run_privileged rc-service "$@" ;;
-        esac
+        set -- rc-service "$@"
     fi
+    case "$op" in
+        status) LC_ALL=C RC_NOCOLOR=YES "$@" ;;
+        start|restart) run_detached "$@" ;;
+        *)
+            if [ "$scope" = user ]; then
+                "$@"
+            else
+                run_privileged "$@"
+            fi
+            ;;
+    esac
 }
 
 run_update_command() {

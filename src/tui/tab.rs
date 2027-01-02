@@ -51,6 +51,20 @@ pub(in crate::tui) enum Tab {
     SrvCtl(Host<srvctl::SrvCtl>),
 }
 
+macro_rules! dispatch_tab {
+    ($self:expr, $inner:ident => $body:expr) => {
+        match $self {
+            Self::Status($inner) => $body,
+            Self::Files($inner) => $body,
+            Self::Proxies($inner) => $body,
+            Self::Connections($inner) => $body,
+            Self::Logs($inner) => $body,
+            Self::Settings($inner) => $body,
+            Self::SrvCtl($inner) => $body,
+        }
+    };
+}
+
 impl Tab {
     /// Construct all 7 tabs in canonical tabbar order (`1 Status` .. `7 CoreSrvCtl`).
     pub fn all(
@@ -121,10 +135,12 @@ impl Tab {
         }
     }
 
-    pub fn append_logs(&mut self, session_id: u64, entries: Vec<LogEntry>) {
+    pub fn append_logs(&mut self, session_id: u64, entries: Vec<LogEntry>) -> bool {
         if let Self::Logs(host) = self {
             let (page, state) = host.parts_mut();
-            page.append_logs(session_id, entries, state);
+            page.append_logs(session_id, entries, state)
+        } else {
+            false
         }
     }
 
@@ -139,76 +155,23 @@ impl Tab {
             Self::SrvCtl(host) => host.render(f, area, true, notice_active),
         }
     }
-
     pub fn deliver(&mut self, event: &Event) {
-        match self {
-            Self::Status(host) => host.deliver(event),
-            Self::Files(tab) => tab.deliver(event),
-            Self::Proxies(host) => host.deliver(event),
-            Self::Connections(host) => host.deliver(event),
-            Self::Logs(host) => host.deliver(event),
-            Self::Settings(host) => host.deliver(event),
-            Self::SrvCtl(host) => host.deliver(event),
-        }
-    }
-
-    pub fn deliver_background(&mut self, event: &Event) {
-        match self {
-            Self::Status(host) => host.deliver_background(event),
-            Self::Files(tab) => tab.deliver_background(event),
-            Self::Proxies(host) => host.deliver_background(event),
-            Self::Connections(host) => host.deliver_background(event),
-            Self::Logs(host) => host.deliver_background(event),
-            Self::Settings(host) => host.deliver_background(event),
-            Self::SrvCtl(host) => host.deliver_background(event),
-        }
+        dispatch_tab!(self, inner => inner.deliver(event));
     }
 
     pub fn sync(&mut self, now: Instant) {
-        match self {
-            Self::Status(host) => host.sync(now),
-            Self::Files(tab) => tab.sync(now),
-            Self::Proxies(host) => host.sync(now),
-            Self::Connections(host) => host.sync(now),
-            Self::Logs(host) => host.sync(now),
-            Self::Settings(host) => host.sync(now),
-            Self::SrvCtl(host) => host.sync(now),
-        }
+        dispatch_tab!(self, inner => inner.sync(now));
     }
 
     pub fn next_tick(&self) -> Option<Instant> {
-        match self {
-            Self::Status(host) => host.next_tick(),
-            Self::Files(_) => None,
-            Self::Proxies(host) => host.next_tick(),
-            Self::Connections(host) => host.next_tick(),
-            Self::Logs(host) => host.next_tick(),
-            Self::Settings(host) => host.next_tick(),
-            Self::SrvCtl(host) => host.next_tick(),
-        }
+        dispatch_tab!(self, inner => inner.next_tick())
     }
 
     pub fn is_animating(&self) -> bool {
-        match self {
-            Self::Status(host) => host.is_animating(),
-            Self::Files(tab) => tab.is_animating(),
-            Self::Proxies(host) => host.is_animating(),
-            Self::Connections(host) => host.is_animating(),
-            Self::Logs(host) => host.is_animating(),
-            Self::Settings(host) => host.is_animating(),
-            Self::SrvCtl(host) => host.is_animating(),
-        }
+        dispatch_tab!(self, inner => inner.is_animating())
     }
 
     pub fn poll_tasks(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        match self {
-            Self::Status(host) => host.poll_tasks(cx),
-            Self::Files(tab) => tab.poll_tasks(cx),
-            Self::Proxies(host) => host.poll_tasks(cx),
-            Self::Connections(host) => host.poll_tasks(cx),
-            Self::Logs(host) => host.poll_tasks(cx),
-            Self::Settings(host) => host.poll_tasks(cx),
-            Self::SrvCtl(host) => host.poll_tasks(cx),
-        }
+        dispatch_tab!(self, inner => inner.poll_tasks(cx))
     }
 }

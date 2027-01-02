@@ -90,8 +90,8 @@ timeout: null
 
 ## Core File Permission Management (Linux / macOS)
 
-ClashTui uses Unix group permissions (`src/perms.rs`) across Linux and macOS: users gain read/write access by belonging to the group that owns each Core config directory.
+ClashTui uses Unix group permissions (`src/perms.rs`) across Linux and macOS: users gain read/write access by belonging to the group that owns each Core config directory, while `atomic_write` preserves `g+rw` (`0664`) inside SGID (`g+s`) directories.
 
-Startup check and repair:
-1. Read the group of each Core config directory (e.g. `/opt/clashtui/mihomo/config`), recursively check group consistency and group write bits underneath, and verify the directory SGID bit (`g+s`).
-2. Skip if writable and consistent. Otherwise, list the affected paths in CLI mode before starting the TUI, ask for confirmation, and batch the `sudo` repairs (`chmod g+s` / `chown :<group>` / `chmod g+w`) instead of invoking `sudo` per file.
+On-demand targeted repair (no startup directory scan):
+1. When writing `config_path` or cached provider/rule files under `core.config_dir` fails with `PermissionDenied`, ClashTui inspects only the blocked target files and their ancestor directories up to `core.config_dir` (ignoring unrelated core runtime files such as `0600` `cache.db`).
+2. If the current process does not belong to `core.config_dir`'s group, ClashTui fails immediately with a relogin hint instead of prompting for `sudo`. Otherwise, it repairs only the affected paths via batched `sudo` commands (`chmod g+s` / `chown :<group>` / `chmod g+rwX`) — prompting for confirmation in CLI mode or borrowing the terminal via `TerminalClient` in TUI mode — and retries the write once.

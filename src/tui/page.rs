@@ -41,8 +41,6 @@ pub(in crate::tui) trait Page: Sized + 'static {
     }
 
     fn on_event(&mut self, _event: &Event, _cx: &mut EventCx<'_, Self>) {}
-    /// Delivered while the page is hidden for critical background status updates.
-    fn on_background_event(&mut self, _event: &Event, _monitor: &MonitorView) {}
     fn on_action(
         &mut self,
         action: Self::Action,
@@ -199,13 +197,6 @@ impl<P: Page> Host<P> {
             monitor: &self.monitor,
         };
         self.page.on_event(event, &mut cx);
-    }
-
-    /// Deliver a background notification when the host is hidden.
-    pub fn deliver_background(&mut self, event: &Event) {
-        if !self.shown {
-            self.page.on_background_event(event, &self.monitor);
-        }
     }
 
     pub fn handle_action(&mut self, action: P::Action, commands: &mut Commands) {

@@ -19,7 +19,7 @@ Maintaining cross-platform external integrations directly in Rust (`systemd`/`op
   - `output` defaults to `"error_only"` (silent on exit `0`, escaped captured diagnostics on failure), with `"show"` (always display escaped captured output for user reading in TUI or CLI stdout), `"silent"`, and `"raw_stdout"` (pass unescaped `stdout` bytes directly to the host terminal on exit `0`, currently used for OSC 52 clipboard sequences in `copy`) also available.
   - The TUI uses a single task slot: user-triggered actions automatically preempt in-flight background status polls.
 - **Shared POSIX shell library and env injection**: Every script action receives `CLASHTUI_SCRIPT_DIR` (matching `${root}`). Unix ships `scripts/lib/clashtui.sh` (`run_privileged`, `fail`, exit code `77`, `require_installed`, `print_status`, `dispatch_service_op`, and POSIX named-option parsing helpers) sourced in-process; when stdin is not a terminal, `run_privileged` runs `LC_ALL=C sudo -n` and exits `77` immediately on auth prompts without touching `/dev/tty`.
-- **Up-front schema validation and read-only loading**: Supports symlinked dotfiles setups. `scripts.json` (with `status_core` covering every supported core) is validated before entering the TUI, running `clashtui service` subcommands, or applying an active profile via `clashtui profile select --name` / `clashtui profile update`, and Clashtui never overwrites user edits at runtime.
+- **Up-front schema validation and read-only loading**: Supports symlinked dotfiles setups. `scripts.json` (with `status_core` covering every supported core) is validated before entering the TUI, running `clashtui service` subcommands, or applying an active profile via `clashtui profile select --name` / `clashtui profile update`, and ClashTui never overwrites user edits at runtime.
 
 ## Default Platform Script Responsibilities
 
@@ -31,6 +31,6 @@ Maintaining cross-platform external integrations directly in Rust (`systemd`/`op
 
 ## Two Exceptions Kept in Rust
 
-Two platform mechanisms remain in Rust due to startup ordering or process-lifetime constraints:
-1. **Unix startup group permission check and repair** (see [layout_and_config_en.md](layout_and_config_en.md)): runs in CLI mode before TUI startup to ensure the Core config directory is writable.
+Two platform mechanisms remain in Rust due to write-retry coupling or process-lifetime constraints:
+1. **Unix on-demand group permission check and repair** (see [layout_and_config_en.md](layout_and_config_en.md)): intercepts `PermissionDenied` directly inside Rust's config/resource write path, repairs only the blocked paths up to `core.config_dir` via `sudo` (confirming in CLI mode or borrowing the terminal via `TerminalClient` in TUI mode), and retries the write in place.
 2. **macOS `singbox-darwin-run` service wrapper** (see [platform_macos_en.md](platform_macos_en.md)): launched directly by `launchd` so its process session owns the temporary `SystemConfiguration` DNS handle for the lifetime of `sing-box`, which a one-shot script cannot hold.

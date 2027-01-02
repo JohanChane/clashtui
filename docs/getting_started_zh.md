@@ -10,8 +10,10 @@ ClashTui 是管理 **Mihomo**（Clash.Meta）与 **sing-box** 代理核心的终
 clashtui
 ```
 
-1. 按 `2` 进入 `Files`，按 `i` 导入订阅并按 `Enter` 激活（默认使用 `mihomo`；若需改用 `sing-box`，先按 `7` 进入 `CoreSrvCtl` 选择 `Switch Core`，退出后重新运行 `clashtui`）。
-2. 按 `7` 进入 `CoreSrvCtl` 启动核心服务（Windows 需先在菜单中通过 `nssm` 安装服务），按需将**其中一个**核心设为开机自启。
+默认核心为 `mihomo`；若需改用 `sing-box`，先按 `7` 进入 `CoreSrvCtl` 选择 `Switch Core`，退出后重新运行 `clashtui`（双核订阅列表相互独立）。
+
+1. 按 `2` 进入 `File`，按 `i` 导入订阅并按 `Enter` 激活。
+2. 按 `7` 进入 `CoreSrvCtl` 启动核心服务（Windows 需先在此菜单中通过 `nssm` 安装服务），按需将**其中一个**核心设为开机自启。
 3. 按 `3` 进入 `Proxies` 测速并切换节点。
 
 ### 配置目录与启动条件
@@ -24,13 +26,13 @@ clashtui
 
 ### 标签页
 
-| 按键 | 标签页 | 功能 |
-|------|--------|------|
-| `1` | Status | 查看上/下行实时速率、内存占用与运行时长 |
-| `2` | Files | 管理 `Profile` 订阅与 `Template` 模板（`u` 更新选中，`U` 更新全部，`y s` 复制订阅链接，`y p` 复制路径） |
-| `3` | Proxies | 切换节点、测试延迟、按延迟/名称排序分组 |
-| `4` | Connections | 查看活动连接，关闭单条或全部连接 |
-| `5` | Logs | 实时查看核心日志（`p` 暂停/恢复，`c` 清空缓冲并保留当前过滤词；暂停或切到其他页时自动断开空闲 WebSocket，恢复后不补发暂停期间日志） |
+| 按键 | 标签页 | 功能与常用操作 |
+|------|--------|----------------|
+| `1` | Status | 查看上/下行实时速率、内存占用、运行时长与基础配置 |
+| `2` | File | `h`/`l` 切换 `Profile` / `Template` 面板；`i` 导入，`Enter` 激活（`Profile`）或生成（`Template`），`e` 编辑（`E` 编辑模板订阅源），`u`/`U` 更新选中/全部，`O` 开关代理更新，`n` 查看流量，`y s` 复制订阅链接，`y p` 复制路径 |
+| `3` | Proxies | `Enter` 切换节点，`h`/`l` 折叠/展开分组，`t`/`a t` 测速单点/整组，`s d`/`s n` 排序，`f` 选组，`F` 模糊搜索 |
+| `4` | Connections | `/` 过滤，`f` 模糊搜索，`p` 暂停/恢复，`d d`/`a c` 关闭单条/全部连接，`s ...` 排序 |
+| `5` | Logs | 实时查看核心日志（`p` 暂停/恢复，`c` 清空缓冲并保留过滤词，`t d`/`i`/`w`/`e` 开关日志级别；暂停或离开本页期间产生的日志不会补发） |
 | `6` | Settings | 修改运行中核心的模式、TUN 等实时参数 |
 | `7` | CoreSrvCtl | 启动、停止、重启核心服务，开关自启，执行自定义脚本或 `Switch Core` |
 
@@ -85,10 +87,10 @@ file:
 - **全局（`app`）可用动作**：`OpenClashtuiCoreDir`、`OpenCoreConfigDir`、`RestartCoreService`、`CloseAllConnections`、`Quit`、`Suspend`、`Help`、`TabNext`、`TabPrev`、`TabStatus`、`TabFile`、`TabProxies`、`TabConnections`、`TabLogs`、`TabSettings`、`TabCoreSrvCtl`。
 - **双键、Which? 与帮助面板**：
   - 按下双键首键后，底部弹出 **Which?** 面板（全局与当前页共享首键如 `gp` 与 `gg` 时合并展示候选）。按 `Esc` 或无匹配键会取消并消费该次输入（`<Esc>` 不能作为第二键；等待第二键期间，`q`、`?`、`Tab` 均按双键分支处理）。输入框和确认弹窗优先接管按键。
-  - `?` 帮助面板内也可触发全局双键（仅匹配全局候选）；内容超屏时用 `↑`/`↓` 或 `j`/`k`、`PageUp`/`PageDown`、`Home`/`End` 滚动，按 `Esc` 或其他非滚动键关闭。终端较窄或较矮时自动切为单列并提示隐藏候选数。
-- **冲突检测与平台匹配规则**：
+  - `?` 帮助面板为独立模态层：内容超屏时用 `↑`/`↓` 或 `j`/`k`、`PageUp`/`PageDown`、`Home`/`End` 滚动，按 `Esc` 或任意其他键即关闭。终端较窄或较矮时自动切为单列并提示隐藏候选数。
+- **冲突与按键匹配规则**：
   - 启动时拒绝同作用域内、以及 `app` 与任意页面之间的重复完整序列或“单键与双键前缀重叠”（如 `d` 与 `dd`），报错会指明双方作用域、按键和动作；不同页面间可复用按键，多键序列可共享前缀（如 `gg` 与 `ge`）。
-  - 按终端上报的字符和修饰键匹配，不换算键盘布局（`<S-1>`、`1`、`!` 互不覆盖）。Linux / macOS 精确匹配（支持 Kitty 键盘消歧协议；传统终端可能无法区分 `Ctrl+i` 与 `Tab`、`Ctrl+m` 与 `Enter`）。Windows 原生输入对仅带 Shift 的非空白、非控制字符先做精确匹配（显式 `action: null` 同样阻止回退，无有效同首键分支的解绑双键也不会弹出 Which），未定义时才去掉 Shift 重试（如 `Char('?') + Shift` 可匹配 `?`，`Char('/') + Shift` 只匹配 `/` 而不会猜成 `?`）。详见[按键事件与冲突检测设计](feature_design/keymap_zh.md)。
+  - 按终端实际输出的字符和修饰键匹配，不换算键盘布局：可打印非字母符号直接写结果字符（写 `"!"` 或 `"?"`，写 `<S-1>` 或 `<S-?>` 会报错；大写字母 `"G"` 等价于 `"<S-g>"`，`<S-Space>`、`<S-Tab>` 与 `<C-S-*>` 保持独立）。传统终端可能无法区分 `Ctrl-i` 与 `Tab`、`Ctrl-m` 与 `Enter`（Unix 终端支持时自动启用 Kitty 键盘协议消歧）。设计细节见[按键事件与冲突检测设计](feature_design/keymap_zh.md)。
 
 ### 自定义主题（`theme.yaml`）
 
@@ -132,8 +134,10 @@ sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/lat
 sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade --no-core-upgrade -y
 
 # 升级到含预发布版在内的最新 release
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install) --upgrade --prerelease -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade --prerelease -y
 ```
+
+Windows 下若本次有新版 `clashtui` 需要覆盖，运行升级命令前请先退出 `clashtui`（本地 `clashtui -V` 已是目标版本时会自动跳过）：
 
 ```powershell
 # Windows：升级 ClashTui 与已安装的核心（自定义目录加 -InstallDir 'D:\Tools\ClashTui'）
@@ -143,12 +147,12 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -NoCoreUpgrade -y"
 
 # 升级到含预发布版在内的最新 release
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install.ps1)} -Upgrade -Prerelease -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
 - **自动识别**：未传 `--is-user` 或 `--core` / `-Core` 时，脚本自动沿用唯一的 Unix 系统/用户安装目录（两处同时存在时需传 `--is-user` 指定用户目录）或 Windows 默认的 `%LOCALAPPDATA%\ClashTui`（自定义目录需传 `-InstallDir`，若 `config.yaml` 指向其他目录则预检直接报错退出），并只升级其中已安装的核心。
 - **版本对应**：`clashtui` 与 `contrib.tar.gz` 始终使用同一 release 标签（`--version <tag>` / `-Version <tag>` 可固定标签，与 `--prerelease` / `-Prerelease` 互斥）；升级的核心始终获取各自上游最新正式版。
-- **服务重启与文件锁**：Linux / macOS 升级核心后执行 `clashtui service restart` 加载新二进制。Windows 升级前请先退出 `clashtui` 界面；运行中的核心服务（`clashtui_mihomo` / `clashtui_singbox`）会在下载阶段保持运行，并在核心二进制或 `rules-dat` 更新落盘时自动重启。
+- **运行中服务**：Linux / macOS 升级核心后执行 `clashtui service restart` 加载新二进制。Windows 下运行中的核心服务（`clashtui_mihomo` / `clashtui_singbox`）在下载阶段保持在线，并在核心二进制或 `rules-dat` 更新落盘时自动重启。
 
 ### 配置保留与重置
 
@@ -170,7 +174,7 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 
 ### 卸载
 
-卸载会停止并移除所选核心服务与二进制程序，同时保留配置、备份、日志及 Unix 系统账号：
+卸载会停止并移除所选核心服务与二进制程序，同时保留配置、备份、日志及 Unix 系统账号（Windows 下若已注册核心服务，请以管理员身份运行 PowerShell）：
 
 ```sh
 # Linux / macOS（用户模式无需 sudo -v；系统与用户目录同时安装过时，加 --is-user 指定卸载用户目录）
@@ -178,7 +182,7 @@ sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/lat
 ```
 
 ```powershell
-# Windows（已注册核心服务时需以管理员身份运行 PowerShell；自定义目录加 -InstallDir）
+# Windows（自定义目录加 -InstallDir）
 iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -u -y"
 ```
 
@@ -186,7 +190,7 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 
 在克隆的本地仓库中可直接运行 `bash installs/install [OPTIONS]` 或 `.\installs\install.ps1 [OPTIONS]`（完整说明见 `--help` / `-Help`）：
 
-- **`contrib` 资源获取**：默认从对应 release 标签下载 `contrib.tar.gz`；显式传入 `--contrib-dir <PATH>` / `-ContribDir <PATH>`（须含 `scripts/`、`default_configs/`、`templates/`，缺失或不完整直接报错不回退）时才使用本地 `contrib` 目录。
+- **本地 `contrib` 与二进制指定**：默认从对应 release 标签下载 `contrib.tar.gz` 与 `clashtui`；显式传入 `--contrib-dir <PATH>` / `-ContribDir <PATH>`（须含 `scripts/`、`default_configs/`、`templates/`）可使用本地 `contrib` 目录，传入 `--clashtui-bin <PATH>` / `-ClashtuiBin <PATH>` 可直接安装本地编译的 `clashtui` 可执行文件。
 - **服务管理器与仓库指定**：Unix 可用 `--service-controller auto-detect|systemd|openrc|launchd` 指定服务后端（OpenRC 用户服务写入 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d`，无需 `sudo`）；`--repo <owner/repo>` / `-Repo <owner/repo>` 可更换 ClashTui 下载仓库。
 
 ## 订阅（Profile）类型
@@ -248,11 +252,11 @@ timeout: null
 双核心均对激活配置做递归深合并：**对象 / Mapping** 递归合并（override 同名字段覆盖，原订阅独有字段保留），**数组 / Sequence** 整体替换，**标量**直接覆盖。
 
 - **Mihomo（`mihomo/core_override_config.yaml`）**：常用于固定 `mixed-port: 7890`、`allow-lan: false`、`mode: Rule`、`log-level: info`。
-- **sing-box（`sing-box/core_override_config.json`）**：常用于固定 `experimental.clash_api`、`inbounds`、`log`。由于 `sing-box` 无全局 `allow-lan` 开关（`Settings` 页不显示 `Allow LAN`），开放局域网接入需将对应 `inbound` 的 `"listen"` 改为 `"0.0.0.0"`（或 `"::"`），再到 `Files`（`2`）对当前订阅按 `Enter` 重新应用。
+- **sing-box（`sing-box/core_override_config.json`）**：常用于固定 `experimental.clash_api`、`inbounds`、`log`。由于 `sing-box` 无全局 `allow-lan` 开关（`Settings` 页不显示 `Allow LAN`），开放局域网接入需将对应 `inbound` 的 `"listen"` 改为 `"0.0.0.0"`（或 `"::"`），再到 `File`（`2`）对当前订阅按 `Enter` 重新应用。
 
 ### 终端编辑器与目录浏览器（`scripts.json`）
 
-`Files` 页编辑操作（`e` / `E`）与打开目录快捷键（`<C-g> c` / `<C-g> m`）调用 `CONFIG_ROOT/scripts.json` 中的 `edit_file` 与 `open_dir`（默认打开系统桌面关联程序）。在 SSH 或终端工作流下改用 `nvim` 与 `yazi`（须在 `PATH` 中或填绝对路径），需将 `"mode"` 设为 `"interactive"` 并重启 `clashtui`：
+`File` 页编辑操作（`e` / `E`）与打开目录快捷键（`<C-g> c` / `<C-g> m`）调用 `CONFIG_ROOT/scripts.json` 中的 `edit_file` 与 `open_dir`（默认打开系统桌面关联程序）。在 SSH 或终端工作流下改用 `nvim` 与 `yazi`（须在 `PATH` 中或填绝对路径），需将 `"mode"` 设为 `"interactive"` 并重启 `clashtui`：
 
 ```json
 {
@@ -269,7 +273,7 @@ timeout: null
 
 ## 权限与日志
 
-- **Unix 组权限**：Linux / macOS 系统安装通过系统用户组授权核心 `config_dir` 读写；ClashTui 启动时会自动自检权限并在异常时提示修复。
+- **Unix 组权限**：Linux / macOS 系统安装通过系统用户组授权核心 `config_dir` 读写；当写入 `config_path` 或缓存资源遇到 `PermissionDenied` 时，ClashTui 按需提示修复目标路径组权限（若组身份尚未生效则直接提示重新登录）。
 - **日志排障**：日志写入 `CONFIG_ROOT/clashtui.log`，可通过 `clashtui -v`（info）或 `clashtui -vv`（debug）提高输出级别。
 
 ## 常见问题

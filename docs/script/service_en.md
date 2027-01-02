@@ -14,7 +14,7 @@ Each entry in the `actions` array of `scripts.json` follows these visibility rul
 
 ## Built-in Service Actions
 
-Clashtui recognizes the following built-in service actions by fixed `id` (removing an entry from `scripts.json` reports that feature as unsupported):
+ClashTui recognizes the following built-in service actions by fixed `id` (removing an entry from `scripts.json` reports that feature as unsupported):
 
 | Action `id` | Purpose and Contract |
 | --- | --- |
@@ -32,7 +32,7 @@ Default Windows configs include 4 additional menu actions:
 
 ## Adding Custom Menu Commands
 
-Append new entries to the `actions` array in `scripts.json` without modifying Clashtui itself. Pick a unique `id` (starting with a lowercase letter, containing only `a-z`, `0-9`, `_`, `-`), set a `label`, and restart Clashtui.
+Append new entries to the `actions` array in `scripts.json` without modifying ClashTui itself. Pick a unique `id` (starting with a lowercase letter, containing only `a-z`, `0-9`, `_`, `-`), set a `label`, and restart ClashTui.
 
 ### Example: Add a "View Service Logs" Menu Item
 
@@ -61,16 +61,16 @@ To run different commands per core for the same action (such as `start_core`), d
 
 ### Terminal Handover and Keystrokes
 
-- **Default Linux / macOS service actions (`"mode": "auto"` + default `"output": "error_only"`)**: run silently in the background inside the TUI whenever possible—in `user` scope, when the target state is already met, under passwordless `sudoers` rules, or within an active `sudo` credential cache—without leaving the UI or showing output. Clashtui suspends the TUI only when interactive authentication (password or Touch ID) is actually required, prints `<core>: <id>` to identify the caller, and hands the terminal to `sudo`. On exit `0`, it returns straight to the TUI **without waiting for Enter**; on failure, it keeps the output visible and waits for Enter before returning.
+- **Default Linux / macOS service actions (`"mode": "auto"` + default `"output": "error_only"`)**: run silently in the background inside the TUI whenever possible—in `user` scope, when the target state is already met, under passwordless `sudoers` rules, or within an active `sudo` credential cache—without leaving the UI or showing output. ClashTui suspends the TUI only when interactive authentication (password or Touch ID) is actually required, prints `<core>: <id>` to identify the caller, and hands the terminal to `sudo`. On exit `0`, it returns straight to the TUI **without waiting for Enter**; on failure, it keeps the output visible and waits for Enter before returning.
 - **Default Windows service and system-proxy actions (default `"mode": "background"` + `"output": "error_only"`)**: run in the background without leaving the TUI; elevation prompts appear in a separate system UAC dialog when needed, and failures show diagnostics in the UI.
-- **Explicit interactive actions (`"mode": "interactive"`, such as log viewers or `nvim`)**: always hand over the terminal screen and wait for Enter after the command exits before returning to Clashtui (CLI mode does not wait for an extra Enter).
+- **Explicit interactive actions (`"mode": "interactive"`, such as log viewers or `nvim`)**: always hand over the terminal screen and wait for Enter after the command exits before returning to ClashTui (CLI mode does not wait for an extra Enter).
 - Press **`Ctrl-C`** at any time while a command is running to cancel it.
 
 ### Linux / macOS `sudo` Rules
 
 - **Elevate only when needed**: bundled scripts invoke `sudo` only for write operations (start, stop, autostart changes) on system-level services (`system`). User-level services (`user`) never call `sudo`, and running as `root` skips `sudo` as well.
 - **No password prompts for status checks**: `status_core` never calls `sudo` under `systemd`, `OpenRC`, or `launchd`, so background polls never trigger unexpected password prompts.
-- **Credential caching**: repeated password prompts depend entirely on your system's `sudo` policy. Credentials typically persist within the same terminal session, whereas per-process ticket policies (`tty_tickets` / `ppid`) may prompt on each script run. Clashtui never stores passwords, refreshes `sudo` tickets in the background, or modifies `sudoers`. If you configure passwordless `sudoers` rules, match the exact commands invoked by the scripts.
+- **Credential caching**: repeated password prompts depend entirely on your system's `sudo` policy. Credentials typically persist within the same terminal session, whereas per-process ticket policies (`tty_tickets` / `ppid`) may prompt on each script run. ClashTui never stores passwords, refreshes `sudo` tickets in the background, or modifies `sudoers`. If you configure passwordless `sudoers` rules, match the exact commands invoked by the scripts.
 
 ### Windows UAC Rules
 
@@ -83,5 +83,5 @@ To run different commands per core for the same action (such as `start_core`), d
 - **Linux (`systemd`)**: enabling/disabling autostart updates boot state only (without `--now`); user-level mode (`user`) does not run `loginctl enable-linger` automatically. `reload_core` on a running service runs `systemctl reload` (sending `SIGHUP`).
 - **Linux (`OpenRC`)**: user-level mode (`user`) passes `--user` to all operations, requiring an OpenRC version with user-service support and `XDG_RUNTIME_DIR` set; autostart targets the `default` runlevel only. Reloading a running service executes `rc-service <service_name> reload`.
 - **macOS (`launchd`)**: manual start and restart use `launchctl load -F` (allowing manual starts even when autostart is disabled without altering the autostart setting), stop and unload use `launchctl bootout`, and login/boot autostart uses `launchctl enable` / `disable`. Status checks read the domain and `plist` with current user permissions, recording a status error if unreadable. Reloading a running service sends `launchctl kill SIGHUP`.
-- **Windows (`NSSM`)**: registers and supervises core services via NSSM, while querying status and executing start/stop/reload through the Windows Service Control Manager (SCM / `.NET ServiceController`; because Windows lacks `SIGHUP`, `reload_core` restarts running services via SCM). Newly installed services default to Manual startup; toggling autostart switches between Automatic and Manual. Bundled `.ps1` scripts are saved with UTF-8 BOM, while status output is BOM-free; if Windows Group Policy blocks PowerShell scripts, `-ExecutionPolicy Bypass` in default arguments cannot override Group Policy.
+- **Windows (`NSSM`)**: registers and supervises core services via NSSM, while querying status and running start/stop/reload through the Windows Service Control Manager (because Windows lacks `SIGHUP`, `reload_core` restarts running services). Newly installed services default to Manual startup; toggling autostart switches between Automatic and Manual. If Windows Group Policy blocks PowerShell scripts, `-ExecutionPolicy Bypass` in default arguments cannot override Group Policy.
 - **Windows system proxy**: updates `HKCU` proxy registry values for the current user and notifies the system to refresh. Enabling queries and fills in the running core's local proxy port (`${proxy_port}`); disabling works even when the core is offline.

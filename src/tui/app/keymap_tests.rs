@@ -3,12 +3,8 @@ use std::collections::HashSet;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::actions::{Action, AppAction, keymaps_from_config};
-use crate::tui::key::{
-    ChordView, InputPolicy, Key, KeySequence, Keymaps, Match, Matcher, Scope, config,
-};
+use crate::tui::key::{Key, KeySequence, Keymaps, Match, Matcher, Scope, config, hint_rows};
 use crate::tui::tab::{files, logs};
-
-type DocList = Vec<(String, String)>;
 
 fn try_maps(yaml: &str) -> anyhow::Result<Keymaps<Action>> {
     keymaps_from_config(serde_yml::from_str(yaml)?, "mihomo")
@@ -19,7 +15,7 @@ fn maps(yaml: &str) -> Keymaps<Action> {
 }
 
 fn press(input: &mut Matcher<'_, Action>, scope: Scope, key: &str) -> Match<Action> {
-    input.feed(&key.parse().unwrap(), scope, scope)
+    input.feed(&key.parse().unwrap(), scope)
 }
 
 fn resolve_in(map: &Keymaps<Action>, scope: Scope, keys: &[&str]) -> Option<Action> {
@@ -32,12 +28,6 @@ fn resolve_in(map: &Keymaps<Action>, scope: Scope, keys: &[&str]) -> Option<Acti
         };
     }
     action
-}
-
-fn hint_rows<A>(view: &ChordView<'_, A>) -> DocList {
-    view.rows()
-        .map(|(key, desc)| (key, desc.to_owned()))
-        .collect()
 }
 
 #[test]
@@ -136,7 +126,7 @@ fn global_tab_switching_shift_tab_and_overrides() {
         KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
     ] {
         assert_eq!(
-            Matcher::new(&default_maps).feed(&event.into(), Scope::App, Scope::App),
+            Matcher::new(&default_maps).feed(&event.into(), Scope::App),
             Match::Execute(Action::App(AppAction::TabPrev))
         );
     }
@@ -282,14 +272,6 @@ file:
         Match::Execute(Action::Logs(logs::Action::Clear))
     );
 
-    // Chords started while Help is active (`Scope::App`) expose only global candidates.
-    input.feed(&"g".parse().unwrap(), Scope::Logs, Scope::App);
-    assert_eq!(
-        hint_rows(&input.hints(Scope::Logs).unwrap()),
-        vec![("p".into(), "Previous page".into())]
-    );
-    assert_eq!(press(&mut input, Scope::Logs, "g"), Match::Cancelled);
-
     // Separate pages / panes can reuse the same key sequence.
     assert_eq!(
         press(&mut input, Scope::Profile, "x"),
@@ -313,185 +295,60 @@ file:
     );
 }
 
-mod windows_cross_scope {
-    use super::*;
-
-    fn feed_logs(input: &mut Matcher<'_, Action>, key: &str) -> Match<Action> {
-        press(input, Scope::Logs, key)
-    }
-
-    #[test]
-    fn default_help_accepts_windows_question_mark_without_a_second_binding() {
-        let maps = maps("{}");
-        let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-        for scope in Scope::ALL {
-            let key: Key = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::SHIFT).into();
-            assert_eq!(
-                input.feed(&key, scope, scope),
-                Match::Execute(Action::App(AppAction::Help))
-            );
-        }
+#[test]
+fn shifted_printable_terminal_events_match_plain_bindings_everywhere() {
+    let maps = maps("{}");
+    let mut input = Matcher::new(&maps);
+    for scope in Scope::ALL {
+        let key: Key = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::SHIFT).into();
         assert_eq!(
-            feed_logs(&mut input, "<S-/>"),
-            Match::Execute(Action::Logs(logs::Action::Search))
-        );
-    }
-
-    #[test]
-    fn exact_bindings_and_explicit_unbindings_control_windows_fallback() {
-        for (yaml, expected) in [
-            (
-                "app: [{on: '!', action: TabPrev}]\nlogs: [{on: '<S-!>', action: Clear}]",
-                Action::Logs(logs::Action::Clear),
-            ),
-            (
-                "app: [{on: '<S-!>', action: TabPrev}]\nlogs: [{on: '!', action: Clear}]",
-                Action::App(AppAction::TabPrev),
-            ),
-            (
-                "app: [{on: '<S-!>', action: null}]\nlogs: [{on: '<S-!>', action: Clear}]",
-                Action::Logs(logs::Action::Clear),
-            ),
-            (
-                "app: [{on: '<S-!>', action: TabPrev}]\nlogs: [{on: '<S-!>', action: null}]",
-                Action::App(AppAction::TabPrev),
-            ),
-        ] {
-            let maps = maps(yaml);
-            let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-            assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Execute(expected));
-        }
-
-        for yaml in [
-            "app: [{on: '<S-?>', action: null}]",
-            "logs: [{on: '<S-?>', action: null}]",
-        ] {
-            let maps = maps(yaml);
-            let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-            assert_eq!(feed_logs(&mut input, "<S-?>"), Match::Unmatched);
-            assert_eq!(
-                feed_logs(&mut input, "?"),
-                Match::Execute(Action::App(AppAction::Help))
-            );
-            assert!(
-                maps.effective_bindings(Scope::Logs)
-                    .all(|(_, b)| b.key_text != "<S-?>")
-            );
-        }
-    }
-
-    #[test]
-    fn windows_fallback_chords_respect_exact_priority_disabled_guards_and_help_scope() {
-        let single_wins =
-            maps("app: [{on: ['!', x], action: TabPrev}, {on: '<S-!>', action: Help}]");
-        let mut input = Matcher::with_policy(&single_wins, InputPolicy::WindowsNative);
-        assert!(!input.starts_chord(Scope::App, &"<S-!>".parse().unwrap()));
-        assert_eq!(
-            feed_logs(&mut input, "<S-!>"),
+            input.feed(&key, scope),
             Match::Execute(Action::App(AppAction::Help))
         );
-
-        let exact_prefix =
-            maps("app: [{on: '!', action: TabPrev}]\nlogs: [{on: ['<S-!>', x], action: Clear}]");
-        let mut input = Matcher::with_policy(&exact_prefix, InputPolicy::WindowsNative);
-        assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Pending);
-        assert_eq!(feed_logs(&mut input, "?"), Match::Cancelled);
-        assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Pending);
-        assert_eq!(
-            feed_logs(&mut input, "x"),
-            Match::Execute(Action::Logs(logs::Action::Clear))
-        );
-
-        let fallback_second = maps(
-            "logs: [{on: ['!', '?'], action: Clear}, {on: ['!', '<S-?>'], action: MoveUp}, {on: ['!', '/'], action: MoveDown}]",
-        );
-        let mut input = Matcher::with_policy(&fallback_second, InputPolicy::WindowsNative);
-        for (second, action) in [
-            ("<S-?>", logs::Action::MoveUp),
-            ("?", logs::Action::Clear),
-            ("<S-/>", logs::Action::MoveDown),
-        ] {
-            assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Pending);
-            assert_eq!(
-                feed_logs(&mut input, second),
-                Match::Execute(Action::Logs(action))
-            );
-        }
-
-        let disabled = maps(
-            "app: [{on: ['!', '<S-?>'], action: null}]\nlogs: [{on: ['!', '?'], action: Clear}, {on: '<S-!>', action: null}]",
-        );
-        let mut input = Matcher::with_policy(&disabled, InputPolicy::WindowsNative);
-        assert_eq!(feed_logs(&mut input, "<S-!>"), Match::Unmatched);
-        assert_eq!(feed_logs(&mut input, "!"), Match::Pending);
-        assert_eq!(feed_logs(&mut input, "<S-?>"), Match::Cancelled);
-
-        let help_chord = maps(
-            "app: [{on: ['!', '?'], action: TabPrev}]\nlogs: [{on: ['!', '/'], action: Clear}]",
-        );
-        let mut input = Matcher::with_policy(&help_chord, InputPolicy::WindowsNative);
-        assert_eq!(
-            input.feed(&"<S-!>".parse().unwrap(), Scope::Logs, Scope::App),
-            Match::Pending
-        );
-        assert_eq!(feed_logs(&mut input, "<S-/>"), Match::Cancelled);
-        assert_eq!(
-            input.feed(&"<S-!>".parse().unwrap(), Scope::Logs, Scope::App),
-            Match::Pending
-        );
-        assert_eq!(
-            feed_logs(&mut input, "<S-?>"),
-            Match::Execute(Action::App(AppAction::TabPrev))
-        );
     }
+    let shifted_slash: Key = KeyEvent::new(KeyCode::Char('/'), KeyModifiers::SHIFT).into();
+    assert_eq!(
+        input.feed(&shifted_slash, Scope::Logs),
+        Match::Execute(Action::Logs(logs::Action::Search))
+    );
+}
 
-    #[test]
-    fn connections_sort_chords_use_symmetric_keys_and_case_grouped_order() {
-        use crate::tui::tab::connections;
+#[test]
+fn connections_sort_chords_use_symmetric_keys_and_case_grouped_order() {
+    use crate::tui::tab::connections;
 
-        let default_maps = maps("{}");
-        let hints = default_maps
-            .chord_view(Scope::Connections, "s".parse().unwrap())
-            .unwrap();
+    let default_maps = maps("{}");
+    let hints = default_maps
+        .chord_view(Scope::Connections, "s".parse().unwrap())
+        .unwrap();
+    assert_eq!(
+        hint_rows(&hints),
+        vec![
+            ("c".into(), "Sort by Chains".into()),
+            ("d".into(), "Sort by Download".into()),
+            ("D".into(), "Sort by DL Speed".into()),
+            ("h".into(), "Sort by Host".into()),
+            ("l".into(), "Sort by Rule".into()),
+            ("r".into(), "Reset Sort".into()),
+            ("u".into(), "Sort by Upload".into()),
+            ("U".into(), "Sort by UL Speed".into()),
+        ]
+    );
+
+    let mut input = Matcher::new(&default_maps);
+    for (second, expected) in [
+        ("d", connections::Action::SortByDownload),
+        ("D", connections::Action::SortByDlSpeed),
+        ("u", connections::Action::SortByUpload),
+        ("U", connections::Action::SortByUlSpeed),
+    ] {
         assert_eq!(
-            hint_rows(&hints),
-            vec![
-                ("c".into(), "Sort by Chains".into()),
-                ("d".into(), "Sort by Download".into()),
-                ("D".into(), "Sort by DL Speed".into()),
-                ("h".into(), "Sort by Host".into()),
-                ("l".into(), "Sort by Rule".into()),
-                ("r".into(), "Reset Sort".into()),
-                ("u".into(), "Sort by Upload".into()),
-                ("U".into(), "Sort by UL Speed".into()),
-            ]
+            input.feed(&"s".parse().unwrap(), Scope::Connections),
+            Match::Pending
         );
-
-        for policy in [InputPolicy::Exact, InputPolicy::WindowsNative] {
-            let mut input = Matcher::with_policy(&default_maps, policy);
-            for (second, expected) in [
-                ("d", connections::Action::SortByDownload),
-                ("D", connections::Action::SortByDlSpeed),
-                ("u", connections::Action::SortByUpload),
-                ("U", connections::Action::SortByUlSpeed),
-            ] {
-                assert_eq!(
-                    input.feed(
-                        &"s".parse().unwrap(),
-                        Scope::Connections,
-                        Scope::Connections
-                    ),
-                    Match::Pending
-                );
-                assert_eq!(
-                    input.feed(
-                        &second.parse().unwrap(),
-                        Scope::Connections,
-                        Scope::Connections
-                    ),
-                    Match::Execute(Action::Connections(expected))
-                );
-            }
-        }
+        assert_eq!(
+            input.feed(&second.parse().unwrap(), Scope::Connections),
+            Match::Execute(Action::Connections(expected))
+        );
     }
 }

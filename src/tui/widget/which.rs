@@ -99,7 +99,7 @@ mod tests {
         let bindings = (0..count)
             .map(|i| ResolvedBinding {
                 on: KeySequence::Chord(["g".parse().unwrap(), i.to_string().parse().unwrap()]),
-                action: Some(Stub),
+                action: Stub,
                 desc: format!("Custom action {i}"),
             })
             .collect();
@@ -113,13 +113,7 @@ mod tests {
                 }
             })
             .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        crate::tui::buffer_text(&terminal)
     }
 
     #[test]

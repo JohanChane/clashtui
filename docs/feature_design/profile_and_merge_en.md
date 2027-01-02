@@ -8,7 +8,7 @@
 
 ### sing-box: Recursive Deep Merge
 
-sing-box's top-level sections are tightly coupled (for example, overriding `inbounds` must not drop the profile's `route`, `dns`, or `outbounds`). Clashtui implements recursive deep merge internally rather than calling `sing-box merge`, avoiding external CLI version issues and keeping full control over merge semantics.
+sing-box's top-level sections are tightly coupled (for example, overriding `inbounds` must not drop the profile's `route`, `dns`, or `outbounds`). ClashTui implements recursive deep merge internally rather than calling `sing-box merge`, avoiding external CLI version issues and keeping full control over merge semantics.
 
 Merge rules:
 - **Object**: merge recursively. Keys in the override replace matching profile values; keys unique to the profile are kept.
@@ -114,7 +114,7 @@ mihomo:
 Key rules and operations:
 - **File mapping and raw storage**: Each profile maps by name to `profiles/<profile_name>.{yaml | json}`. Renaming is unsupported (delete and re-import instead). Files under `profiles/` stay untouched by options such as `no_pp` and `update_with_proxy`.
 - **Import (File / Url)**: Local paths become `File`; URLs become `Url`.
-- **Update (File / Url / Template)**: `Url` profiles fetch fresh content (routing through the active core's local proxy when `update_with_proxy` is enabled) and only overwrite the local file on HTTP 2xx; referenced network resources (Mihomo `proxy-providers`/`rule-providers`, or sing-box remote `rule_set` and subscription caches) are downloaded in parallel. Updating a sing-box `Template` profile parses fresh subscription nodes into cache and re-expands the template JSON.
+- **Update (File / Url / Template)**: `Url` profiles fetch fresh content (routing through the active core's local proxy when `update_with_proxy` is enabled) and only overwrite the local file after HTTP 2xx download, format validation, and dependent network resource fetches succeed; referenced network resources (Mihomo `proxy-providers`/`rule-providers`, or sing-box remote `rule_set` and subscription caches) are downloaded in parallel, falling back to an existing valid local cache with an explicit `WARN (using cached copy)` notice when a remote fetch fails, or aborting without overwriting the profile when no valid cache exists. Both cores snapshot `clashtui.proxy_provider_groups` into `profiles/<name>` when a template is generated: updating a Mihomo `Template` profile refreshes its provider cache files, while updating a sing-box `Template` profile refreshes subscription caches and re-expands the template JSON.
 - **Select (File / Url / Template)**: Mihomo fetches only missing cached resources instead of re-downloading existing ones, validates the merged config, writes the output atomically, and reloads the core only when running.
 - **Why not update via Clash API**: The API update endpoint returns no result, leaving success status and dependent updates unknown; handling updates directly gives predictable feedback.
 - **Default provider/rule-set paths**: Mihomo providers omitting `path` default to `proxies/<md5 of url>`; pathless sing-box remote `rule_set` entries map to unique format-aware hashed paths to prevent collisions.

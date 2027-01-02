@@ -1,5 +1,6 @@
 use crate::config::database::ProxyProviderGroups;
 use anyhow::Context;
+use indexmap::IndexMap;
 
 use super::{PROXY_GROUPS, PROXY_PROVIDERS, resolve_template_placeholder};
 
@@ -35,8 +36,6 @@ pub(super) fn gen_template(
     tpl: serde_yml::Mapping,
     groups: &ProxyProviderGroups,
 ) -> anyhow::Result<serde_yml::Mapping> {
-    use std::collections::HashMap;
-
     let mut out_parsed_yaml = tpl.clone();
 
     // ## proxy-providers
@@ -86,7 +85,7 @@ pub(super) fn gen_template(
     out_parsed_yaml[PROXY_PROVIDERS] = serde_yml::Value::Mapping(new_proxy_providers);
 
     // ## proxy-groups
-    let mut pg_names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut pg_names: IndexMap<String, Vec<String>> = IndexMap::new();
     let mut new_proxy_groups = serde_yml::Sequence::new();
     let pg_value = if let Some(serde_yml::Value::Sequence(pg_value)) = tpl.get(PROXY_GROUPS) {
         pg_value
@@ -165,54 +164,30 @@ pub(super) fn gen_template(
     };
 
     for the_pg_seq in pg_sequence {
-        if let Some(providers) = the_pg_seq.get("use") {
-            let prov_seq = providers
+        for field in ["use", "proxies"] {
+            let Some(items) = the_pg_seq.get(field) else {
+                continue;
+            };
+            let seq = items
                 .as_sequence()
-                .with_context(|| "`use` field is not a sequence")?;
-            let mut new_providers = Vec::new();
-            for p in prov_seq {
-                let p_str = p
+                .with_context(|| format!("`{field}` field is not a sequence"))?;
+            let mut resolved = Vec::with_capacity(seq.len());
+            for item in seq {
+                let s = item
                     .as_str()
-                    .with_context(|| "Non-string value in `use` list")?;
-                if p_str.starts_with("${") && p_str.ends_with('}') {
-                    new_providers.extend(
-                        resolve_template_placeholder(p_str, &pg_names, groups).with_context(
-                            || format!("Can't resolve placeholder in `use`: {p_str}"),
-                        )?,
+                    .with_context(|| format!("Non-string value in `{field}` list"))?;
+                if s.starts_with("${") && s.ends_with('}') {
+                    resolved.extend(
+                        resolve_template_placeholder(s, &pg_names, groups).with_context(|| {
+                            format!("Can't resolve placeholder in `{field}`: {s}")
+                        })?,
                     );
                 } else {
-                    new_providers.push(p_str.to_string());
+                    resolved.push(s.to_owned());
                 }
             }
-            the_pg_seq["use"] = serde_yml::Value::Sequence(
-                new_providers
-                    .into_iter()
-                    .map(serde_yml::Value::String)
-                    .collect(),
-            );
-        }
-
-        if let Some(serde_yml::Value::Sequence(proxies_list)) = the_pg_seq.get("proxies") {
-            let mut new_groups = Vec::new();
-            for g in proxies_list {
-                let g_str = g
-                    .as_str()
-                    .with_context(|| "Non-string value in `proxies` list")?;
-                if g_str.starts_with("${") && g_str.ends_with('}') {
-                    new_groups.extend(
-                        resolve_template_placeholder(g_str, &pg_names, groups).with_context(
-                            || format!("Can't resolve placeholder in `proxies`: {g_str}"),
-                        )?,
-                    );
-                } else {
-                    new_groups.push(g_str.to_string());
-                }
-            }
-            the_pg_seq["proxies"] = serde_yml::Value::Sequence(
-                new_groups
-                    .into_iter()
-                    .map(serde_yml::Value::String)
-                    .collect(),
+            the_pg_seq[field] = serde_yml::Value::Sequence(
+                resolved.into_iter().map(serde_yml::Value::String).collect(),
             );
         }
     }

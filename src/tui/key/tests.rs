@@ -1,6 +1,5 @@
 use super::*;
 use ratatui::crossterm::event::KeyEvent;
-use serde_yml::Value;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 enum TestAction {
@@ -45,7 +44,7 @@ fn runtime_maps(
     Keymaps::from_bindings([(Scope::Logs, bindings)].into())
 }
 
-type DocList = Vec<(String, String)>;
+pub(in crate::tui) type DocList = Vec<(String, String)>;
 
 fn docs<A>(view: BindingView<'_, A>) -> DocList {
     view.iter()
@@ -53,7 +52,7 @@ fn docs<A>(view: BindingView<'_, A>) -> DocList {
         .collect()
 }
 
-fn hint_rows<A>(view: &ChordView<'_, A>) -> DocList {
+pub(in crate::tui) fn hint_rows<A>(view: &ChordView<'_, A>) -> DocList {
     view.rows()
         .map(|(key, desc)| (key, desc.to_owned()))
         .collect()
@@ -69,7 +68,7 @@ fn resolve(map: &Keymaps<TestAction>, keys: &[&str]) -> Option<TestAction> {
     let mut input = Matcher::new(map);
     let mut result = None;
     for key in keys {
-        result = match input.feed(&key.parse().unwrap(), Scope::Logs, Scope::Logs) {
+        result = match input.feed(&key.parse().unwrap(), Scope::Logs) {
             Match::Execute(action) => Some(action),
             _ => None,
         };
@@ -201,9 +200,9 @@ mod matching {
         assert!(docs.contains(&("g e".into(), "Clear by chord".into())));
 
         let mut input = Matcher::new(&map);
-        input.feed(&"g".parse().unwrap(), Scope::Logs, Scope::Logs);
+        input.feed(&"g".parse().unwrap(), Scope::Logs);
         assert_eq!(
-            input.feed(&"<Esc>".parse().unwrap(), Scope::Logs, Scope::Logs),
+            input.feed(&"<Esc>".parse().unwrap(), Scope::Logs),
             Match::Cancelled
         );
         assert!(input.hints(Scope::Logs).is_none());
@@ -240,51 +239,50 @@ mod matching {
     }
 
     #[test]
-    fn shifted_characters_do_not_replace_or_unbind_plain_defaults() {
-        for (c, plain, shifted) in [
-            ('1', "1", "<S-1>"),
-            ('/', "/", "<S-/>"),
-            ('!', "!", "<S-!>"),
-            ('?', "?", "<S-?>"),
-            (' ', "<Space>", "<S-Space>"),
-            ('é', "é", "<S-é>"),
+    fn printable_non_whitespace_chars_strip_pure_shift_while_preserving_other_modifiers() {
+        for c in ['1', '/', '!', '?', 'é', '中'] {
+            let plain = Key::from(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            let shifted = Key::from(KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT));
+            assert_eq!(
+                shifted, plain,
+                "pure SHIFT on {c:?} must normalize to plain char"
+            );
+        }
+
+        // Whitespace, controls, named keys, and multi-modifier combos preserve SHIFT.
+        for code in [
+            KeyCode::Char(' '),
+            KeyCode::Char('\u{a0}'),
+            KeyCode::Char('\u{2003}'),
+            KeyCode::Char('\0'),
+            KeyCode::Char('\n'),
+            KeyCode::Char('\u{85}'),
+            KeyCode::Enter,
+            KeyCode::Tab,
+            KeyCode::F(1),
+            KeyCode::Left,
+            KeyCode::Char('a'),
         ] {
-            for action in ["Clear", "null"] {
-                let defaults =
-                    DefaultBindings::new().with_keys([(KeyCode::Char(c), TestAction::MoveDown)]);
-                let config =
-                    serde_yml::from_str(&format!("- {{on: '{shifted}', action: {action}}}"))
-                        .unwrap();
-                let map = runtime_maps(config::resolve(defaults, config).unwrap()).unwrap();
-                let mut input = Matcher::new(&map);
-                let plain_event = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-                let shifted_event = KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT);
-                assert_eq!(
-                    input.feed(&plain_event.into(), Scope::Logs, Scope::Logs),
-                    Match::Execute(TestAction::MoveDown),
-                    "{shifted}: {action} must not change {plain}"
-                );
-                let expected = if action == "Clear" {
-                    Match::Execute(TestAction::Clear)
-                } else {
-                    Match::Unmatched
-                };
-                assert_eq!(
-                    input.feed(&shifted_event.into(), Scope::Logs, Scope::Logs),
-                    expected,
-                    "{shifted}: {action}"
-                );
-                let descriptions = docs(map.page_bindings(Scope::Logs));
-                assert!(descriptions.contains(&(plain.into(), "Move down".into())));
-                if action == "Clear" {
-                    assert!(descriptions.contains(&(shifted.into(), "Clear logs".into())));
-                }
-            }
+            let plain = Key::from(KeyEvent::new(code, KeyModifiers::NONE));
+            let shifted = Key::from(KeyEvent::new(code, KeyModifiers::SHIFT));
+            assert_ne!(shifted, plain, "{code:?} must remain distinct under SHIFT");
+        }
+        for extra in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SUPER,
+        ] {
+            let base = Key::from(KeyEvent::new(KeyCode::Char('?'), extra));
+            let with_shift = Key::from(KeyEvent::new(
+                KeyCode::Char('?'),
+                extra | KeyModifiers::SHIFT,
+            ));
+            assert_ne!(with_shift, base);
         }
     }
 
     #[test]
-    fn key_notation_round_trips_and_rejects_bare_bracketed_chars() {
+    fn key_notation_round_trips_and_rejects_invalid_or_redundant_shifted_chars() {
         for text in [
             "j",
             "G",
@@ -307,12 +305,7 @@ mod matching {
             "<C-S-a>",
             "<S-g>",
             "<S-s>",
-            "<S-1>",
-            "<S-/>",
-            "<S-!>",
-            "<S-?>",
             "<S-Space>",
-            "<S-é>",
             "<C-S-1>",
             "<A-S-/>",
             "<D-S-Space>",
@@ -340,6 +333,21 @@ mod matching {
         ] {
             assert!(text.parse::<Key>().is_err(), "accepted {text}");
         }
+        for (shifted, literal) in [
+            ("<S-1>", "1"),
+            ("<S-/>", "/"),
+            ("<S-!>", "!"),
+            ("<S-?>", "?"),
+            ("<S-é>", "é"),
+        ] {
+            let error = shifted.parse::<Key>().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("write `{literal}` directly")),
+                "{shifted}: {error}"
+            );
+        }
         for character in ['S', 'C', 'A', 'D', 'g', '1', '!', '-', '<', '>', ' ', '中'] {
             let text = format!("<{character}>");
             let error = text.parse::<Key>().unwrap_err();
@@ -357,7 +365,7 @@ mod matching {
         let (map, _) = compile("- {on: [g, z], action: Clear, desc: Last}\n- {on: [g, a], action: MoveUp, desc: First}\n- {on: [g, g], action: null}").unwrap();
         let mut input = Matcher::new(&map);
         assert_eq!(
-            input.feed(&"g".parse().unwrap(), Scope::Logs, Scope::Logs),
+            input.feed(&"g".parse().unwrap(), Scope::Logs),
             Match::Pending
         );
         let hints = input.hints(Scope::Logs).unwrap();
@@ -367,89 +375,9 @@ mod matching {
             vec![("a".into(), "First".into()), ("z".into(), "Last".into())]
         );
         assert_eq!(
-            input.feed(&"a".parse().unwrap(), Scope::Logs, Scope::Logs),
+            input.feed(&"a".parse().unwrap(), Scope::Logs),
             Match::Execute(TestAction::MoveUp)
         );
         assert!(input.hints(Scope::Logs).is_none());
-    }
-}
-
-mod windows_input {
-    use super::*;
-
-    #[test]
-    fn generated_characters_fall_back_only_for_native_windows_input() {
-        for c in ['?', '!', '1', '/', 'é', '中'] {
-            let defaults =
-                DefaultBindings::new().with_keys([(KeyCode::Char(c), TestAction::Clear)]);
-            let maps = runtime_maps(config::resolve(defaults, Value::Null).unwrap()).unwrap();
-            let event = KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT);
-            let key = Key::from(event);
-            for policy in [InputPolicy::Exact, InputPolicy::WindowsNative] {
-                let mut input = Matcher::with_policy(&maps, policy);
-                let expected = match policy {
-                    InputPolicy::Exact => Match::Unmatched,
-                    InputPolicy::WindowsNative => Match::Execute(TestAction::Clear),
-                };
-                assert_eq!(input.feed(&key, Scope::Logs, Scope::Logs), expected, "{c}");
-                assert_eq!(key, Key::from(event), "fallback must not rewrite the event");
-                assert_eq!(
-                    input.feed(&Key::from_code(KeyCode::Char(c)), Scope::Logs, Scope::Logs),
-                    Match::Execute(TestAction::Clear)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn whitespace_controls_named_keys_and_modified_combinations_stay_exact() {
-        for code in [
-            KeyCode::Char(' '),
-            KeyCode::Char('\u{a0}'),
-            KeyCode::Char('\u{2003}'),
-            KeyCode::Char('\0'),
-            KeyCode::Char('\n'),
-            KeyCode::Char('\u{85}'),
-            KeyCode::Enter,
-            KeyCode::Tab,
-            KeyCode::F(1),
-            KeyCode::Left,
-            KeyCode::Char('a'),
-        ] {
-            let defaults = DefaultBindings::new().with_keys([(code, TestAction::Clear)]);
-            let maps = runtime_maps(config::resolve(defaults, Value::Null).unwrap()).unwrap();
-            let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-            assert_eq!(
-                input.feed(
-                    &KeyEvent::new(code, KeyModifiers::SHIFT).into(),
-                    Scope::Logs,
-                    Scope::Logs
-                ),
-                Match::Unmatched,
-                "{code:?}"
-            );
-        }
-        for extra in [
-            KeyModifiers::CONTROL,
-            KeyModifiers::ALT,
-            KeyModifiers::SUPER,
-        ] {
-            let base = Key::from(KeyEvent::new(KeyCode::Char('?'), extra));
-            let defaults = DefaultBindings::new().with_keys([(base, TestAction::Clear)]);
-            let maps = runtime_maps(config::resolve(defaults, Value::Null).unwrap()).unwrap();
-            let mut input = Matcher::with_policy(&maps, InputPolicy::WindowsNative);
-            assert_eq!(
-                input.feed(
-                    &KeyEvent::new(KeyCode::Char('?'), extra | KeyModifiers::SHIFT).into(),
-                    Scope::Logs,
-                    Scope::Logs
-                ),
-                Match::Unmatched
-            );
-            assert_eq!(
-                input.feed(&base, Scope::Logs, Scope::Logs),
-                Match::Execute(TestAction::Clear)
-            );
-        }
     }
 }

@@ -1,8 +1,8 @@
-# Clashtui Feature Design
+# ClashTui Feature Design
 
 [中文](README_ZH.md)
 
-This directory documents Clashtui's key feature designs so developers can quickly grasp the core design ideas.
+This directory documents ClashTui's key feature designs so developers can quickly grasp the core design ideas.
 
 Reading and writing notes:
 - **Focus on key design**: Capture core mechanisms and design rationale without redundant prose or code-level implementation details (see [Framework Docs](../framework/README.md) for module responsibilities and runtime flows).

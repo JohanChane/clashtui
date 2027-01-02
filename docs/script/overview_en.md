@@ -1,6 +1,6 @@
 # Scripts Quick Start
 
-Clashtui delegates core service control, clipboard copying, file editing, and directory opening to `scripts.json` in your config directory. Edit this file to switch to your preferred tools or add custom menu actions.
+ClashTui delegates core service control, clipboard copying, file editing, and directory opening to `scripts.json` in your config directory. Edit this file to switch to your preferred tools or add custom menu actions.
 
 ## Guide Navigation
 
@@ -24,7 +24,7 @@ Default config root (`CONFIG_ROOT`) locations:
 - **Linux / macOS**: `~/.config/clashtui` by default (overridable via `--config-dir`, `CLASHTUI_CONFIG_DIR`, or a portable `data/` directory beside the executable)
 - **Windows**: `%APPDATA%\clashtui` by default
 
-Pressing `<C-g> c` in Clashtui opens the **active core's data directory** (`CONFIG_ROOT/<core>`, i.e. `CONFIG_ROOT/mihomo` or `CONFIG_ROOT/sing-box`); `CONFIG_ROOT` is its parent directory.
+Pressing `<C-g> c` in ClashTui opens the **active core's data directory** (`CONFIG_ROOT/<core>`, i.e. `CONFIG_ROOT/mihomo` or `CONFIG_ROOT/sing-box`); `CONFIG_ROOT` is its parent directory.
 
 Script-related directory layout:
 
@@ -53,34 +53,14 @@ CONFIG_ROOT/
 ## Applying Changes
 
 1. Edit and save `CONFIG_ROOT/scripts.json`.
-2. **Restart Clashtui**: the TUI loads and validates `scripts.json` once at startup. (CLI `clashtui service` and profile-applying commands `clashtui profile select --name` / `clashtui profile update` reload `scripts.json` on each invocation.)
+2. **Restart ClashTui**: the TUI loads and validates `scripts.json` once at startup. CLI `clashtui service` and profile-applying commands (`clashtui profile select --name` / `clashtui profile update`) reload `scripts.json` on each invocation.
 
 Runtime and validation rules:
-- Clashtui only reads `scripts.json` and script files; it never generates or overwrites your edits at runtime.
-- `scripts.json` (including `status_core` actions covering both `mihomo` and `sing-box`) is **required** to start the TUI, run `clashtui service` (except `restart --soft`), or apply an active profile (`clashtui profile select --name`, or `clashtui profile update` targeting the active profile); missing or malformed files cause an immediate exit with an error. Only `clashtui mode`, `clashtui profile list`, argument-less `clashtui profile select` (printing the active profile name), and updating a non-active profile skip reading `scripts.json`.
-- The UI runs at most one script action at a time. Non-interactive commands run in the background without freezing the UI; if you trigger an action while an automatic background status poll is running, Clashtui cancels the status poll and runs your action first.
+- ClashTui only reads `scripts.json` and script files; it never generates or overwrites your edits at runtime.
+- `scripts.json` (with `status_core` covering both `mihomo` and `sing-box`) is **required** to start the TUI, run `clashtui service` (except `restart --soft`), or apply an active profile (`clashtui profile select --name` and `clashtui profile update` targeting the active profile); missing or invalid files exit immediately with an error. `clashtui mode`, `clashtui profile list`, bare `clashtui profile select`, and updates to non-active profiles skip loading `scripts.json`.
+- The UI runs at most one script action at a time. Non-interactive commands run in the background without freezing the UI; triggering an action preempts any in-flight background status poll.
 
-## Installation, Reinstallation, and Manual Setup
+## Installation and Manual Setup
 
-### Using the Installer
-
-The installer detects your OS service manager (`systemd` or `OpenRC` on Linux, `launchd` on macOS, `NSSM` on Windows), installs only the matching scripts, and generates `scripts.json`:
-- Passing `--is-user` on Linux / macOS configures user-level services (`user`); omitting it configures system-level services (`system`).
-- Re-running the installer or passing `--upgrade` preserves existing `scripts.json` and `config.yaml` by default, updating only bundled files under `scripts/` (backing up modified files as `.bak.N` first) while keeping your other custom files. Pass `--reset-config` (`-ResetConfig` on Windows) to reset configs to installer defaults.
-
-### Manual Setup or Restoring Missing Files
-
-If you deploy binaries manually without the installer, copy the required files from `contrib/scripts/` in the source repository in two steps:
-
-1. **Copy script files into matching subdirectories under `CONFIG_ROOT/scripts/`**:
-   - Shared library (Linux / macOS): copy `contrib/scripts/lib/clashtui.sh` to `CONFIG_ROOT/scripts/lib/`
-   - Service scripts: copy your platform's directory from `contrib/scripts/coresrvctrl/` (for example, `systemd/service.sh`; on Windows, copy `windows/service.ps1` and `windows/sysproxy.ps1`)
-   - Clipboard script: copy `contrib/scripts/clipboard/copy.sh` (Unix) or `copy.ps1` (Windows) to `CONFIG_ROOT/scripts/clipboard/`
-   - File opener script: copy `contrib/scripts/files/open.sh` (Unix) or `open.ps1` (Windows) to `CONFIG_ROOT/scripts/files/`
-   - Make entrypoint scripts executable on Linux / macOS: `chmod 755 CONFIG_ROOT/scripts/coresrvctrl/*/service.sh CONFIG_ROOT/scripts/clipboard/copy.sh CONFIG_ROOT/scripts/files/open.sh`
-2. **Generate `CONFIG_ROOT/scripts.json`**:
-   - **Windows**: copy `contrib/scripts/windows.json` directly to `CONFIG_ROOT/scripts.json`.
-   - **Linux / macOS**: copy `contrib/scripts/unix.json` to `CONFIG_ROOT/scripts.json` and replace two template placeholders:
-     - Replace every `${backend}` with your service manager (`systemd`, `openrc`, or `launchd`).
-     - Replace every `"${scope}"` with `"system"` or `"user"`.
-     - Note: `${backend}` and `${scope}` are install-time template placeholders unrecognized by Clashtui at runtime. Leave `${root}`, `${service_name}`, `${path}`, and other runtime variables untouched.
+- **Installer & upgrades**: `install` / `install.ps1` detects your OS service manager (`systemd`, `openrc`, `launchd`, or `nssm`), installs the matching scripts, and generates `scripts.json` (`--is-user` on Unix sets `"user"` scope; default is `"system"`). Upgrades update bundled `scripts/*` (backing up modified files as `.bak.N`) while preserving `scripts.json` unless `--reset-config` / `-ResetConfig` is passed; see [Config Preservation and Reset](../getting_started_en.md#config-preservation-and-reset).
+- **Manual setup**: Copy your platform's files from `contrib/scripts/` into `CONFIG_ROOT/scripts/` (`lib/clashtui.sh`, `coresrvctrl/<backend>/service.sh`, `clipboard/copy.sh`, `files/open.sh` with `chmod 755` on entrypoint `.sh` files on Unix; `coresrvctrl/windows/{service,sysproxy}.ps1`, `clipboard/copy.ps1`, `files/open.ps1` on Windows). Then copy `contrib/scripts/windows.json` to `CONFIG_ROOT/scripts.json` on Windows, or copy `contrib/scripts/unix.json` on Unix and replace install-time placeholders `${backend}` (`systemd` / `openrc` / `launchd`) and `"${scope}"` (`"system"` / `"user"`), leaving runtime variables (`${root}`, `${service_name}`, `${path}`, etc.) untouched; see [Manual Installation](../install_manually_en.md#3-populate-configclashtui-and-initial-core-configs).

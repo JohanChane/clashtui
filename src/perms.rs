@@ -1,17 +1,30 @@
-//! Startup permission checks and interactive `sudo` repair for Unix core config directories.
+//! On-demand targeted Unix group permission diagnostics and `sudo` repair for core config writes.
 
-#[cfg(unix)]
-use {
-    anyhow::Result,
-    nix::unistd::{Gid, Group},
-    std::{
-        os::unix::fs::{MetadataExt, PermissionsExt},
-        path::{Path, PathBuf},
-    },
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
+
+use crate::command::{CommandResult, CommandSpec, Input, ProcessOutput, ProcessOutputMode};
 
 #[cfg(unix)]
 const SUDO_BATCH_SIZE: usize = 256;
+
+pub fn is_permission_denied(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|ioe| ioe.kind() == std::io::ErrorKind::PermissionDenied)
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RepairPlan {
+    pub config_dir: PathBuf,
+    pub group_name: String,
+    pub commands: Vec<Vec<OsString>>,
+}
 
 #[cfg(unix)]
 fn confirm_repair(input: &str) -> bool {
@@ -19,376 +32,375 @@ fn confirm_repair(input: &str) -> bool {
 }
 
 #[cfg(unix)]
-pub fn check_startup_perms() {
-    use std::io::IsTerminal;
+fn group_label(gid: u32) -> String {
+    use nix::unistd::{Gid, Group};
+    Group::from_gid(Gid::from_raw(gid))
+        .ok()
+        .flatten()
+        .map_or_else(|| gid.to_string(), |g| g.name)
+}
 
-    if !std::io::stdin().is_terminal() {
-        return;
+#[cfg(any(target_vendor = "apple", all(test, unix)))]
+fn parse_id_g_output(output: &str, gid: u32) -> bool {
+    output
+        .split_whitespace()
+        .filter_map(|tok| tok.parse::<u32>().ok())
+        .any(|g| g == gid)
+}
+
+#[cfg(unix)]
+fn current_user_in_gid(gid: u32) -> bool {
+    use nix::unistd::{getegid, geteuid};
+    if geteuid().is_root() || getegid().as_raw() == gid {
+        return true;
     }
-
-    for core in crate::config::CoreType::ALL {
-        let dir = &crate::config::CONFIG.cfg_file.section(core).core.config_dir;
-        if dir.as_os_str().is_empty() || !dir.exists() || has_write_access(dir) {
-            continue;
-        }
-
-        if out!(
-            "File permissions in '{}' need repair. Fix now? [Y/n] ",
-            dir.display()
-        )
-        .is_err()
-        {
-            return;
-        }
-        let mut input = String::new();
-        match std::io::stdin().read_line(&mut input) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-
-        if !confirm_repair(&input) {
-            continue;
-        }
-
-        let Some(group) = get_dir_group_name(dir) else {
-            continue;
-        };
-
-        if let Err(e) = (|| -> Result<()> {
-            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let _signals = crate::command::signal_scope(cancel.clone())?;
-            repair_file_permissions(dir, &group, &cancel)
-        })() {
-            let _ = errln!("Error: {}", crate::command::format_error(&e));
-            if out!("Press Enter to continue...").is_err() {
-                return;
-            }
-            let _ = std::io::stdin().read_line(&mut String::new());
-        }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        nix::unistd::getgroups().is_ok_and(|groups| groups.iter().any(|g| g.as_raw() == gid))
     }
+    #[cfg(target_vendor = "apple")]
+    {
+        std::process::Command::new("/usr/bin/id")
+            .arg("-G")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| parse_id_g_output(&String::from_utf8_lossy(&out.stdout), gid))
+    }
+}
+
+#[cfg(unix)]
+pub fn plan_targeted_repair(
+    config_dir: &Path,
+    targets: &[PathBuf],
+) -> anyhow::Result<Option<RepairPlan>> {
+    build_targeted_repair_plan(config_dir, targets, current_user_in_gid)
 }
 
 #[cfg(not(unix))]
-pub fn check_startup_perms() {}
-
-/// Check the effective user's real access, independent of the service scope.
-#[cfg(unix)]
-fn has_write_access(path: &Path) -> bool {
-    use nix::{
-        fcntl::{AT_FDCWD, AtFlags},
-        unistd::{AccessFlags, faccessat},
-    };
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    let symlink = metadata.is_symlink();
-    let metadata = if symlink {
-        let Ok(target) = std::fs::metadata(path) else {
-            return false;
-        };
-        target
-    } else {
-        metadata
-    };
-    let mut mode = AccessFlags::R_OK | AccessFlags::W_OK;
-    if metadata.is_dir() {
-        mode |= AccessFlags::X_OK;
-    }
-    if faccessat(AT_FDCWD, path, mode, AtFlags::AT_EACCESS).is_err() {
-        return false;
-    }
-    if metadata.is_dir() && !symlink {
-        let Ok(entries) = std::fs::read_dir(path) else {
-            return false;
-        };
-        entries
-            .into_iter()
-            .all(|entry| entry.is_ok_and(|entry| has_write_access(&entry.path())))
-    } else {
-        true
-    }
+pub fn plan_targeted_repair(
+    _config_dir: &Path,
+    _targets: &[PathBuf],
+) -> anyhow::Result<Option<RepairPlan>> {
+    Ok(None)
 }
 
 #[cfg(unix)]
-fn collect_non_symlink_entries(dir: &Path, out: &mut Vec<(PathBuf, std::fs::Metadata)>) {
-    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
-        return;
+fn build_targeted_repair_plan(
+    config_dir: &Path,
+    targets: &[PathBuf],
+    in_gid: impl FnOnce(u32) -> bool,
+) -> anyhow::Result<Option<RepairPlan>> {
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    if config_dir.as_os_str().is_empty() || !config_dir.exists() {
+        return Ok(None);
+    }
+    let Ok(dir_meta) = std::fs::symlink_metadata(config_dir) else {
+        return Ok(None);
     };
-    if dir_meta.file_type().is_symlink() {
-        return;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Ok(None);
     }
 
-    if dir_meta.is_dir()
-        && let Ok(entries) = std::fs::read_dir(dir)
-    {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
+    let dir_gid = dir_meta.gid();
+    let group_name = group_label(dir_gid);
+    if !in_gid(dir_gid) {
+        anyhow::bail!(
+            "Permission denied in '{}': current user is not in group '{}' (re-login if recently added, or check directory group ownership)",
+            config_dir.display(),
+            group_name
+        );
+    }
+
+    let mut dirs = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    dirs.insert(config_dir.to_path_buf());
+
+    for target in targets {
+        if !target.starts_with(config_dir) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(target) {
             if meta.file_type().is_symlink() {
                 continue;
             }
             if meta.is_dir() {
-                collect_non_symlink_entries(&path, out);
-            } else {
-                out.push((path, meta));
+                dirs.insert(target.clone());
+            } else if meta.is_file() {
+                files.insert(target.clone());
             }
+        }
+        let mut cursor = target.parent();
+        while let Some(anc) = cursor {
+            if !anc.starts_with(config_dir) {
+                break;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(anc) {
+                if meta.file_type().is_symlink() {
+                    break;
+                }
+                if meta.is_dir() {
+                    dirs.insert(anc.to_path_buf());
+                }
+            }
+            if anc == config_dir {
+                break;
+            }
+            cursor = anc.parent();
         }
     }
 
-    out.push((dir.to_path_buf(), dir_meta));
-}
+    let mut chown_paths = Vec::new();
+    let mut chmod_dirs = Vec::new();
+    let mut chmod_files = Vec::new();
 
-#[cfg(unix)]
-fn find_files_not_group_writable(dir: &Path) -> Vec<PathBuf> {
-    let mut entries = Vec::new();
-    collect_non_symlink_entries(dir, &mut entries);
-    entries
-        .into_iter()
-        .filter(|(_, meta)| meta.permissions().mode() & 0o0020 == 0)
-        .map(|(path, _)| path)
-        .collect()
-}
+    for dir in dirs {
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if meta.gid() != dir_gid {
+            chown_paths.push(dir.clone());
+        }
+        if meta.permissions().mode() & 0o2070 != 0o2070 {
+            chmod_dirs.push(dir);
+        }
+    }
 
-#[cfg(unix)]
-fn find_files_not_in_group(dir: &Path, group_name: &str) -> Vec<PathBuf> {
-    let mut entries = Vec::new();
-    collect_non_symlink_entries(dir, &mut entries);
-    entries
-        .into_iter()
-        .filter(|(_, meta)| {
-            Group::from_gid(Gid::from_raw(meta.gid()))
-                .ok()
-                .flatten()
-                .is_some_and(|group| group.name != group_name)
-        })
-        .map(|(path, _)| path)
-        .collect()
-}
+    for file in files {
+        let Ok(meta) = std::fs::symlink_metadata(&file) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        if meta.gid() != dir_gid {
+            chown_paths.push(file.clone());
+        }
+        if meta.permissions().mode() & 0o0060 != 0o0060 {
+            chmod_files.push(file);
+        }
+    }
 
-#[cfg(unix)]
-fn get_dir_group_name(dir: &Path) -> Option<String> {
-    let metadata = std::fs::metadata(dir).ok()?;
-    Group::from_gid(Gid::from_raw(metadata.gid()))
-        .ok()
-        .flatten()
-        .map(|g| g.name)
-}
-
-#[cfg(unix)]
-fn repair_sudo_commands(dir: &Path, group_name: &str) -> Vec<Vec<std::ffi::OsString>> {
     // POSIX/BSD chmod and chown stop option parsing at the first operand, so `--`
     // must precede the mode or owner/group rather than appear before the path.
-    let mut commands = vec![vec![
-        "--".into(),
-        "chmod".into(),
-        "--".into(),
-        "g+s".into(),
-        dir.into(),
-    ]];
-    let not_in_group = find_files_not_in_group(dir, group_name);
-    for chunk in not_in_group.chunks(SUDO_BATCH_SIZE) {
-        let mut args = Vec::with_capacity(4 + chunk.len());
-        args.extend([
-            "--".into(),
-            "chown".into(),
-            "--".into(),
-            format!(":{group_name}").into(),
-        ]);
-        args.extend(chunk.iter().map(|path| path.as_os_str().to_os_string()));
-        commands.push(args);
+    let mut commands = Vec::new();
+    append_batched_commands(
+        &mut commands,
+        "chown",
+        &format!(":{group_name}"),
+        &chown_paths,
+    );
+    append_batched_commands(&mut commands, "chmod", "g+rwXs", &chmod_dirs);
+    append_batched_commands(&mut commands, "chmod", "g+rw", &chmod_files);
+
+    if commands.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(RepairPlan {
+            config_dir: config_dir.to_path_buf(),
+            group_name,
+            commands,
+        }))
     }
-    let not_group_writable = find_files_not_group_writable(dir);
-    for chunk in not_group_writable.chunks(SUDO_BATCH_SIZE) {
-        let mut args = Vec::with_capacity(4 + chunk.len());
-        args.extend(["--".into(), "chmod".into(), "--".into(), "g+w".into()]);
-        args.extend(chunk.iter().map(|path| path.as_os_str().to_os_string()));
-        commands.push(args);
-    }
-    commands
 }
 
 #[cfg(unix)]
-fn repair_file_permissions(
-    dir: &Path,
-    group_name: &str,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<()> {
-    for args in repair_sudo_commands(dir, group_name) {
-        let status = crate::command::inherit(std::ffi::OsStr::new("sudo"), &args, cancel)?;
-        let _ = outln!("Command exited: {status}");
-        anyhow::ensure!(status.success(), "sudo failed: {status}");
+fn append_batched_commands(
+    out: &mut Vec<Vec<OsString>>,
+    tool: &str,
+    spec: &str,
+    paths: &[PathBuf],
+) {
+    for chunk in paths.chunks(SUDO_BATCH_SIZE) {
+        let mut args = Vec::with_capacity(4 + chunk.len());
+        args.extend(["--".into(), tool.into(), "--".into(), spec.into()]);
+        args.extend(chunk.iter().map(|p| p.as_os_str().to_os_string()));
+        out.push(args);
     }
-    Ok(())
+}
+
+pub fn execute_repair_plan(plan: &RepairPlan, cancel: &AtomicBool) -> CommandResult<ProcessOutput> {
+    let mut last_output = None;
+    for args in &plan.commands {
+        let spec = CommandSpec::new("sudo", args.iter().cloned())
+            .stdin(Input::Inherit)
+            .output(ProcessOutputMode::Inherit);
+        let output = crate::command::run(spec, cancel)?;
+        if !output.status.success() {
+            let _ = outln!("Command exited: {}", output.status);
+            return Ok(output);
+        }
+        last_output = Some(output);
+    }
+    Ok(last_output.expect("RepairPlan always contains at least one command"))
+}
+
+/// On CLI `PermissionDenied`, diagnose group membership or interactively prompt once for `sudo`
+/// repair of the exact blocked paths. Returns `Ok(true)` when repair succeeded and caller should retry.
+pub fn try_repair_cli(
+    config_dir: &Path,
+    targets: &[PathBuf],
+    err: anyhow::Error,
+) -> anyhow::Result<bool> {
+    if !is_permission_denied(&err) {
+        return Err(err);
+    }
+    let Some(plan) = plan_targeted_repair(config_dir, targets)? else {
+        return Err(err);
+    };
+    #[cfg(unix)]
+    {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return Err(err);
+        }
+        if out!(
+            "File permissions in '{}' blocked writing. Repair group permissions with sudo now? [Y/n] ",
+            plan.config_dir.display()
+        )
+        .is_err()
+        {
+            return Err(err);
+        }
+        let mut input = String::new();
+        match std::io::stdin().read_line(&mut input) {
+            Ok(0) | Err(_) => return Err(err),
+            Ok(_) => {}
+        }
+        if !confirm_repair(&input) {
+            return Err(err);
+        }
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let _signals = crate::command::signal_scope(cancel.clone())?;
+        let output = execute_repair_plan(&plan, &cancel)?;
+        anyhow::ensure!(output.status.success(), "sudo failed: {}", output.status);
+        Ok(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = plan;
+        Err(err)
+    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn test_find_files_not_group_writable_all_writable() {
-        let dir = TempDir::new("clashtui-perms");
-        let file = dir.join("foo.txt");
-        std::fs::write(&file, "bar").unwrap();
-        let mut perms = std::fs::metadata(&file).unwrap().permissions();
-        perms.set_mode(0o0660);
-        std::fs::set_permissions(&file, perms).unwrap();
-
-        let result = find_files_not_group_writable(&dir);
-        assert!(
-            !result.contains(&file),
-            "file with group-write should not be in result: {result:?}"
-        );
-    }
-
-    #[test]
-    fn test_find_files_not_group_writable_nested() {
-        let dir = TempDir::new("clashtui-perms");
-
-        let sub = dir.join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        let file1 = dir.join("a.txt");
-        let file2 = sub.join("b.txt");
-        std::fs::write(&file1, "a").unwrap();
-        std::fs::write(&file2, "b").unwrap();
-
-        for p in [&file1, &file2] {
-            let mut perms = std::fs::metadata(p).unwrap().permissions();
-            perms.set_mode(0o0644);
-            std::fs::set_permissions(p, perms).unwrap();
-        }
-
-        let result = find_files_not_group_writable(&dir);
-        assert!(
-            result.contains(&file1),
-            "file1 should be in result: {result:?}"
-        );
-        assert!(
-            result.contains(&file2),
-            "file2 should be in result: {result:?}"
-        );
-    }
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
     fn confirm_repair_defaults_to_yes_and_accepts_yes_variants() {
-        assert!(confirm_repair(""));
-        assert!(confirm_repair("\n"));
-        assert!(confirm_repair("  \r\n"));
-        assert!(confirm_repair("y"));
-        assert!(confirm_repair("Y\n"));
-        assert!(confirm_repair("yes"));
-        assert!(confirm_repair("YES"));
-        assert!(!confirm_repair("n"));
-        assert!(!confirm_repair("no"));
-        assert!(!confirm_repair("maybe"));
-    }
-
-    #[test]
-    fn repair_skips_symlinks_and_batches_paths() {
-        use std::os::unix::fs::symlink;
-
-        let dir = TempDir::new("clashtui-perms");
-        let outside = TempDir::new("clashtui-perms");
-        let outside_file = outside.join("secret.txt");
-        std::fs::write(&outside_file, "outside").unwrap();
-        let mut perms = std::fs::metadata(&outside_file).unwrap().permissions();
-        perms.set_mode(0o0600);
-        std::fs::set_permissions(&outside_file, perms).unwrap();
-
-        let file1 = dir.join("a.txt");
-        let file2 = dir.join("b.txt");
-        for p in [&file1, &file2] {
-            std::fs::write(p, "data").unwrap();
-            let mut p_perms = std::fs::metadata(p).unwrap().permissions();
-            p_perms.set_mode(0o0644);
-            std::fs::set_permissions(p, p_perms).unwrap();
+        for yes in ["", "\n", "  \r\n", "y", "Y\n", "yes", "YES"] {
+            assert!(confirm_repair(yes), "expected true for {yes:?}");
         }
-        let file_link = dir.join("link_file");
-        let dir_link = dir.join("link_dir");
-        symlink(&outside_file, &file_link).unwrap();
-        symlink(&outside, &dir_link).unwrap();
-
-        let not_writable = find_files_not_group_writable(&dir);
-        assert!(not_writable.contains(&file1));
-        assert!(not_writable.contains(&file2));
-        assert!(!not_writable.contains(&file_link));
-        assert!(!not_writable.contains(&dir_link));
-        assert!(!not_writable.contains(&outside_file));
-
-        let commands = repair_sudo_commands(&dir, "nonexistent_group_for_arg_check");
-        let chown_cmds: Vec<_> = commands
-            .iter()
-            .filter(|args| args.get(1).is_some_and(|p| p == "chown"))
-            .collect();
-        let chmod_gw_cmds: Vec<_> = commands
-            .iter()
-            .filter(|args| {
-                args.get(1).is_some_and(|p| p == "chmod") && args.get(3).is_some_and(|m| m == "g+w")
-            })
-            .collect();
-        assert_eq!(chown_cmds.len(), 1, "expected single batched chown");
-        assert_eq!(chmod_gw_cmds.len(), 1, "expected single batched chmod g+w");
-        assert!(chown_cmds[0][4..].contains(&file1.as_os_str().to_os_string()));
-        assert!(chown_cmds[0][4..].contains(&file2.as_os_str().to_os_string()));
-        assert!(chmod_gw_cmds[0][4..].contains(&file1.as_os_str().to_os_string()));
-        assert!(chmod_gw_cmds[0][4..].contains(&file2.as_os_str().to_os_string()));
+        for no in ["n", "no", "maybe"] {
+            assert!(!confirm_repair(no), "expected false for {no:?}");
+        }
     }
 
     #[test]
-    fn repair_commands_place_option_terminator_before_mode_and_work_with_host_chmod() {
-        let dir = TempDir::new("clashtui-perms");
-        let file = dir.join("cache.db");
-        std::fs::write(&file, "db").unwrap();
-        let mut perms = std::fs::metadata(&file).unwrap().permissions();
-        perms.set_mode(0o0644);
-        std::fs::set_permissions(&file, perms).unwrap();
+    fn targeted_plan_rejects_when_user_not_in_dir_group() {
+        let dir = TempDir::new("clashtui-perms-group");
+        let target = dir.join("config.yaml");
+        let err = build_targeted_repair_plan(&dir, &[target], |_| false).unwrap_err();
+        assert!(
+            err.to_string().contains("current user is not in group"),
+            "{err}"
+        );
+    }
 
-        let commands = repair_sudo_commands(&dir, "nonexistent_group_for_arg_check");
+    #[test]
+    fn targeted_plan_repairs_only_ancestor_dirs_and_targets_ignoring_unrelated_files_and_symlinks()
+    {
+        let dir = TempDir::new("clashtui-perms-target");
+        let outside = TempDir::new("clashtui-perms-outside");
+        let outside_file = outside.join("secret.txt");
+        std::fs::write(&outside_file, "secret").unwrap();
+        std::fs::set_permissions(&outside_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Unrelated 0600 cache.db inside config_dir must NEVER be touched.
+        let cache_db = dir.join("cache.db");
+        std::fs::write(&cache_db, "bolt").unwrap();
+        std::fs::set_permissions(&cache_db, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let proxies_dir = dir.join("proxies");
+        std::fs::create_dir(&proxies_dir).unwrap();
+        std::fs::set_permissions(&proxies_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pvd = proxies_dir.join("p1.yaml");
+        std::fs::write(&pvd, "proxies: []\n").unwrap();
+        std::fs::set_permissions(&pvd, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let link = dir.join("link.yaml");
+        symlink(&outside_file, &link).unwrap();
+
+        let plan = build_targeted_repair_plan(&dir, &[pvd.clone(), link.clone()], |_| true)
+            .unwrap()
+            .expect("expected repair plan");
+
+        let dir_cmd = plan
+            .commands
+            .iter()
+            .find(|c| {
+                c.get(1).is_some_and(|t| t == "chmod") && c.get(3).is_some_and(|m| m == "g+rwXs")
+            })
+            .expect("expected dir chmod g+rwXs");
+        assert_eq!(dir_cmd[0], "--");
+        assert_eq!(dir_cmd[2], "--");
+        assert!(dir_cmd[4..].contains(&dir.as_os_str().to_os_string()));
+        assert!(dir_cmd[4..].contains(&proxies_dir.as_os_str().to_os_string()));
+
+        let file_cmd = plan
+            .commands
+            .iter()
+            .find(|c| {
+                c.get(1).is_some_and(|t| t == "chmod") && c.get(3).is_some_and(|m| m == "g+rw")
+            })
+            .expect("expected file chmod g+rw");
+        assert_eq!(file_cmd[4..], [pvd.as_os_str().to_os_string()]);
+        assert!(!file_cmd[4..].contains(&cache_db.as_os_str().to_os_string()));
+        assert!(!file_cmd[4..].contains(&link.as_os_str().to_os_string()));
+
+        // Execute the generated host chmod commands to verify BSD/GNU compatibility.
+        for cmd in &plan.commands {
+            if cmd[1] == "chmod" {
+                let status = std::process::Command::new(&cmd[1])
+                    .args(&cmd[2..])
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+        }
         assert_eq!(
-            commands[0],
-            vec![
-                std::ffi::OsString::from("--"),
-                "chmod".into(),
-                "--".into(),
-                "g+s".into(),
-                dir.as_os_str().to_os_string(),
-            ]
+            std::fs::metadata(&proxies_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o2070,
+            0o2070
         );
-        let chown_cmd = commands
-            .iter()
-            .find(|args| {
-                args.get(1).is_some_and(|p| p == "chown")
-                    && args[4..].contains(&file.as_os_str().to_os_string())
-            })
-            .expect("expected chown for mismatched group");
-        assert_eq!(chown_cmd[0], "--");
-        assert_eq!(chown_cmd[1], "chown");
-        assert_eq!(chown_cmd[2], "--");
-        assert_eq!(chown_cmd[3], ":nonexistent_group_for_arg_check");
-
-        let chmod_cmd = commands
-            .iter()
-            .find(|args| {
-                args.get(1).is_some_and(|p| p == "chmod")
-                    && args.get(3).is_some_and(|m| m == "g+w")
-                    && args[4..].contains(&file.as_os_str().to_os_string())
-            })
-            .expect("expected chmod g+w for non-group-writable file");
-        assert_eq!(chmod_cmd[2], "--");
-        assert_eq!(chmod_cmd[3], "g+w");
-
-        let status = std::process::Command::new(&chmod_cmd[1])
-            .args(&chmod_cmd[2..])
-            .status()
-            .unwrap();
-        assert!(status.success(), "host chmod failed: {status}");
-        assert_ne!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o0020,
-            0
+        assert_eq!(
+            std::fs::metadata(&pvd).unwrap().permissions().mode() & 0o0060,
+            0o0060
         );
+        // cache.db stayed 0600 untouched!
+        assert_eq!(
+            std::fs::metadata(&cache_db).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn parse_id_g_matches_exact_numeric_gids() {
+        assert!(parse_id_g_output("20 12 61 79 80 81\n", 80));
+        assert!(!parse_id_g_output("20 12 61 79 800\n", 80));
+        assert!(!parse_id_g_output("", 80));
     }
 }

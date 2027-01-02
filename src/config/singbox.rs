@@ -71,9 +71,9 @@ struct InboundsOnly {
 #[derive(Default, Deserialize)]
 struct RawClashApi {
     #[serde(default)]
-    external_controller: LenientString,
+    external_controller: Option<String>,
     #[serde(default)]
-    secret: LenientString,
+    secret: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -112,8 +112,8 @@ impl SingboxOverride {
         let mut raw_controller = None;
         let mut secret = None;
         if let Some(clash_api) = self.experimental.and_then(|e| e.clash_api) {
-            raw_controller = clash_api.external_controller.into_non_empty();
-            secret = clash_api.secret.into_non_empty();
+            raw_controller = non_empty_trimmed(clash_api.external_controller);
+            secret = non_empty_trimmed(clash_api.secret);
         }
         let controller =
             normalize_controller_url(raw_controller.as_deref().unwrap_or(DEFAULT_CONTROLLER));
@@ -128,138 +128,70 @@ impl SingboxOverride {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum LenientString {
-    Str(String),
-    Other(serde::de::IgnoredAny),
-}
-
-impl Default for LenientString {
-    fn default() -> Self {
-        Self::Other(serde::de::IgnoredAny)
-    }
-}
-
-impl LenientString {
-    fn into_non_empty(self) -> Option<String> {
-        match self {
-            Self::Str(s) => {
-                let trimmed = s.trim();
-                if trimmed.is_empty() {
-                    None
-                } else if trimmed.len() == s.len() {
-                    Some(s)
-                } else {
-                    Some(trimmed.to_owned())
-                }
-            }
-            Self::Other(_) => None,
-        }
+fn non_empty_trimmed(raw: Option<String>) -> Option<String> {
+    let s = raw?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.len() == s.len() {
+        Some(s)
+    } else {
+        Some(trimmed.to_owned())
     }
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum LenientU64 {
-    Num(u64),
-    Other(serde::de::IgnoredAny),
-}
-
-impl Default for LenientU64 {
-    fn default() -> Self {
-        Self::Other(serde::de::IgnoredAny)
-    }
-}
-
-impl LenientU64 {
-    fn into_nonzero_port(self) -> Option<u16> {
-        match self {
-            Self::Num(port) => u16::try_from(port).ok().filter(|&p| p != 0),
-            Self::Other(_) => None,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum StringOrVec {
+enum OneOrMany {
     Single(String),
-    Multiple(Vec<LenientString>),
-    Other(serde::de::IgnoredAny),
+    Multiple(Vec<String>),
 }
 
-impl Default for StringOrVec {
-    fn default() -> Self {
-        Self::Other(serde::de::IgnoredAny)
-    }
-}
-
-impl StringOrVec {
+impl OneOrMany {
     fn into_vec(self) -> Vec<String> {
         match self {
-            Self::Single(s) => LenientString::Str(s).into_non_empty().into_iter().collect(),
+            Self::Single(s) => non_empty_trimmed(Some(s)).into_iter().collect(),
             Self::Multiple(items) => items
                 .into_iter()
-                .filter_map(LenientString::into_non_empty)
+                .filter_map(|item| non_empty_trimmed(Some(item)))
                 .collect(),
-            Self::Other(_) => Vec::new(),
         }
-    }
-
-    fn into_first_non_empty(self) -> Option<String> {
-        self.into_vec().into_iter().next()
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum LenientBool {
-    Bool(bool),
-    Other(serde::de::IgnoredAny),
-}
-
-#[cfg(any(target_os = "macos", test))]
-impl Default for LenientBool {
-    fn default() -> Self {
-        Self::Other(serde::de::IgnoredAny)
     }
 }
 
 #[derive(Default, Deserialize)]
 struct RawInbound {
     #[serde(rename = "type", default)]
-    inbound_type: LenientString,
+    inbound_type: Option<String>,
     #[serde(default)]
-    listen: LenientString,
+    listen: Option<String>,
     #[serde(default)]
-    listen_port: LenientU64,
+    listen_port: Option<u16>,
     #[serde(default)]
-    stack: LenientString,
+    stack: Option<String>,
     #[serde(default)]
-    address: StringOrVec,
+    address: Option<OneOrMany>,
     #[cfg(any(target_os = "macos", test))]
     #[serde(default)]
-    auto_route: LenientBool,
+    auto_route: Option<bool>,
     #[cfg(any(target_os = "macos", test))]
     #[serde(default)]
-    dns_mode: LenientString,
+    dns_mode: Option<String>,
     #[cfg(any(target_os = "macos", test))]
     #[serde(default)]
-    dns_address: StringOrVec,
+    dns_address: Option<OneOrMany>,
 }
 
 impl RawInbound {
     fn into_inbound(self) -> Option<SingboxInbound> {
-        let inbound_type = self.inbound_type.into_non_empty()?;
+        let inbound_type = non_empty_trimmed(self.inbound_type)?;
         if inbound_type == "tun" {
-            let stack = self.stack.into_non_empty();
-            let address = self.address.into_first_non_empty();
+            let stack = non_empty_trimmed(self.stack);
+            let address = self.address.and_then(|a| a.into_vec().into_iter().next());
             return Some(SingboxInbound::Tun { stack, address });
         }
-        let listen_port = self.listen_port.into_nonzero_port()?;
-        let listen = self.listen.into_non_empty();
+        let listen_port = self.listen_port.filter(|&port| port != 0)?;
+        let listen = non_empty_trimmed(self.listen);
         Some(SingboxInbound::Listener {
             inbound_type,
             listen,
@@ -349,7 +281,7 @@ pub fn parse_tun_dns_config_slice(bytes: &[u8]) -> serde_json::Result<Option<Raw
     #[derive(Default, Deserialize)]
     struct RawDnsServer {
         #[serde(rename = "type", default)]
-        kind: LenientString,
+        kind: Option<String>,
     }
     #[derive(Default, Deserialize)]
     struct RawDns {
@@ -365,12 +297,11 @@ pub fn parse_tun_dns_config_slice(bytes: &[u8]) -> serde_json::Result<Option<Raw
     }
 
     let root: RawRoot = serde_json::from_slice(bytes)?;
-    let Some(tun) = root
-        .inbounds
-        .unwrap_or_default()
-        .into_iter()
-        .find(|ib| matches!(&ib.inbound_type, LenientString::Str(s) if s.trim() == "tun"))
-    else {
+    let Some(tun) = root.inbounds.unwrap_or_default().into_iter().find(|ib| {
+        ib.inbound_type
+            .as_deref()
+            .is_some_and(|s| s.trim() == "tun")
+    }) else {
         return Ok(None);
     };
 
@@ -379,7 +310,7 @@ pub fn parse_tun_dns_config_slice(bytes: &[u8]) -> serde_json::Result<Option<Raw
         .and_then(|d| d.servers)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|s| s.kind.into_non_empty())
+        .filter_map(|s| non_empty_trimmed(s.kind))
         .any(|kind| {
             !matches!(
                 kind.as_str(),
@@ -388,10 +319,10 @@ pub fn parse_tun_dns_config_slice(bytes: &[u8]) -> serde_json::Result<Option<Raw
         });
 
     Ok(Some(RawTunDnsConfig {
-        auto_route: matches!(tun.auto_route, LenientBool::Bool(true)),
-        dns_mode_disabled: tun.dns_mode.into_non_empty().as_deref() == Some("disabled"),
-        addresses: tun.address.into_vec(),
-        dns_addresses: tun.dns_address.into_vec(),
+        auto_route: tun.auto_route == Some(true),
+        dns_mode_disabled: non_empty_trimmed(tun.dns_mode).as_deref() == Some("disabled"),
+        addresses: tun.address.map_or_else(Vec::new, OneOrMany::into_vec),
+        dns_addresses: tun.dns_address.map_or_else(Vec::new, OneOrMany::into_vec),
         has_upstream_dns,
     }))
 }
@@ -458,8 +389,7 @@ mod tests {
                 { "type": "mixed", "listen": "::", "listen_port": 7890 },
                 { "type": "http", "listen": "::1", "listen_port": 8080 },
                 { "type": "socks", "listen_port": 1080 },
-                { "type": "http", "listen": "127.0.0.1", "listen_port": 0 },
-                { "type": "http", "listen": "127.0.0.1", "listen_port": 70000 }
+                { "type": "http", "listen": "127.0.0.1", "listen_port": 0 }
             ]
         });
         let text = serde_json::to_string(&cfg).unwrap();
@@ -480,6 +410,23 @@ mod tests {
                 "socks:1080",
             ]
         );
+
+        // Mistyped or out-of-range fields must fail fast instead of silently defaulting.
+        for bad in [
+            r#"{"inbounds":[{"type":"http","listen_port":70000}]}"#,
+            r#"{"inbounds":[{"type":"http","listen_port":"2080"}]}"#,
+            r#"{"inbounds":[{"type":"tun","address":123}]}"#,
+        ] {
+            assert!(parse_inbounds_str(bad).is_err(), "expected error for {bad}");
+        }
+        let dir = crate::test_support::TempDir::new("clashtui-sb-strict");
+        let bad_ovr = dir.join("core_override_config.json");
+        std::fs::write(
+            &bad_ovr,
+            r#"{"experimental":{"clash_api":{"external_controller":9090}}}"#,
+        )
+        .unwrap();
+        assert!(SingboxOverride::load(&bad_ovr).is_err());
     }
 
     #[test]

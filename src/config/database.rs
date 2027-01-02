@@ -22,6 +22,7 @@ pub struct Profile {
 #[serde(default, deny_unknown_fields)]
 pub struct ProfileData {
     pub kind: ProfileType,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_pp: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub update_with_proxy: bool,
@@ -114,11 +115,14 @@ impl ProfileManager {
 
     pub fn upsert<S: AsRef<str>>(&mut self, core: CoreType, name: S, kind: ProfileType) -> Profile {
         let key = name.as_ref().to_owned();
-        let data = ProfileData::new(kind);
-        self.section_mut(core)
+        let entry = self
+            .section_mut(core)
             .profiles
-            .insert(key.clone(), data.clone());
-        data.into_profile(core, key)
+            .entry(key.clone())
+            .and_modify(|existing| existing.kind = kind.clone())
+            .or_insert_with(|| ProfileData::new(kind))
+            .clone();
+        entry.into_profile(core, key)
     }
 
     pub fn get<S: AsRef<str>>(&self, core: CoreType, name: S) -> Option<Profile> {
@@ -261,6 +265,18 @@ mod tests {
         );
         assert!(db.get(CoreType::Mihomo, "shared").unwrap().no_pp);
         assert!(db.get(CoreType::Mihomo, "pf2").unwrap().update_with_proxy);
+
+        // Re-upserting an existing profile updates kind without wiping user flags.
+        let reimported = db.upsert(
+            CoreType::Mihomo,
+            "pf2",
+            ProfileType::Url("https://example.com/v2".into()),
+        );
+        assert!(reimported.update_with_proxy);
+        assert_eq!(
+            reimported.kind,
+            ProfileType::Url("https://example.com/v2".into())
+        );
 
         // Missing profile returns error instead of panicking.
         assert!(db.set_current(CoreType::Mihomo, "missing").is_err());

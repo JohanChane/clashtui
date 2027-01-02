@@ -10,8 +10,10 @@ Install ClashTui, proxy cores, bundled scripts, and templates with the release i
 clashtui
 ```
 
-1. Press `2` (`Files`), press `i` to import a profile, and press `Enter` to activate it (defaults to `mihomo`; to use `sing-box` instead, open `7` `CoreSrvCtl` → `Switch Core` and restart `clashtui` first).
-2. Press `7` (`CoreSrvCtl`) to start a core service (on Windows, install the service via `nssm` first) and optionally enable autostart for **one** core.
+The default core is `mihomo`. To use `sing-box` instead, open `7` (`CoreSrvCtl`) → `Switch Core` and restart `clashtui` first (profiles are isolated per core).
+
+1. Press `2` (`File`), press `i` to import a profile, and press `Enter` to activate it.
+2. Press `7` (`CoreSrvCtl`) to start the core service (on Windows, install the service via `nssm` in this menu first) and optionally enable autostart for **one** core.
 3. Press `3` (`Proxies`) to test latency and select nodes.
 
 ### Config Directory and Requirements
@@ -24,13 +26,13 @@ clashtui
 
 ### Tabs
 
-| Key | Tab | Purpose |
-|-----|-----|---------|
-| `1` | Status | Up/down traffic rates, memory usage, and uptime |
-| `2` | Files | Manage `Profile` subscriptions and `Template` files (`u` update selected, `U` update all, `y s` copy URL, `y p` copy path) |
-| `3` | Proxies | Switch proxy nodes, test latency, and sort/inspect groups |
-| `4` | Connections | Monitor active connections and close single or all connections |
-| `5` | Logs | Live core logs (`p` pause/resume; `c` clear buffer while keeping active filter; idle WebSocket closes automatically when paused or on other tabs without replaying missed logs) |
+| Key | Tab | Purpose & Common Keys |
+|-----|-----|-----------------------|
+| `1` | Status | Up/down traffic rates, memory usage, uptime, and basic core config |
+| `2` | File | `h`/`l` switch `Profile` / `Template` panels; `i` import, `Enter` select (`Profile`) or generate (`Template`), `e` edit (`E` edit template providers), `u`/`U` update selected/all, `O` toggle proxy update, `n` traffic, `y s` copy URL, `y p` copy path |
+| `3` | Proxies | `Enter` select node, `h`/`l` collapse/expand group, `t`/`a t` test selected/all latency, `s d`/`s n` sort, `f` group select, `F` fuzzy find |
+| `4` | Connections | `/` filter, `f` fuzzy find, `p` pause/resume, `d d`/`a c` close single/all, `s ...` sort |
+| `5` | Logs | Live core logs (`p` pause/resume; `c` clear buffer while keeping active filter; `t d`/`i`/`w`/`e` toggle level; logs emitted while paused or on other tabs are not replayed) |
 | `6` | Settings | Toggle runtime core settings (mode, TUN, etc.) |
 | `7` | CoreSrvCtl | Start, stop, restart, toggle autostart, run custom actions, or `Switch Core` |
 
@@ -85,10 +87,10 @@ file:
 - **Global (`app`) actions**: `OpenClashtuiCoreDir`, `OpenCoreConfigDir`, `RestartCoreService`, `CloseAllConnections`, `Quit`, `Suspend`, `Help`, `TabNext`, `TabPrev`, `TabStatus`, `TabFile`, `TabProxies`, `TabConnections`, `TabLogs`, `TabSettings`, `TabCoreSrvCtl`.
 - **Chords, Which?, and Help**:
   - Pressing a chord's first key opens the bottom **Which?** panel (combining `app` and page candidates when prefixes overlap, e.g. `gp` and `gg`). `Esc` or an unmatched key cancels and consumes that input (plain `<Esc>` cannot be a chord's second key; while pending, `q`, `?`, and `Tab` belong to the chord). Input and confirmation popups take priority.
-  - Global chords also work inside `?` Help (global candidates only). Scroll long Help with `↑`/`↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`; any other non-scrolling key or `Esc` closes it. Narrow or short terminals switch to one column and show hidden candidate counts.
+  - `?` Help is modal: scroll long lists with `↑`/`↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`; any other key or `Esc` closes it. Narrow or short terminals switch to one column and show hidden candidate counts.
 - **Conflicts and key matching**:
   - Startup rejects duplicate sequences and single-key vs chord-prefix overlaps (such as `d` and `dd`) within a scope or between `app` and any page, naming both scopes, keys, and actions. Separate pages may reuse keys, and chords may share a prefix (`gg` and `ge`).
-  - Keys match the terminal's reported character and modifiers without layout translation (`<S-1>`, `1`, and `!` are distinct). Linux/macOS match exact events (requesting Kitty keyboard disambiguation when available; traditional terminals may conflate `Ctrl+i`/`Tab` or `Ctrl+m`/`Enter`). On Windows native input, a non-whitespace, non-control character reported with Shift alone checks exact bindings/prefixes first (`action: null` also blocks fallback, and a disabled chord with no active sibling blocks without opening Which), retrying without Shift only if undefined (so `Char('?') + Shift` matches `?`, and `Char('/') + Shift` matches `/`, never a guessed `?`). See [Keymap Design](feature_design/keymap_en.md) for details.
+  - Keys match the terminal's reported character and modifiers without layout translation: write shifted printable symbols directly as the resulting character (`"!"` or `"?"` — `<S-1>` and `<S-?>` are rejected; `"<S-g>"` equals `"G"`, while `<S-Space>`, `<S-Tab>`, and `<C-S-*>` remain distinct). Traditional terminals may conflate `Ctrl-i`/`Tab` or `Ctrl-m`/`Enter` (Unix terminals supporting the Kitty keyboard protocol disambiguate them automatically). Design details: [Keymap Design](feature_design/keymap_en.md).
 
 ### Custom Themes (`theme.yaml`)
 
@@ -132,8 +134,10 @@ sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/lat
 sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade --no-core-upgrade -y
 
 # Upgrade to the latest release including pre-releases
-sudo -v && bash <(curl -fsSL https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install) --upgrade --prerelease -y
+sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/latest/download/install) --upgrade --prerelease -y
 ```
+
+On Windows, exit `clashtui` before upgrading if a newer `clashtui` release will be installed (skipped automatically when `clashtui -V` already matches the target release):
 
 ```powershell
 # Windows: upgrade ClashTui and installed cores (add -InstallDir 'D:\Tools\ClashTui' for custom directories)
@@ -143,12 +147,12 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -NoCoreUpgrade -y"
 
 # Upgrade to the latest release including pre-releases
-iex "& {$(irm https://raw.githubusercontent.com/JohanChane/clashtui/refs/heads/dev/installs/install.ps1)} -Upgrade -Prerelease -y"
+iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -Upgrade -Prerelease -y"
 ```
 
 - **Auto-detection**: When `--is-user` or `--core` / `-Core` is omitted, the installer reuses an unambiguous Unix system/user installation (pass `--is-user` if both exist) or the default Windows `%LOCALAPPDATA%\ClashTui` directory (pass `-InstallDir` for custom directories; preflight aborts if `config.yaml` points elsewhere), and upgrades only the cores already installed there.
 - **Release versions**: `clashtui` and `contrib.tar.gz` always use the same release tag (`--version <tag>` / `-Version <tag>` pins a tag and cannot be combined with `--prerelease` / `-Prerelease`). Upgraded cores always fetch their latest stable upstream releases.
-- **Running services**: On Linux and macOS, run `clashtui service restart` after upgrading cores to load the new binary. On Windows, exit `clashtui` before upgrading; active core services (`clashtui_mihomo` / `clashtui_singbox`) stay running during downloads and automatically restart when their core binary or `rules-dat` is updated.
+- **Running services**: On Linux and macOS, run `clashtui service restart` after upgrading cores to load the new binary. On Windows, active core services (`clashtui_mihomo` / `clashtui_singbox`) stay running during downloads and restart automatically when their core binary or `rules-dat` is updated.
 
 ### Config Preservation and Reset
 
@@ -170,7 +174,7 @@ Modified bundled scripts and reset configs are backed up as `<filename>.bak.N` w
 
 ### Uninstalling
 
-Stops and removes selected core services and binaries while preserving configs, backups, logs, and Unix system accounts:
+Stops and removes selected core services and binaries while preserving configs, backups, logs, and Unix system accounts (on Windows, run PowerShell as Administrator if core services are registered):
 
 ```sh
 # Linux / macOS (omit `sudo -v` for user installs; pass --is-user if both system and user installs exist)
@@ -178,7 +182,7 @@ sudo -v && bash <(curl -fsSL https://github.com/JohanChane/clashtui/releases/lat
 ```
 
 ```powershell
-# Windows (run PowerShell as Administrator if core services are registered; add -InstallDir for custom directories)
+# Windows (add -InstallDir for custom directories)
 iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -u -y"
 ```
 
@@ -186,7 +190,7 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 
 From a local checkout, run `bash installs/install [OPTIONS]` or `.\installs\install.ps1 [OPTIONS]` with the same flags (`--help` / `-Help` for full usage):
 
-- **`contrib` resolution**: Downloads `contrib.tar.gz` from the matching release tag by default; pass `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`; errors without fallback if missing or incomplete) to use local `contrib` resources instead.
+- **Local `contrib` and binary**: Downloads `contrib.tar.gz` and `clashtui` from the matching release tag by default; pass `--contrib-dir <PATH>` / `-ContribDir <PATH>` (must contain `scripts/`, `default_configs/`, and `templates/`) to use local `contrib` resources, and `--clashtui-bin <PATH>` / `-ClashtuiBin <PATH>` to install a locally built `clashtui` binary directly.
 - **Service controller and repository**: `--service-controller auto-detect|systemd|openrc|launchd` on Unix (OpenRC user services write to `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d` without `sudo`); `--repo <owner/repo>` / `-Repo <owner/repo>` changes the ClashTui download repository.
 
 ## Profile Types
@@ -248,11 +252,11 @@ timeout: null
 Both cores merge overrides recursively into the active profile: **mappings/objects** merge recursively (override keys win, profile-only keys stay), **sequences/arrays** are replaced as a whole, and **scalars** override directly.
 
 - **Mihomo (`mihomo/core_override_config.yaml`)**: e.g. `mixed-port: 7890`, `allow-lan: false`, `mode: Rule`, `log-level: info`.
-- **sing-box (`sing-box/core_override_config.json`)**: overrides `experimental.clash_api`, `inbounds`, `log`, etc. Because `sing-box` has no global `allow-lan` toggle (`Allow LAN` is hidden in `Settings`), expose LAN access by setting `"listen": "0.0.0.0"` (or `"::"`) on the inbound and pressing `Enter` on the active profile in `Files` (`2`).
+- **sing-box (`sing-box/core_override_config.json`)**: overrides `experimental.clash_api`, `inbounds`, `log`, etc. Because `sing-box` has no global `allow-lan` toggle (`Allow LAN` is hidden in `Settings`), expose LAN access by setting `"listen": "0.0.0.0"` (or `"::"`) on the inbound and pressing `Enter` on the active profile in `File` (`2`).
 
 ### Terminal Editor and Directory Opener (`scripts.json`)
 
-File editing (`e` / `E` in `Files`) and directory shortcuts (`<C-g> c` / `<C-g> m`) invoke `edit_file` and `open_dir` in `CONFIG_ROOT/scripts.json` (defaulting to the desktop opener). For headless SSH or terminal tools like `nvim` and `yazi` (must be in `PATH` or given as absolute paths), set `"mode": "interactive"` and restart `clashtui`:
+File editing (`e` / `E` in `File`) and directory shortcuts (`<C-g> c` / `<C-g> m`) invoke `edit_file` and `open_dir` in `CONFIG_ROOT/scripts.json` (defaulting to the desktop opener). For headless SSH or terminal tools like `nvim` and `yazi` (must be in `PATH` or given as absolute paths), set `"mode": "interactive"` and restart `clashtui`:
 
 ```json
 {
@@ -269,7 +273,7 @@ See [File Actions](script/files_clipboard_en.md#editing-files-and-opening-direct
 
 ## Permissions and Logging
 
-- **Unix group permissions**: System installations on Linux/macOS manage core `config_dir` access via Unix group permissions; ClashTui checks permissions at startup and prompts to repair them if needed.
+- **Unix group permissions**: System installations on Linux/macOS manage core `config_dir` access via Unix group permissions; if writing `config_path` or provider files hits `PermissionDenied`, ClashTui prompts on demand to repair group permissions on the affected paths (or advises re-logging in if group membership has not taken effect yet).
 - **Logging**: Written to `CONFIG_ROOT/clashtui.log`. Pass `-v` (info) or `-vv` (debug) to increase verbosity.
 
 ## FAQ

@@ -1,6 +1,5 @@
 //! External HTTP client helpers for subscription downloads, provider fetches, and URL parsing.
 
-use crate::config::CONFIG;
 use anyhow::{Context, Result, bail};
 use std::sync::Mutex;
 
@@ -84,36 +83,36 @@ pub(crate) fn ensure_http_success(resp: &minreq::Response, context: &str) -> Res
 fn send_get_with_config(
     cfg: &crate::config::Config,
     url: &str,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
 ) -> Result<minreq::Response> {
-    let core = cfg.current_core();
-    let proxy_addr = if with_proxy {
-        Some(crate::service::resolve_proxy_addr(cfg, core)?)
-    } else {
-        None
-    };
-    send_get_with(
-        url,
-        cfg.user_agent(core),
-        cfg.http_timeout(),
-        proxy_addr.as_deref(),
-    )
-}
-
-pub fn download_profile(url: &str, with_proxy: bool) -> Result<Vec<u8>> {
-    download_profile_with(&CONFIG, url, with_proxy)
+    let ua = cfg.user_agent(cfg.current_core());
+    send_get_with(url, &ua, cfg.http_timeout(), proxy_addr)
 }
 
 pub(crate) fn download_profile_with(
     cfg: &crate::config::Config,
     url: &str,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
 ) -> Result<Vec<u8>> {
-    Ok(send_get_with_config(cfg, url, with_proxy)?.into_bytes())
+    download_profile_with_userinfo(cfg, url, proxy_addr).map(|(bytes, _)| bytes)
 }
 
-pub fn fetch_subscription_userinfo(url: &str, with_proxy: bool) -> Result<Option<String>> {
-    let resp = send_get_with_config(&CONFIG, url, with_proxy)?;
+pub(crate) fn download_profile_with_userinfo(
+    cfg: &crate::config::Config,
+    url: &str,
+    proxy_addr: Option<&str>,
+) -> Result<(Vec<u8>, Option<String>)> {
+    let resp = send_get_with_config(cfg, url, proxy_addr)?;
+    let userinfo = resp.headers.get("subscription-userinfo").cloned();
+    Ok((resp.into_bytes(), userinfo))
+}
+
+pub(crate) fn fetch_subscription_userinfo_with(
+    cfg: &crate::config::Config,
+    url: &str,
+    proxy_addr: Option<&str>,
+) -> Result<Option<String>> {
+    let resp = send_get_with_config(cfg, url, proxy_addr)?;
     Ok(resp.headers.get("subscription-userinfo").cloned())
 }
 
@@ -144,31 +143,54 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+struct ParsedAuthority<'a> {
+    scheme_prefix: &'a str,
+    userinfo: Option<&'a str>,
+    host_port: &'a str,
+    rest_after_userinfo: &'a str,
+}
+
+fn parse_url_authority(url: &str) -> Option<ParsedAuthority<'_>> {
+    let scheme_end = url.find("://")?;
+    let prefix_len = scheme_end + 3;
+    let scheme_prefix = &url[..prefix_len];
+    let after_scheme = &url[prefix_len..];
+    let slash_pos = after_scheme.find('/');
+    let at_pos = after_scheme.find('@');
+    let (userinfo, rest_after_userinfo) = match (at_pos, slash_pos) {
+        (Some(a), Some(s)) if a < s => (Some(&after_scheme[..a]), &after_scheme[(a + 1)..]),
+        (Some(a), None) => (Some(&after_scheme[..a]), &after_scheme[(a + 1)..]),
+        _ => (None, after_scheme),
+    };
+    let host_port = match rest_after_userinfo.find('/') {
+        Some(path_start) => &rest_after_userinfo[..path_start],
+        None => rest_after_userinfo,
+    };
+    Some(ParsedAuthority {
+        scheme_prefix,
+        userinfo,
+        host_port,
+        rest_after_userinfo,
+    })
+}
+
 fn strip_userinfo(url: &str) -> (String, Option<String>) {
-    let Some(scheme_end) = url.find("://") else {
+    let Some(parsed) = parse_url_authority(url) else {
         return (url.to_string(), None);
     };
-    let rest = &url[(scheme_end + 3)..];
-    let at_pos = rest.find('@');
-    let slash_pos = rest.find('/');
-    let is_in_authority = match (at_pos, slash_pos) {
-        (Some(a), Some(s)) => a < s,
-        (Some(_), None) => true,
-        _ => false,
-    };
-    if !is_in_authority {
+    let Some(userinfo) = parsed.userinfo else {
         return (url.to_string(), None);
-    }
-    let userinfo = &rest[..at_pos.unwrap()];
+    };
     let auth_value = if userinfo.contains(':') {
         userinfo.to_string()
     } else {
         format!("{userinfo}:")
     };
     let auth_header = format!("Basic {}", base64_encode(auth_value.as_bytes()));
-    let prefix = &url[..(scheme_end + 3)];
-    let suffix = &rest[(at_pos.unwrap() + 1)..];
-    (format!("{prefix}{suffix}"), Some(auth_header))
+    (
+        format!("{}{}", parsed.scheme_prefix, parsed.rest_after_userinfo),
+        Some(auth_header),
+    )
 }
 
 fn send_get_with(
@@ -196,21 +218,7 @@ fn send_get_with(
 }
 
 pub fn extract_domain(url: &str) -> Option<&str> {
-    let protocol_end = url.find("://")?;
-    let rest = &url[(protocol_end + 3)..];
-    let rest = if let Some(at_pos) = rest.find('@') {
-        match rest.find('/') {
-            Some(slash_pos) if at_pos < slash_pos => &rest[(at_pos + 1)..],
-            None => &rest[(at_pos + 1)..],
-            _ => rest,
-        }
-    } else {
-        rest
-    };
-    Some(match rest.find('/') {
-        Some(path_start) => &rest[..path_start],
-        None => rest,
-    })
+    parse_url_authority(url).map(|p| p.host_port)
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
-# Clashtui Architecture & Framework
+# ClashTui Architecture & Framework
 
 [中文](README_ZH.md)
 
-This directory documents Clashtui's internal architecture through **filetree module responsibilities** and **Excalidraw framework diagrams** (open `.excalidraw` files with the VS Code Excalidraw extension or [excalidraw.com](https://excalidraw.com)).
+This directory documents ClashTui's internal architecture through **filetree module responsibilities** and **Excalidraw framework diagrams** (open `.excalidraw` files with the VS Code Excalidraw extension or [excalidraw.com](https://excalidraw.com)).
 
 ## Index
 

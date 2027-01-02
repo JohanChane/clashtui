@@ -14,8 +14,7 @@ struct Binding<A> {
 
 pub(in crate::tui) struct ResolvedBinding<A> {
     pub on: KeySequence,
-    // Keep explicit unbindings so input fallbacks cannot revive them.
-    pub action: Option<A>,
+    pub action: A,
     pub desc: String,
 }
 
@@ -23,7 +22,7 @@ impl<A> ResolvedBinding<A> {
     pub fn map_action<B>(self, map: impl FnOnce(A) -> B) -> ResolvedBinding<B> {
         ResolvedBinding {
             on: self.on,
-            action: self.action.map(map),
+            action: map(self.action),
             desc: self.desc,
         }
     }
@@ -130,16 +129,13 @@ where
 
     Ok(bindings
         .into_iter()
-        .map(|binding| ResolvedBinding {
-            desc: binding.desc.unwrap_or_else(|| {
-                binding
-                    .action
-                    .as_ref()
-                    .map_or("", Document::get_doc)
-                    .to_owned()
-            }),
-            on: binding.on,
-            action: binding.action,
+        .filter_map(|binding| {
+            let action = binding.action?;
+            Some(ResolvedBinding {
+                desc: binding.desc.unwrap_or_else(|| action.get_doc().to_owned()),
+                on: binding.on,
+                action,
+            })
         })
         .collect())
 }
