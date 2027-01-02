@@ -169,6 +169,14 @@ fn windows_installer_validates_flags_preserves_configs_and_resets_with_backups()
             "Cannot combine -ResetConfig with -Uninstall",
         ),
         (
+            &["-u", "-ClashtuiBin", "C:\\x.exe", "-y"][..],
+            "Cannot combine -ClashtuiBin with -Uninstall",
+        ),
+        (
+            &["-ClashtuiBin", "C:\\nonexistent-clashtui.exe", "-y"][..],
+            "Invalid -ClashtuiBin",
+        ),
+        (
             &["-Prerelease", "-Version", "v1.0.0", "-y"][..],
             "Cannot combine -Prerelease with -Version",
         ),
@@ -244,10 +252,9 @@ fn windows_installer_validates_flags_preserves_configs_and_resets_with_backups()
         custom_runtime
     );
 
-    // 3. Active installation in another directory pointed to by config.yaml blocks both -Upgrade and -ResetConfig
+    // 3. Maintenance without explicit -InstallDir fails fast when default install dir is absent
+    //    or when config.yaml points to another directory during -Upgrade.
     let other_active = h.dir.join("OtherActiveInstall");
-    std::fs::create_dir_all(other_active.join("bin")).unwrap();
-    std::fs::write(other_active.join("bin/clashtui.exe"), "other-bin").unwrap();
     let conflict_cfg = format!(
         "sing-box:\n  core:\n    config_dir: '{}'\n    bin_path: '{}'\n    config_path: '{}'\n  core_service:\n    service_name: clashtui_singbox\ntimeout: 9\n",
         other_active.join("sing-box/config").display(),
@@ -260,22 +267,9 @@ fn windows_installer_validates_flags_preserves_configs_and_resets_with_backups()
         &[("MOCK_DL_VER", "v3")],
         "Pass -InstallDir <PATH> explicitly",
     );
-    h.assert_err(
-        &["-ResetConfig", "-ContribDir", h.contrib_arg(), "-y"],
-        &[("MOCK_DL_VER", "v3")],
-        "Pass -InstallDir <PATH> explicitly",
-    );
 
-    // 4. Once the conflicting directory has no installation (stale/broken config.yaml),
-    //    -Upgrade still blocks, while -ResetConfig rejects directory collisions on target files
+    // 4. With an existing installation in default dir, -ResetConfig rejects directory collisions on target files
     //    and otherwise backs up all 4 configs and rewrites defaults without prompts or downloads.
-    std::fs::remove_dir_all(&other_active).unwrap();
-    h.assert_err(
-        &["-Upgrade", "-ContribDir", h.contrib_arg(), "-y"],
-        &[("MOCK_DL_VER", "v3")],
-        "Pass -InstallDir <PATH> explicitly",
-    );
-
     std::fs::remove_file(&scripts_json).unwrap();
     std::fs::create_dir(&scripts_json).unwrap();
     h.assert_err(
@@ -560,10 +554,11 @@ fn windows_installer_uninstalls_single_or_all_cores_and_preserves_configs() {
 }
 
 #[test]
-fn windows_installer_stages_under_install_dir_skips_current_cores_and_rolls_back_displaced_exe() {
+fn windows_installer_stages_under_install_dir_skips_current_binaries_and_supports_local_clashtui_bin()
+ {
     let h = PsInstallerHarness::new("clashtui-ps-staging-ver");
 
-    // 1. Install real PE mock cores at v0.9.0 and verify all downloads stage inside <InstallDir>\.staging
+    // 1. Install real PE mock binaries at v0.9.0 and verify all downloads stage inside <InstallDir>\.staging
     h.clear_events();
     h.assert_ok(
         &["-ContribDir", h.contrib_arg(), "-NoPrompt"],
@@ -610,7 +605,7 @@ fn windows_installer_stages_under_install_dir_skips_current_cores_and_rolls_back
     }
     let _ = std::fs::remove_file(h.default_install.join(".staging.lock"));
 
-    // 3. With service Running at v0.9.0, pre-stop rename-aside rolls back mihomo.exe.old -> mihomo.exe if stop fails
+    // 3. With service Running at v0.9.0, a stop failure leaves mihomo.exe untouched at v0.9.0
     h.set_service_state("Running");
     h.clear_events();
     h.assert_err(
@@ -626,28 +621,21 @@ fn windows_installer_stages_under_install_dir_skips_current_cores_and_rolls_back
             ("MOCK_REAL_CORE_EXE", "1"),
             ("MOCK_RELEASE_TAG", "v1.0.0"),
             ("MOCK_DL_VER", "v1.0.0"),
-            ("MOCK_LOG_DISPLACED", "1"),
             ("MOCK_FAIL_STOP", "1"),
         ],
         "Simulated service stop failure",
     );
-    assert!(
-        h.read_events()
-            .contains(&"displaced_before_stop:True".to_owned()),
-        "running mihomo.exe should be displaced to .old before stopping service"
-    );
-    assert!(!h.default_install.join("mihomo/mihomo.exe.old").exists());
-    let rolled_back_out = Command::new(h.default_install.join("mihomo/mihomo.exe"))
+    let untouched_out = Command::new(h.default_install.join("mihomo/mihomo.exe"))
         .arg("-v")
         .output()
         .unwrap();
     assert!(
-        String::from_utf8_lossy(&rolled_back_out.stdout).contains("v0.9.0"),
-        "expected mihomo.exe rolled back to v0.9.0, got {:?}",
-        String::from_utf8_lossy(&rolled_back_out.stdout)
+        String::from_utf8_lossy(&untouched_out.stdout).contains("v0.9.0"),
+        "expected mihomo.exe untouched at v0.9.0, got {:?}",
+        String::from_utf8_lossy(&untouched_out.stdout)
     );
 
-    // 4. Upgrade v0.9.0 -> v1.0.0 succeeds via pre-stop rename-aside, bounces service, and cleans up .old
+    // 4. Upgrade v0.9.0 -> v1.0.0 downloads while service is Running, then stops, publishes, and restarts
     h.clear_events();
     h.assert_ok(
         &[
@@ -662,22 +650,19 @@ fn windows_installer_stages_under_install_dir_skips_current_cores_and_rolls_back
             ("MOCK_REAL_CORE_EXE", "1"),
             ("MOCK_RELEASE_TAG", "v1.0.0"),
             ("MOCK_DL_VER", "v1.0.0"),
-            ("MOCK_LOG_DISPLACED", "1"),
             ("MOCK_REQUIRE_PROXY", "1"),
         ],
     );
     let upg_events = h.read_events();
-    assert!(upg_events.contains(&"displaced_before_stop:True".to_owned()));
     assert!(upg_events.contains(&"svc:stop:clashtui_mihomo".to_owned()));
     assert!(upg_events.contains(&"svc:start:clashtui_mihomo".to_owned()));
-    assert!(!h.default_install.join("mihomo/mihomo.exe.old").exists());
-    assert!(!h.default_install.join("sing-box/sing-box.exe.old").exists());
     assert!(!h.default_install.join(".staging").exists());
     assert!(!h.default_install.join(".staging.lock").exists());
 
-    // 5. Re-running -Upgrade when mihomo (-v) and sing-box (version) already match v1.0.0
-    //    skips core downloads/extractions completely, does not bounce the running service,
-    //    and avoids duplicate Keep binary logs.
+    // 5. Re-running -Upgrade when clashtui (-V), mihomo (-v), and sing-box (version) already match v1.0.0
+    //    skips ALL binary downloads/extractions (even if clashtui.exe is currently running/locked),
+    //    does not bounce the running service, and avoids duplicate Keep binary logs.
+    let clashtui_exe = h.default_install.join("bin/clashtui.exe");
     h.clear_events();
     let skip_out = h.assert_ok(
         &[
@@ -693,8 +678,10 @@ fn windows_installer_stages_under_install_dir_skips_current_cores_and_rolls_back
             ("MOCK_RELEASE_TAG", "v1.0.0"),
             ("MOCK_DL_VER", "v1.0.0"),
             ("MOCK_REQUIRE_PROXY", "1"),
+            ("MOCK_EXTRA_LOCK_PATH", clashtui_exe.to_str().unwrap()),
         ],
     );
+    assert!(skip_out.contains("ClashTui is already up to date (v1.0.0)"));
     assert!(skip_out.contains("Core mihomo is already up to date (v1.0.0)"));
     assert!(skip_out.contains("Core sing-box is already up to date (v1.0.0)"));
     assert!(
@@ -703,15 +690,36 @@ fn windows_installer_stages_under_install_dir_skips_current_cores_and_rolls_back
     );
     let skip_events = h.read_events();
     assert!(
-        !skip_events.iter().any(|e| e.contains("mihomo-windows-")),
-        "mihomo zip should not be downloaded when version matches: {skip_events:?}"
-    );
-    assert!(
-        !skip_events.iter().any(|e| e.contains("sing-box-")),
-        "sing-box zip should not be downloaded when version matches: {skip_events:?}"
+        !skip_events.iter().any(|e| e.starts_with("download:")),
+        "no binary zip should be downloaded when all 3 versions match: {skip_events:?}"
     );
     assert!(
         !skip_events.iter().any(|e| e.starts_with("svc:")),
         "running service should not restart when cores are already up to date: {skip_events:?}"
+    );
+
+    // 6. -ClashtuiBin installs a local clashtui.exe without downloading clashtui-windows-*.zip
+    let local_bin = h.dir.join("local-clashtui.exe");
+    std::fs::write(&local_bin, "local-custom-clashtui").unwrap();
+    h.clear_events();
+    let local_out = h.assert_ok(
+        &[
+            "-Upgrade",
+            "-NoCoreUpgrade",
+            "-RulesDat",
+            "no",
+            "-ClashtuiBin",
+            local_bin.to_str().unwrap(),
+            "-ContribDir",
+            h.contrib_arg(),
+            "-NoPrompt",
+        ],
+        &[("MOCK_RELEASE_TAG", "v2.0.0"), ("MOCK_DL_VER", "v2.0.0")],
+    );
+    assert!(local_out.contains("Use local clashtui binary:"));
+    assert!(!h.event_log.exists());
+    assert_eq!(
+        std::fs::read_to_string(&clashtui_exe).unwrap(),
+        "local-custom-clashtui"
     );
 }

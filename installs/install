@@ -51,6 +51,7 @@ Without options, ask for choices using the defaults below.
   --prerelease               Install latest ClashTui release including pre-releases
   --service-controller TYPE  auto-detect, systemd, openrc, launchd (default: auto-detect)
   --contrib-dir PATH         Use this contrib directory (relative or absolute)
+  --clashtui-bin PATH        Use this local clashtui binary instead of downloading
   --repo OWNER/REPO          Download repository (default: JohanChane/clashtui)
   --version TAG             Release tag for downloads (default: latest)
 
@@ -97,7 +98,7 @@ parse_options() {
       --reset-config) reset_config=true ;;
       --prerelease) prerelease=true ;;
       --is-user) scope=user; scope_set=true ;;
-      --core|--service-controller|--templates|--rules-dat|--contrib-dir|--repo|--version)
+      --core|--service-controller|--templates|--rules-dat|--contrib-dir|--clashtui-bin|--repo|--version)
         [ "$#" -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || die "$1 requires a value"
         case "$1" in
           --core) selection=$2; core_set=true ;;
@@ -105,6 +106,7 @@ parse_options() {
           --templates) templates=$2; templates_set=true ;;
           --rules-dat) rules_dat=$2; rules_set=true ;;
           --contrib-dir) contrib_path=$2 ;;
+          --clashtui-bin) clashtui_bin_path=$2 ;;
           --repo) repo=$2 ;;
           --version) version=$2 ;;
         esac
@@ -128,6 +130,19 @@ parse_options() {
   if [ "$reset_config" = true ] && [ "$action" = uninstall ]; then
     die 'Cannot combine --reset-config with --uninstall'
   fi
+  if [ -n "$clashtui_bin_path" ] && [ "$action" = uninstall ]; then
+    die 'Cannot combine --clashtui-bin with --uninstall'
+  fi
+}
+
+resolve_local_clashtui_bin() {
+  local path="$1" dir base
+  [ ! -d "$path" ] && [ -f "$path" ] && [ -x "$path" ] && [ -s "$path" ] ||
+    die "Invalid --clashtui-bin (expected non-empty executable file): $path"
+  dir=$(cd -- "$(dirname -- "$path")" >/dev/null 2>&1 && pwd -P) ||
+    die "Cannot access --clashtui-bin directory: $path"
+  base=$(basename -- "$path")
+  printf '%s/%s' "$dir" "$base"
 }
 
 is_maintenance_mode() {
@@ -286,9 +301,12 @@ as_scope() {
 }
 
 preflight() {
-  local scope="$1" backend="$2" no_prompt="$3" action="$4" tool value
+  local scope="$1" backend="$2" no_prompt="$3" action="$4" clashtui_bin="${5:-}" tool value
   if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -z "${CLASHTUI_CONFIG_DIR:-}" ]; then
     die "Do not run with sudo directly; run as $SUDO_USER instead (e.g., sudo -v && bash installs/install ...)"
+  fi
+  if [ -n "$clashtui_bin" ]; then
+    resolve_local_clashtui_bin "$clashtui_bin" >/dev/null
   fi
   for value in "$HOME" "$(user_config_dir)" "${XDG_CONFIG_HOME:-$HOME/.config}"; do
     case "$value" in /*) ;; *) die "Expected an absolute path: $value" ;; esac
@@ -495,18 +513,23 @@ existing_binary() {
   local name="$1" destination="$2" candidate
   if [ -f "$destination" ] && [ -x "$destination" ]; then printf '%s' "$destination"; return; fi
   candidate=$(command -v "$name" || true)
-  if [ -z "$candidate" ] && [ "$name" = mihomo ]; then candidate=$(command -v clash-meta || true); fi
   if [ -n "$candidate" ] && [ -f "$candidate" ] && [ -x "$candidate" ]; then
     case "$candidate" in /*) ;; *) candidate="$PWD/$candidate" ;; esac
     printf '%s' "$candidate"
   fi
 }
 
-parse_core_version_output() {
-  local core="$1" output="$2" t0 t1 t2 _
-  printf '%s\n' "$output" | while IFS=$' \t\r' read -r t0 t1 t2 _; do
+parse_binary_version_output() {
+  local name="$1" output="$2" t0 t1 t2 rest
+  while IFS=$' \t\r' read -r t0 t1 t2 rest; do
     [ -n "${t0:-}" ] || continue
-    case "$core" in
+    case "$name" in
+      clashtui)
+        case "${t1:-} ${t2:-} ${rest:-}" in
+          *dirty*) ;;
+          *) if [ "$t0" = clashtui ] && [ -n "${t1:-}" ]; then printf '%s' "$t1"; fi ;;
+        esac
+        ;;
       mihomo)
         if [ "$t0" = Mihomo ] && [ -n "${t2:-}" ]; then printf '%s' "$t2"; fi
         ;;
@@ -515,20 +538,21 @@ parse_core_version_output() {
         ;;
     esac
     break
-  done || true
+  done <<< "$output"
 }
 
-installed_core_version() {
-  local core="$1" exe="$2" flag output
+installed_binary_version() {
+  local name="$1" exe="$2" flag output
   [ -f "$exe" ] && [ -x "$exe" ] || return 0
-  case "$core" in
+  case "$name" in
+    clashtui) flag=-V ;;
     mihomo) flag=-v ;;
     sing-box) flag=version ;;
     *) return 0 ;;
   esac
   output=$("$exe" "$flag" 2>/dev/null || true)
   [ -n "$output" ] || return 0
-  parse_core_version_output "$core" "$output"
+  parse_binary_version_output "$name" "$output"
 }
 
 version_matches_tag() {
@@ -540,7 +564,7 @@ version_matches_tag() {
 
 prepare_binary() {
   local name="$1" destination="$2" repo="$3" version="$4" work="$5" upgrade="${6:-false}" prerelease="${7:-false}"
-  local existing os arch tag asset upstream output platform installed_ver musl_suffix=
+  local existing os arch tag asset upstream output platform installed_ver label musl_suffix=
   if [ "$upgrade" != true ] && { [ "$name" != clashtui ] || { [ "$version" = latest ] && [ "$prerelease" != true ]; }; }; then
     existing=$(existing_binary "$name" "$destination")
     if [ -n "$existing" ]; then printf '%s' "$existing"; return; fi
@@ -551,23 +575,20 @@ prepare_binary() {
   case "$name" in
     mihomo) upstream=MetaCubeX/mihomo; version=latest; prerelease=false ;;
     sing-box) upstream=SagerNet/sing-box; version=latest; prerelease=false ;;
-    clashtui) case "$arch" in amd64|arm64) ;; *) die "No ClashTui release binary for $arch; install it in PATH first" ;; esac ;;
+    clashtui) case "$arch" in amd64|arm64) ;; *) die "No ClashTui release binary for $arch; install it in PATH first or pass --clashtui-bin" ;; esac ;;
   esac
   if [ "$os" = darwin ]; then
     case "$arch" in amd64|arm64) ;; *) die "Unsupported macOS architecture: $arch" ;; esac
   fi
   tag=$(release_tag "$upstream" "$version" "$work" "$prerelease")
-  if [ "$upgrade" = true ]; then
-    case "$name" in
-      mihomo|sing-box)
-        installed_ver=$(installed_core_version "$name" "$destination")
-        if version_matches_tag "$installed_ver" "$tag"; then
-          log_info "Core $name is already up to date ($tag): $destination"
-          printf '%s' "$destination"
-          return 0
-        fi
-        ;;
-    esac
+  if [ "$upgrade" = true ] || [ "$name" = clashtui ]; then
+    installed_ver=$(installed_binary_version "$name" "$destination")
+    if version_matches_tag "$installed_ver" "$tag"; then
+      if [ "$name" = clashtui ]; then label=ClashTui; else label="Core $name"; fi
+      log_info "$label is already up to date ($tag): $destination"
+      printf '%s' "$destination"
+      return 0
+    fi
   fi
   if [ "$os" = linux ] && is_linux_musl; then
     musl_suffix=-musl
@@ -1062,7 +1083,13 @@ install_project() {
   directory=$(installation_dir "$scope" "$backend")
 
   # Phase 1: finish downloads in $work before mutating the installed tree.
-  prepare_binary clashtui "$directory/bin/clashtui" "$repo" "$version" "$work" "$upgrade" "$prerelease" > "$work/clashtui.source"
+  if [ -n "$clashtui_bin_path" ]; then
+    binary=$(resolve_local_clashtui_bin "$clashtui_bin_path")
+    log_info "Use local clashtui binary: $binary"
+    printf '%s' "$binary" > "$work/clashtui.source"
+  else
+    prepare_binary clashtui "$directory/bin/clashtui" "$repo" "$version" "$work" "$upgrade" "$prerelease" > "$work/clashtui.source"
+  fi
   for core in $(selected_cores "$selection"); do
     prepare_binary "$core" "$directory/$core/$core" "$repo" "$version" "$work" "$upgrade_core" false > "$work/$core.source"
   done
@@ -1100,7 +1127,11 @@ install_project() {
     create_service "$core" "$scope" "$backend" "$work"
   done
   binary=$(cat "$work/clashtui.source")
-  install_binary "$binary" "$directory/bin/clashtui" "$scope"
+  local quiet_clashtui_keep=false
+  if [ -z "$clashtui_bin_path" ] && { [ "$upgrade" = true ] || [ "$version" != latest ] || [ "$prerelease" = true ]; }; then
+    quiet_clashtui_keep=true
+  fi
+  install_binary "$binary" "$directory/bin/clashtui" "$scope" "$quiet_clashtui_keep"
   install_user_config "$contrib" "$scope" "$backend" "$work" "$reset_config"
   ensure_cli_link "$scope" "$directory/bin/clashtui"
   reload_services "$scope" "$backend"
@@ -1147,13 +1178,13 @@ main() (
   local action=install scope=system selection=all backend=auto-detect
   local repo=JohanChane/clashtui version=latest templates=yes rules_dat=yes
   local no_prompt=false upgrade=false no_core_upgrade=false reset_config=false prerelease=false
-  local contrib_path=
+  local contrib_path= clashtui_bin_path=
   local scope_set=false core_set=false templates_set=false rules_set=false work
   parse_options "$@"
   backend=$(resolve_backend "$backend")
   resolve_choices
-  readonly action scope selection backend repo version templates rules_dat no_prompt upgrade no_core_upgrade reset_config prerelease contrib_path
-  preflight "$scope" "$backend" "$no_prompt" "$action"
+  readonly action scope selection backend repo version templates rules_dat no_prompt upgrade no_core_upgrade reset_config prerelease contrib_path clashtui_bin_path
+  preflight "$scope" "$backend" "$no_prompt" "$action" "$clashtui_bin_path"
   if [ "$action" = uninstall ]; then
     uninstall_project
   else

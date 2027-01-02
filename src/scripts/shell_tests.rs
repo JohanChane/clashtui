@@ -387,6 +387,7 @@ run_privileged true || fail 'must not override 77'
     );
 
     let bootout_marker = h.dir.join("bootout.marker");
+    let script_dir = Some(h.manifest_scripts.as_path());
     for (rel_script, op, expect_fail_code) in [
         ("coresrvctrl/systemd/service.sh", "start", 42),
         ("coresrvctrl/openrc/service.sh", "start", 42),
@@ -394,80 +395,77 @@ run_privileged true || fail 'must not override 77'
         // launchd stop exercises `run_launchctl bootout "$target" || fail ...`
         ("coresrvctrl/launchd/service.sh", "stop", 1),
     ] {
-        for inject_dir in [Some(h.manifest_scripts.as_path()), None] {
-            let args = [
-                "--operation",
-                op,
-                "--scope",
-                "system",
-                "--service-name",
-                "clashtui_mihomo",
-            ];
-            let _ = std::fs::remove_file(&bootout_marker);
-            let marker_str = bootout_marker.to_str().unwrap();
+        let args = [
+            "--operation",
+            op,
+            "--scope",
+            "system",
+            "--service-name",
+            "clashtui_mihomo",
+        ];
+        let _ = std::fs::remove_file(&bootout_marker);
+        let marker_str = bootout_marker.to_str().unwrap();
 
-            let ok = h.run_script(
+        let ok = h.run_script(
+            rel_script,
+            &args,
+            script_dir,
+            &[
+                ("MOCK_SUDO_MODE", "ok"),
+                ("MOCK_SVC_STATE", "inactive"),
+                ("MOCK_BOOTOUT_MARKER", marker_str),
+            ],
+            Input::Closed,
+        );
+        assert_eq!(
+            ok.status.code(),
+            Some(0),
+            "{rel_script} {op} stderr={:?}",
+            String::from_utf8_lossy(&ok.captured.stderr)
+        );
+        if rel_script.contains("launchd") && op == "stop" {
+            assert!(
+                bootout_marker.exists(),
+                "launchd stop should invoke bootout"
+            );
+        }
+
+        for auth_mode in ["need_pw", "sudo_rs"] {
+            let _ = std::fs::remove_file(&bootout_marker);
+            let auth = h.run_script(
                 rel_script,
                 &args,
-                inject_dir,
+                script_dir,
                 &[
-                    ("MOCK_SUDO_MODE", "ok"),
+                    ("MOCK_SUDO_MODE", auth_mode),
                     ("MOCK_SVC_STATE", "inactive"),
                     ("MOCK_BOOTOUT_MARKER", marker_str),
                 ],
                 Input::Closed,
             );
             assert_eq!(
-                ok.status.code(),
-                Some(0),
-                "{rel_script} {op} inject={} stderr={:?}",
-                inject_dir.is_some(),
-                String::from_utf8_lossy(&ok.captured.stderr)
-            );
-            if rel_script.contains("launchd") && op == "stop" {
-                assert!(
-                    bootout_marker.exists(),
-                    "launchd stop should invoke bootout"
-                );
-            }
-
-            for auth_mode in ["need_pw", "sudo_rs"] {
-                let _ = std::fs::remove_file(&bootout_marker);
-                let auth = h.run_script(
-                    rel_script,
-                    &args,
-                    inject_dir,
-                    &[
-                        ("MOCK_SUDO_MODE", auth_mode),
-                        ("MOCK_SVC_STATE", "inactive"),
-                        ("MOCK_BOOTOUT_MARKER", marker_str),
-                    ],
-                    Input::Closed,
-                );
-                assert_eq!(
-                    auth.status.code(),
-                    Some(AUTH_REQUIRED_EXIT_CODE),
-                    "{rel_script} {op} {auth_mode}"
-                );
-            }
-
-            let _ = std::fs::remove_file(&bootout_marker);
-            let failed = h.run_script(
-                rel_script,
-                &args,
-                inject_dir,
-                &[
-                    ("MOCK_SUDO_MODE", "cmd_fail"),
-                    ("MOCK_SVC_STATE", "inactive"),
-                    ("MOCK_BOOTOUT_MARKER", marker_str),
-                ],
-                Input::Closed,
-            );
-            assert_eq!(failed.status.code(), Some(expect_fail_code));
-            assert!(
-                String::from_utf8_lossy(&failed.captured.stderr).contains("backend failure detail")
+                auth.status.code(),
+                Some(AUTH_REQUIRED_EXIT_CODE),
+                "{rel_script} {op} {auth_mode}"
             );
         }
+
+        let _ = std::fs::remove_file(&bootout_marker);
+        let failed = h.run_script(
+            rel_script,
+            &args,
+            script_dir,
+            &[
+                ("MOCK_SUDO_MODE", "cmd_fail"),
+                ("MOCK_SVC_STATE", "inactive"),
+                ("MOCK_BOOTOUT_MARKER", marker_str),
+            ],
+            Input::Closed,
+        );
+        assert_eq!(failed.status.code(), Some(expect_fail_code));
+        assert!(
+            String::from_utf8_lossy(&failed.captured.stderr).contains("backend failure detail")
+        );
     }
 
     // End-to-end ScriptConfig::execute -> command::run with unix.json template.
@@ -740,6 +738,7 @@ fn unix_shell_named_args_and_script_entry_contracts() {
     std::fs::create_dir_all(home.join("Library/LaunchAgents")).unwrap();
     std::fs::create_dir_all(&xdg_rt).unwrap();
 
+    let script_dir = Some(h.manifest_scripts.as_path());
     for (rel_script, unit_file) in [
         (
             "coresrvctrl/systemd/service.sh",
@@ -754,167 +753,196 @@ fn unix_shell_named_args_and_script_entry_contracts() {
             home.join("Library/LaunchAgents/clashtui_mihomo.plist"),
         ),
     ] {
-        for inject_dir in [Some(h.manifest_scripts.as_path()), None] {
-            let ok = h.run_script(
-                rel_script,
-                &[
-                    "--service-name",
-                    "clashtui_mihomo",
-                    "--scope=system",
-                    "--operation=status",
-                ],
-                inject_dir,
-                &[],
-                Input::Closed,
-            );
-            assert_eq!(ok.status.code(), Some(0));
-            assert_eq!(ok.captured.stdout, b"active\n");
+        let ok = h.run_script(
+            rel_script,
+            &[
+                "--service-name",
+                "clashtui_mihomo",
+                "--scope=system",
+                "--operation=status",
+            ],
+            script_dir,
+            &[],
+            Input::Closed,
+        );
+        assert_eq!(ok.status.code(), Some(0));
+        assert_eq!(ok.captured.stdout, b"active\n");
 
+        std::fs::write(&unit_file, "unit").unwrap();
+        let bootout_marker = h.dir.join("uninstall.bootout");
+        let _ = std::fs::remove_file(&bootout_marker);
+        let uninst = h.run_script(
+            rel_script,
+            &[
+                "--operation=uninstall",
+                "--scope=user",
+                "--service-name=clashtui_mihomo",
+            ],
+            script_dir,
+            &[
+                ("HOME", home.to_str().unwrap()),
+                ("XDG_CONFIG_HOME", xdg_cfg.to_str().unwrap()),
+                ("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap()),
+                ("MOCK_BOOTOUT_MARKER", bootout_marker.to_str().unwrap()),
+            ],
+            Input::Closed,
+        );
+        assert_eq!(
+            uninst.status.code(),
+            Some(0),
+            "{rel_script} uninstall stderr={:?}",
+            String::from_utf8_lossy(&uninst.captured.stderr)
+        );
+        assert!(!unit_file.exists(), "{rel_script} did not remove unit file");
+
+        if rel_script.contains("launchd") {
+            // Verify launchd unload_service polls until asynchronous bootout finishes.
             std::fs::write(&unit_file, "unit").unwrap();
-            let bootout_marker = h.dir.join("uninstall.bootout");
-            let _ = std::fs::remove_file(&bootout_marker);
-            let uninst = h.run_script(
+            let async_marker = h.dir.join("async.bootout");
+            let _ = std::fs::remove_file(&async_marker);
+            let _ = std::fs::remove_file(h.dir.join("async.bootout.polled"));
+            let async_uninst = h.run_script(
                 rel_script,
                 &[
                     "--operation=uninstall",
                     "--scope=user",
                     "--service-name=clashtui_mihomo",
                 ],
-                inject_dir,
+                script_dir,
                 &[
                     ("HOME", home.to_str().unwrap()),
-                    ("XDG_CONFIG_HOME", xdg_cfg.to_str().unwrap()),
-                    ("XDG_RUNTIME_DIR", xdg_rt.to_str().unwrap()),
-                    ("MOCK_BOOTOUT_MARKER", bootout_marker.to_str().unwrap()),
+                    ("MOCK_BOOTOUT_MARKER", async_marker.to_str().unwrap()),
+                    ("MOCK_BOOTOUT_ASYNC_ONCE", "1"),
                 ],
                 Input::Closed,
             );
             assert_eq!(
-                uninst.status.code(),
+                async_uninst.status.code(),
                 Some(0),
-                "{rel_script} uninstall stderr={:?}",
-                String::from_utf8_lossy(&uninst.captured.stderr)
+                "launchd async bootout uninstall stderr={:?}",
+                String::from_utf8_lossy(&async_uninst.captured.stderr)
             );
-            assert!(!unit_file.exists(), "{rel_script} did not remove unit file");
-
-            if rel_script.contains("launchd") {
-                // Verify launchd unload_service polls until asynchronous bootout finishes.
-                std::fs::write(&unit_file, "unit").unwrap();
-                let async_marker = h.dir.join("async.bootout");
-                let _ = std::fs::remove_file(&async_marker);
-                let _ = std::fs::remove_file(h.dir.join("async.bootout.polled"));
-                let async_uninst = h.run_script(
-                    rel_script,
-                    &[
-                        "--operation=uninstall",
-                        "--scope=user",
-                        "--service-name=clashtui_mihomo",
-                    ],
-                    inject_dir,
-                    &[
-                        ("HOME", home.to_str().unwrap()),
-                        ("MOCK_BOOTOUT_MARKER", async_marker.to_str().unwrap()),
-                        ("MOCK_BOOTOUT_ASYNC_ONCE", "1"),
-                    ],
-                    Input::Closed,
-                );
-                assert_eq!(
-                    async_uninst.status.code(),
-                    Some(0),
-                    "launchd async bootout uninstall stderr={:?}",
-                    String::from_utf8_lossy(&async_uninst.captured.stderr)
-                );
-                assert!(h.dir.join("async.bootout.polled").exists());
-                assert!(!unit_file.exists());
-            }
-
-            let legacy = h.run_script(
-                rel_script,
-                &["start", "system", "clashtui_mihomo"],
-                inject_dir,
-                &[],
-                Input::Closed,
-            );
-            assert_fail(&legacy, "Unknown argument: start", rel_script);
+            assert!(h.dir.join("async.bootout.polled").exists());
+            assert!(!unit_file.exists());
         }
+
+        let legacy = h.run_script(
+            rel_script,
+            &["start", "system", "clashtui_mihomo"],
+            script_dir,
+            &[],
+            Input::Closed,
+        );
+        assert_fail(&legacy, "Unknown argument: start", rel_script);
     }
 
     // Real copy.sh
     let sample = b"hello\n\n";
     let expected_osc52 = b"\x1b]52;c;aGVsbG8KCg==\x07";
-    for inject_dir in [Some(h.manifest_scripts.as_path()), None] {
-        let default_auto = h.run_script(
+    let default_auto = h.run_script(
+        "clipboard/copy.sh",
+        &[],
+        script_dir,
+        &[("SSH_TTY", "/dev/pts/0")],
+        Input::Bytes(sample.to_vec()),
+    );
+    assert_eq!(default_auto.status.code(), Some(0));
+    assert_eq!(default_auto.captured.stdout, expected_osc52);
+
+    for args in [&["--backend", "osc52"][..], &["--backend=osc52"][..]] {
+        let explicit = h.run_script(
             "clipboard/copy.sh",
+            args,
+            script_dir,
             &[],
-            inject_dir,
-            &[("SSH_TTY", "/dev/pts/0")],
             Input::Bytes(sample.to_vec()),
         );
-        assert_eq!(default_auto.status.code(), Some(0));
-        assert_eq!(default_auto.captured.stdout, expected_osc52);
+        assert_eq!(explicit.status.code(), Some(0));
+        assert_eq!(explicit.captured.stdout, expected_osc52);
+    }
 
-        for args in [&["--backend", "osc52"][..], &["--backend=osc52"][..]] {
-            let explicit = h.run_script(
-                "clipboard/copy.sh",
-                args,
-                inject_dir,
-                &[],
-                Input::Bytes(sample.to_vec()),
-            );
-            assert_eq!(explicit.status.code(), Some(0));
-            assert_eq!(explicit.captured.stdout, expected_osc52);
-        }
-
-        for (args, expected) in [
-            (vec!["auto"], "Unknown argument: auto"),
-            (vec!["--backend"], "Missing value for --backend"),
-            (
-                vec!["--backend", "unknown"],
-                "Unknown clipboard backend: unknown",
-            ),
-        ] {
-            let res = h.run_script(
-                "clipboard/copy.sh",
-                &args,
-                inject_dir,
-                &[],
-                Input::Bytes(b"x".to_vec()),
-            );
-            assert_fail(&res, expected, &format!("copy.sh {args:?}"));
-        }
+    for (args, expected) in [
+        (vec!["auto"], "Unknown argument: auto"),
+        (vec!["--backend"], "Missing value for --backend"),
+        (
+            vec!["--backend", "unknown"],
+            "Unknown clipboard backend: unknown",
+        ),
+    ] {
+        let res = h.run_script(
+            "clipboard/copy.sh",
+            &args,
+            script_dir,
+            &[],
+            Input::Bytes(b"x".to_vec()),
+        );
+        assert_fail(&res, expected, &format!("copy.sh {args:?}"));
     }
 
     // Real open.sh
-    for inject_dir in [Some(h.manifest_scripts.as_path()), None] {
-        let darwin_ok = h.run_script(
-            "files/open.sh",
-            &["--path", "/dir/--weird=name"],
-            inject_dir,
-            &[("MOCK_UNAME", "Darwin")],
-            Input::Closed,
-        );
-        assert_eq!(darwin_ok.status.code(), Some(0));
-        assert_eq!(darwin_ok.captured.stdout, b"open:1:/dir/--weird=name\n");
+    let darwin_ok = h.run_script(
+        "files/open.sh",
+        &["--path", "/dir/--weird=name"],
+        script_dir,
+        &[("MOCK_UNAME", "Darwin")],
+        Input::Closed,
+    );
+    assert_eq!(darwin_ok.status.code(), Some(0));
+    assert_eq!(darwin_ok.captured.stdout, b"open:1:/dir/--weird=name\n");
 
-        let linux_ok = h.run_script(
-            "files/open.sh",
-            &["--path=/dir/--weird=name"],
-            inject_dir,
-            &[("MOCK_UNAME", "Linux"), ("DISPLAY", ":0")],
-            Input::Closed,
-        );
-        assert_eq!(linux_ok.status.code(), Some(0));
-        assert_eq!(linux_ok.captured.stdout, b"xdg-open:1:/dir/--weird=name\n");
+    let linux_ok = h.run_script(
+        "files/open.sh",
+        &["--path=/dir/--weird=name"],
+        script_dir,
+        &[("MOCK_UNAME", "Linux"), ("DISPLAY", ":0")],
+        Input::Closed,
+    );
+    assert_eq!(linux_ok.status.code(), Some(0));
+    assert_eq!(linux_ok.captured.stdout, b"xdg-open:1:/dir/--weird=name\n");
 
-        let no_desktop = h.run_script(
-            "files/open.sh",
-            &["--path", "/tmp/a"],
-            inject_dir,
-            &[("MOCK_UNAME", "Linux")],
-            Input::Closed,
-        );
-        assert_fail(&no_desktop, "mode: \"interactive\"", "open.sh no desktop");
-    }
+    let no_desktop = h.run_script(
+        "files/open.sh",
+        &["--path", "/tmp/a"],
+        script_dir,
+        &[("MOCK_UNAME", "Linux")],
+        Input::Closed,
+    );
+    assert_fail(&no_desktop, "mode: \"interactive\"", "open.sh no desktop");
+
+    // Verify relative `${CLASHTUI_SCRIPT_DIR:-...}` fallback when env var is unset at both directory depths.
+    let unset_svc = h.run_script(
+        "coresrvctrl/systemd/service.sh",
+        &[
+            "--operation=status",
+            "--scope=system",
+            "--service-name=clashtui_mihomo",
+        ],
+        None,
+        &[],
+        Input::Closed,
+    );
+    assert_eq!(unset_svc.status.code(), Some(0));
+    assert_eq!(unset_svc.captured.stdout, b"active\n");
+
+    let unset_copy = h.run_script(
+        "clipboard/copy.sh",
+        &["--backend=osc52"],
+        None,
+        &[],
+        Input::Bytes(sample.to_vec()),
+    );
+    assert_eq!(unset_copy.status.code(), Some(0));
+    assert_eq!(unset_copy.captured.stdout, expected_osc52);
+
+    let unset_open = h.run_script(
+        "files/open.sh",
+        &["--path", "/tmp/a"],
+        None,
+        &[("MOCK_UNAME", "Darwin")],
+        Input::Closed,
+    );
+    assert_eq!(unset_open.status.code(), Some(0));
+    assert_eq!(unset_open.captured.stdout, b"open:1:/tmp/a\n");
 }
 
 #[test]

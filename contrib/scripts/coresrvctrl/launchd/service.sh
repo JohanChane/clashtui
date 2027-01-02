@@ -40,9 +40,9 @@ inspect_plist() {
     [ -d "$probe" ] && [ -r "$probe" ] && [ -x "$probe" ] || fail "Cannot inspect $directory"
     if [ -f "$plist" ]; then
         [ -r "$plist" ] || fail "Cannot read $plist"
-        printf 'inactive\n'
+        plist_state=inactive
     else
-        printf 'missing\n'
+        plist_state=missing
     fi
 }
 
@@ -64,7 +64,8 @@ query_status() {
         *) fail "$details" ;;
     esac
     run_launchctl print "$domain" >/dev/null || fail "Cannot query launchd domain: $domain"
-    state=$(inspect_plist) || fail "Cannot inspect $plist"
+    inspect_plist
+    state=$plist_state
 }
 
 unload_service() {
@@ -80,8 +81,8 @@ unload_service() {
 }
 
 load_service() {
-    file_state=$(inspect_plist) || fail "Cannot inspect $plist"
-    [ "$file_state" = inactive ] || fail "Cannot read $plist"
+    inspect_plist
+    [ "$plist_state" = inactive ] || fail "Cannot read $plist"
     # Force this manual load without changing the persistent autostart override.
     run_launchctl load -F "$plist" || fail 'launchctl load failed'
     query_status

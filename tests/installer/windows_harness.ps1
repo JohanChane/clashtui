@@ -89,10 +89,6 @@ function Invoke-CoreServiceOperation(
     [bool]$NoPrompt = $false
 ) {
     if ($Operation -eq "stop" -and $ServiceName -eq "clashtui_mihomo") {
-        if ($env:MOCK_LOG_DISPLACED -eq "1") {
-            $oldExists = Test-Path -LiteralPath (Join-Path $script:MockInstallDir "mihomo\mihomo.exe.old") -PathType Leaf
-            Write-MockEvent "displaced_before_stop:$oldExists"
-        }
         if ($env:MOCK_FAIL_STOP -eq "1") {
             throw "Simulated service stop failure for $ServiceName"
         }
@@ -118,16 +114,24 @@ function Resolve-ReleaseTag([string]$RepoName, [string]$TargetVersion, [bool]$In
     return "v1.0.0"
 }
 
-function New-MockCoreExe([string]$ExePath, [string]$CoreName, [string]$Version) {
-    $line = if ($CoreName -eq "mihomo") {
-        "Mihomo Meta $Version windows amd64 with go1.26"
-    } else {
-        "sing-box version $($Version.TrimStart('v', 'V'))"
+function New-MockBinaryExe([string]$ExePath, [string]$BinaryName, [string]$Version) {
+    $cleanVer = $Version.TrimStart('v', 'V')
+    $line = switch ($BinaryName) {
+        "clashtui" {
+            if ($env:MOCK_CLASHTUI_DIRTY -eq "1") { "clashtui $cleanVer (779029c dirty)" }
+            else { "clashtui $cleanVer (779029c)" }
+        }
+        "mihomo"   { "Mihomo Meta $Version windows amd64 with go1.26" }
+        "sing-box" { "sing-box version $cleanVer" }
     }
-    $flag = if ($CoreName -eq "mihomo") { "-v" } else { "version" }
+    $flag = switch ($BinaryName) {
+        "clashtui" { "-V" }
+        "mihomo"   { "-v" }
+        "sing-box" { "version" }
+    }
     $src = @"
 using System;
-public static class MockCoreProgram {
+public static class MockBinaryProgram {
     public static int Main(string[] args) {
         if (args.Length > 0 && args[0] == "$flag") {
             Console.WriteLine("$line");
@@ -140,7 +144,7 @@ public static class MockCoreProgram {
     Add-Type -TypeDefinition $src -OutputAssembly $ExePath -OutputType ConsoleApplication | Out-Null
 }
 
-function New-MockZip([string]$ZipPath, [string]$EntryName, [string]$Payload, [string]$RealCoreName = "", [string]$RealCoreVer = "") {
+function New-MockZip([string]$ZipPath, [string]$EntryName, [string]$Payload, [string]$RealBinName = "", [string]$RealBinVer = "") {
     if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
     $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("mock_zip_" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
@@ -150,8 +154,8 @@ function New-MockZip([string]$ZipPath, [string]$EntryName, [string]$Payload, [st
         if ($entryParent -and -not (Test-Path -LiteralPath $entryParent)) {
             New-Item -ItemType Directory -Path $entryParent -Force | Out-Null
         }
-        if (-not [string]::IsNullOrEmpty($RealCoreName)) {
-            New-MockCoreExe $entryPath $RealCoreName $RealCoreVer
+        if (-not [string]::IsNullOrEmpty($RealBinName)) {
+            New-MockBinaryExe $entryPath $RealBinName $RealBinVer
         } else {
             [System.IO.File]::WriteAllText($entryPath, $Payload, (New-Object System.Text.UTF8Encoding $false))
         }
@@ -174,13 +178,13 @@ function Invoke-Download([string]$Uri, [string]$Destination) {
     }
     $ver = if ($env:MOCK_DL_VER) { $env:MOCK_DL_VER } else { "v1" }
     $rulesVer = if ($env:MOCK_RULES_VER) { $env:MOCK_RULES_VER } else { $ver }
-    $realCore = ($env:MOCK_REAL_CORE_EXE -eq "1")
+    $realBin = ($env:MOCK_REAL_CORE_EXE -eq "1")
     if ($Uri -match "clashtui-windows-.*\.zip$") {
-        New-MockZip $Destination "clashtui.exe" "clashtui-$ver"
+        New-MockZip $Destination "clashtui.exe" "clashtui-$ver" ($(if ($realBin) { "clashtui" } else { "" })) $ver
     } elseif ($Uri -match "mihomo-windows-.*\.zip$") {
-        New-MockZip $Destination "mihomo-windows-amd64.exe" "mihomo-$ver" ($(if ($realCore) { "mihomo" } else { "" })) $ver
+        New-MockZip $Destination "mihomo-windows-amd64.exe" "mihomo-$ver" ($(if ($realBin) { "mihomo" } else { "" })) $ver
     } elseif ($Uri -match "sing-box-.*\.zip$") {
-        New-MockZip $Destination "sing-box-pkg\sing-box.exe" "sing-box-$ver" ($(if ($realCore) { "sing-box" } else { "" })) $ver
+        New-MockZip $Destination "sing-box-pkg\sing-box.exe" "sing-box-$ver" ($(if ($realBin) { "sing-box" } else { "" })) $ver
     } else {
         [System.IO.File]::WriteAllText($Destination, "rules-$rulesVer", (New-Object System.Text.UTF8Encoding $false))
     }

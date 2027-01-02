@@ -298,6 +298,20 @@ fn unix_installer_rejects_invalid_and_conflicting_options() {
             "Cannot combine --reset-config with --uninstall",
         ),
         (
+            &["--uninstall", "--clashtui-bin", "/bin/sh", "--no-prompt"][..],
+            "Cannot combine --clashtui-bin with --uninstall",
+        ),
+        (
+            &[
+                "--clashtui-bin",
+                "/nonexistent/clashtui-bin",
+                "--service-controller",
+                "systemd",
+                "--no-prompt",
+            ][..],
+            "Invalid --clashtui-bin",
+        ),
+        (
             &["--prerelease", "--version", "v1.0.0", "--no-prompt"][..],
             "Cannot combine --prerelease with --version",
         ),
@@ -491,7 +505,11 @@ fn unix_installer_copies_binaries_manages_cli_links_and_preserves_configs_on_upg
         "foreign-clashtui"
     );
 
-    // 5. --upgrade skips downloading cores whose -v / version output already matches release tag v1.0.0
+    // 5. --upgrade skips downloading clashtui (-V, non-dirty) and cores (-v / version) matching release tag v1.0.0
+    write_executable(
+        h.user_install.join("bin/clashtui"),
+        "#!/bin/sh\nif [ \"${1:-}\" = -V ]; then printf 'clashtui 1.0.0 (779029c)\\n'; fi\n",
+    );
     write_executable(
         h.user_install.join("sing-box/sing-box"),
         "#!/bin/sh\nif [ \"${1:-}\" = version ]; then printf 'sing-box version 1.0.0\\n'; fi\n",
@@ -508,13 +526,70 @@ fn unix_installer_copies_binaries_manages_cli_links_and_preserves_configs_on_upg
         ],
         "v4",
     );
+    assert!(up_to_date_stderr.contains("ClashTui is already up to date (v1.0.0)"));
     assert!(up_to_date_stderr.contains("Core sing-box is already up to date (v1.0.0)"));
     assert!(!up_to_date_stderr.contains("Keep binary:"));
-    let skip_downloads = std::fs::read_to_string(&h.curl_log).unwrap();
-    assert!(skip_downloads.contains("clashtui-"));
+    let skip_downloads = std::fs::read_to_string(&h.curl_log).unwrap_or_default();
+    assert!(
+        !skip_downloads.contains("clashtui-linux-"),
+        "clashtui archive should not be downloaded when clean -V matches v1.0.0: {skip_downloads}"
+    );
     assert!(
         !skip_downloads.contains("sing-box-1.0.0-"),
         "sing-box archive should not be downloaded when already at v1.0.0: {skip_downloads}"
+    );
+
+    // 5b. A dirty clashtui -V build (`(779029c dirty)`) is NOT skipped on --upgrade;
+    //     and --clashtui-bin installs a local binary directly without downloading clashtui from GitHub.
+    write_executable(
+        h.user_install.join("bin/clashtui"),
+        "#!/bin/sh\nif [ \"${1:-}\" = -V ]; then printf 'clashtui 1.0.0 (779029c dirty)\\n'; fi\n",
+    );
+    h.clear_curl_log();
+    h.assert_ok(
+        &[
+            "--upgrade",
+            "--no-core-upgrade",
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            h.contrib_arg(),
+            "--no-prompt",
+        ],
+        "v4",
+    );
+    let dirty_downloads = std::fs::read_to_string(&h.curl_log).unwrap();
+    assert!(
+        dirty_downloads.contains("clashtui-linux-"),
+        "dirty clashtui build must be replaced on --upgrade: {dirty_downloads}"
+    );
+
+    let local_bin = h.dir.join("local-built-clashtui");
+    write_executable(&local_bin, "#!/bin/sh\nprintf 'local-clashtui-custom\\n'\n");
+    h.clear_curl_log();
+    let local_bin_stderr = h.assert_ok(
+        &[
+            "--upgrade",
+            "--no-core-upgrade",
+            "--clashtui-bin",
+            local_bin.to_str().unwrap(),
+            "--service-controller",
+            "systemd",
+            "--contrib-dir",
+            h.contrib_arg(),
+            "--no-prompt",
+        ],
+        "v9",
+    );
+    assert!(local_bin_stderr.contains("Use local clashtui binary:"));
+    assert!(
+        !h.curl_log.exists(),
+        "--clashtui-bin with --contrib-dir and --no-core-upgrade must perform zero curl calls"
+    );
+    assert!(
+        std::fs::read_to_string(h.user_install.join("bin/clashtui"))
+            .unwrap()
+            .contains("local-clashtui-custom")
     );
 
     // 6. Omitting --contrib-dir downloads contrib.tar.gz from the release even when run from installs/install

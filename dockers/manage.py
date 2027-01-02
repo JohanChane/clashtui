@@ -398,99 +398,11 @@ def _build_clashtui(t: dict) -> str:
     return rust_target
 
 
-def _sync_container_binary(t: dict, rust_target: str, scope: str):
-    """Atomically replace the clashtui binary inside the container."""
-    src = f"{CONTAINER_WORKDIR}/target/{rust_target}/release/clashtui"
-    if scope == "user":
-        home = f"/home/{t['user']}" if "user" in t else "/root"
-        dest = f"{home}/.local/clashtui/bin/clashtui"
-    else:
-        dest = "/opt/clashtui/bin/clashtui"
-
-    script = r"""
-set -eu
-src="$1"; dest="$2"; scope="$3"
-as_scope() {
-  if [ "$scope" = system ] && [ "$(id -u)" -ne 0 ]; then sudo -n -- "$@"; else "$@"; fi
-}
-as_scope mkdir -p "$(dirname "$dest")"
-if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s "$src" "$dest"; then
-  as_scope chmod 755 "$dest"
-else
-  tmp=$(as_scope mktemp "$dest.tmp.XXXXXX")
-  trap 'as_scope rm -f "$tmp"' EXIT
-  as_scope install -m 755 "$src" "$tmp"
-  as_scope mv -f "$tmp" "$dest"
-  trap - EXIT
-fi
-"""
-    run(
-        [
-            "docker",
-            "exec",
-            "-w",
-            CONTAINER_WORKDIR,
-            *_maybe_user_env(t),
-            t["container"],
-            "sh",
-            "-c",
-            script,
-            "_",
-            src,
-            dest,
-            scope,
-        ]
-    )
-    print(f"Synced clashtui binary ({scope}): {dest}")
-
-
-def _detect_upgraded_scope(t: dict, is_user: bool) -> str:
-    """Match installs/install detect_existing_scope() after an --upgrade run."""
-    if is_user:
-        return "user"
-    script = r"""
-has_inst() { [ -f "$1/bin/clashtui" ] || [ -f "$1/mihomo/mihomo" ] || [ -f "$1/sing-box/sing-box" ]; }
-if has_inst /opt/clashtui; then
-  printf system
-elif has_inst "$HOME/.local/clashtui"; then
-  printf user
-else
-  printf system
-fi
-"""
-    result = subprocess.run(
-        [
-            "docker",
-            "exec",
-            "-w",
-            CONTAINER_WORKDIR,
-            *_maybe_user_env(t),
-            t["container"],
-            "sh",
-            "-c",
-            script,
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        err = (
-            result.stderr.strip()
-            or f"Failed to detect installed scope in {t['container']}"
-        )
-        print(err, file=sys.stderr)
-        sys.exit(result.returncode)
-    return result.stdout.strip()
-
-
-def _run_container_installer(t: dict, rust_target: str, install_args: list[str]):
-    """Run bash ./installs/install inside the container with local built binary on PATH."""
-    bin_dir = f"{CONTAINER_WORKDIR}/target/{rust_target}/release"
+def _run_container_installer(t: dict, install_args: list[str]):
+    """Run bash ./installs/install inside the container."""
     tty_args = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []
     script = f"""
-bin_dir="$1"; shift
 {_USER_RUNTIME_ENV_SH}
-export PATH="$bin_dir:$PATH"
 exec bash ./installs/install "$@"
 """
     run(
@@ -506,46 +418,56 @@ exec bash ./installs/install "$@"
             "-c",
             script,
             "_",
-            bin_dir,
             *install_args,
         ]
     )
 
 
+def _container_clashtui_bin(rust_target: str) -> str:
+    return f"{CONTAINER_WORKDIR}/target/{rust_target}/release/clashtui"
+
+
 def install_clashtui(args):
-    """Build clashtui on the host, run ./installs/install in the container, and sync binary."""
+    """Build clashtui on the host and run ./installs/install in the container."""
     t = _resolve_target(args.target)
     _require_running_container(t, args.target)
 
-    scope = "user" if args.is_user else "system"
     rust_target = _build_clashtui(t)
 
-    install_args = ["--contrib-dir", "./contrib"]
+    install_args = [
+        "--contrib-dir",
+        "./contrib",
+        "--clashtui-bin",
+        _container_clashtui_bin(rust_target),
+    ]
     if args.is_user:
         install_args.append("--is-user")
     install_args.append("-y")
 
-    _run_container_installer(t, rust_target, install_args)
-    _sync_container_binary(t, rust_target, scope)
+    _run_container_installer(t, install_args)
 
 
 def upgrade_clashtui(args):
-    """Build clashtui on the host, run ./installs/install --upgrade in the container, and sync binary."""
+    """Build clashtui on the host and run ./installs/install --upgrade in the container."""
     t = _resolve_target(args.target)
     _require_running_container(t, args.target)
 
     rust_target = _build_clashtui(t)
 
-    install_args = ["--upgrade", "--contrib-dir", "./contrib"]
+    install_args = [
+        "--upgrade",
+        "--contrib-dir",
+        "./contrib",
+        "--clashtui-bin",
+        _container_clashtui_bin(rust_target),
+    ]
     if args.is_user:
         install_args.append("--is-user")
     if args.reset_config:
         install_args.append("--reset-config")
     install_args.append("-y")
 
-    _run_container_installer(t, rust_target, install_args)
-    scope = _detect_upgraded_scope(t, args.is_user)
-    _sync_container_binary(t, rust_target, scope)
+    _run_container_installer(t, install_args)
 
 
 # ── main ─────────────────────────────────────────────────────────────
