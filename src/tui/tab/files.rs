@@ -181,13 +181,12 @@ mod tests {
             assert_eq!(tab.input_scope(), Scope::Profile);
             for scope in [Scope::Template, Scope::Profile] {
                 let current = tab.input_scope();
-                let Match::Execute(action) = input.feed(&"l".parse().unwrap(), current, current)
-                else {
+                let Match::Execute(action) = input.feed(&"l".parse().unwrap(), current) else {
                     panic!("the pane switch must resolve to an action");
                 };
                 tab.handle_action(action, &mut ui.commands);
                 assert_eq!(tab.input_scope(), scope);
-                let result = input.feed(&"x".parse().unwrap(), scope, scope);
+                let result = input.feed(&"x".parse().unwrap(), scope);
                 if scope == Scope::Template {
                     assert!(matches!(
                         result,

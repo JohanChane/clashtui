@@ -99,7 +99,7 @@ mod tests {
         let bindings = (0..count)
             .map(|i| ResolvedBinding {
                 on: KeySequence::Chord(["g".parse().unwrap(), i.to_string().parse().unwrap()]),
-                action: Some(Stub),
+                action: Stub,
                 desc: format!("Custom action {i}"),
             })
             .collect();

@@ -494,19 +494,13 @@ impl App {
             self.popup.handle_key_event(kv);
             return;
         }
-        let scope = self.tabs[self.shown].input_scope();
-        let map_scope = if self.help.is_active() {
+        if self.help.is_active() {
             self.input.cancel();
-            if !self.input.starts_chord(key::Scope::App, kv) {
-                self.help.handle_key_event(kv);
-                return;
-            }
-            self.help.dismiss();
-            key::Scope::App
-        } else {
-            scope
-        };
-        if let key::Match::Execute(action) = self.input.feed(kv, scope, map_scope) {
+            self.help.handle_key_event(kv);
+            return;
+        }
+        let scope = self.tabs[self.shown].input_scope();
+        if let key::Match::Execute(action) = self.input.feed(kv, scope) {
             match action {
                 Action::App(action) => self.handle_action(action),
                 action => self.tabs[self.shown].handle_action(action, &mut self.commands),

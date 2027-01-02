@@ -223,14 +223,14 @@ mod tests {
         let page = ('a'..='z')
             .map(|ch| ResolvedBinding {
                 on: KeySequence::Single(ch.to_string().parse().unwrap()),
-                action: Some(Stub::Page),
+                action: Stub::Page,
                 desc: format!("Page action {ch}"),
             })
             .collect();
         let globals = (1..=15)
             .map(|n| ResolvedBinding {
                 on: KeySequence::Single(format!("<F{n}>").parse().unwrap()),
-                action: Some(Stub::Global),
+                action: Stub::Global,
                 desc: format!("Global action {n}"),
             })
             .collect();

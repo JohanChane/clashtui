@@ -4,10 +4,7 @@ use super::config::{self, ResolvedBinding};
 use super::{Key, KeySequence, Scope, ScopedAction, notation};
 use anyhow::{Context, Result, bail, ensure};
 use serde_yml::{Mapping, Value};
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Write,
-};
+use std::{collections::HashMap, fmt::Write};
 
 /// An index into one immutable Keymaps instance; never a copy of a binding.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -28,8 +25,6 @@ pub(in crate::tui) struct RuntimeBinding<A> {
 #[derive(Default)]
 struct KeyLookup {
     dispatch: HashMap<Key, DispatchEntry>,
-    // Guards only: these never become executable bindings or help rows.
-    disabled: HashSet<KeySequence>,
 }
 
 pub(super) enum DispatchEntry {
@@ -134,16 +129,11 @@ impl<A: ScopedAction> Keymaps<A> {
     pub fn from_bindings(mut scopes: HashMap<Scope, Vec<ResolvedBinding<A>>>) -> Result<Self> {
         let mut bindings = Vec::new();
         let mut scope_bindings = HashMap::new();
-        let mut scope_disabled = HashMap::new();
         for scope in Scope::ALL {
             let mut ids = Vec::new();
-            let mut disabled = HashSet::new();
             for binding in scopes.remove(&scope).unwrap_or_default() {
                 let on = binding.on;
-                let Some(action) = binding.action else {
-                    disabled.insert(on);
-                    continue;
-                };
+                let action = binding.action;
                 on.validate_action()?;
                 ensure!(
                     action.scope() == scope,
@@ -160,7 +150,6 @@ impl<A: ScopedAction> Keymaps<A> {
             }
             ids.sort_by(|a, b| cmp_key_text(&bindings[a.0].key_text, &bindings[b.0].key_text));
             scope_bindings.insert(scope, ids.into_boxed_slice());
-            scope_disabled.insert(scope, disabled);
         }
         let mut maps = Self {
             bindings: bindings.into_boxed_slice(),
@@ -173,9 +162,7 @@ impl<A: ScopedAction> Keymaps<A> {
                 .iter()
                 .chain(maps.page_ids(scope))
                 .copied();
-            let mut lookup = KeyLookup::compile(ids, &maps.bindings)?;
-            lookup.disabled.extend(&scope_disabled[&Scope::App]);
-            lookup.disabled.extend(&scope_disabled[&scope]);
+            let lookup = KeyLookup::compile(ids, &maps.bindings)?;
             maps.key_lookup.insert(scope, lookup);
         }
         Ok(maps)
@@ -260,17 +247,6 @@ impl<A> Keymaps<A> {
 
     pub(super) fn second(&self, scope: Scope, prefix: &Key, key: &Key) -> Option<BindingId> {
         self.chord(scope, prefix)?.submap.get(key).copied()
-    }
-
-    pub(super) fn has_disabled_prefix(&self, scope: Scope, key: Key) -> bool {
-        self.key_lookup[&scope]
-            .disabled
-            .iter()
-            .any(|sequence| sequence.as_slice()[0] == key)
-    }
-
-    pub(super) fn is_disabled(&self, scope: Scope, sequence: KeySequence) -> bool {
-        self.key_lookup[&scope].disabled.contains(&sequence)
     }
 
     pub fn chord_view(&self, scope: Scope, prefix: Key) -> Option<ChordView<'_, A>> {
@@ -410,14 +386,14 @@ mod tests {
     fn runtime_construction_rejects_unmatchable_sequences_and_wrong_sources() {
         let binding = ResolvedBinding {
             on: KeySequence::Chord(["g".parse().unwrap(), "<Esc>".parse().unwrap()]),
-            action: Some(StubAction::LogsClear),
+            action: StubAction::LogsClear,
             desc: "Clear".into(),
         };
         assert!(Keymaps::from_bindings([(Scope::Logs, vec![binding])].into()).is_err());
 
         let binding = ResolvedBinding {
             on: KeySequence::Single("x".parse().unwrap()),
-            action: Some(StubAction::AppQuit),
+            action: StubAction::AppQuit,
             desc: "Quit".into(),
         };
         assert!(Keymaps::from_bindings([(Scope::Logs, vec![binding])].into()).is_err());
