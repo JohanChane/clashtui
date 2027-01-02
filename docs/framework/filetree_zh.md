@@ -53,9 +53,10 @@ src/
 │   └── utils.rs                     # 同步 HTTP 请求、2xx 状态校验与 Bearer 认证封装
 ├── http.rs                          # 同步外部订阅/资源 HTTP 2xx 下载、parallel_map 并发与域名提取
 ├── core_check.rs                    # 双核合并后配置语法校验（mihomo -t / sing-box check）
-├── profile.rs                       # Profile CRUD、导入更新、双核递归深合并渲染、subscription-userinfo 解析与格式化
+├── profile.rs                       # Profile CRUD、导入更新与双核递归深合并渲染
 ├── profile/
 │   ├── net_resource.rs              # 双核远程资源提取（Yaml/Json/Binary 校验）与并行拉取
+│   ├── traffic.rs                   # subscription-userinfo 流量头解析、并发查询与字节单位格式化
 │   ├── template.rs                  # 模板占位符解析与双核统一展开入口
 │   └── template/
 │       ├── mihomo.rs                # Mihomo YAML 模板展开

@@ -53,9 +53,10 @@ src/
 │   └── utils.rs                     # Synchronous HTTP requests, 2xx status validation, and Bearer auth wrapper
 ├── http.rs                          # Synchronous external subscription/resource HTTP 2xx downloads, parallel_map concurrency, and host extraction
 ├── core_check.rs                    # Post-merge config syntax validation for both cores (mihomo -t / sing-box check)
-├── profile.rs                       # Profile CRUD, import/update, dual-core recursive deep-merge rendering, and subscription-userinfo parsing
+├── profile.rs                       # Profile CRUD, import/update, and dual-core recursive deep-merge rendering
 ├── profile/
 │   ├── net_resource.rs              # Dual-core remote resource extraction (Yaml/Json/Binary validation) and parallel fetching
+│   ├── traffic.rs                   # subscription-userinfo traffic header parsing, parallel probing, and byte-unit formatting
 │   ├── template.rs                  # Template placeholder parsing and unified dual-core expansion entry
 │   └── template/
 │       ├── mihomo.rs                # Mihomo YAML template expansion
