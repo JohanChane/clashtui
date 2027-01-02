@@ -53,6 +53,7 @@ pub struct NetResourceUpdate {
     pub url: String,
     pub section: ResourceSection,
     pub ok: bool,
+    pub used_cache: bool,
     pub error: Option<String>,
 }
 
@@ -82,7 +83,15 @@ pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
         .iter()
         .map(|u| {
             let domain = http::extract_domain(&u.url).unwrap_or(&u.url);
-            if u.ok {
+            if u.ok && u.used_cache {
+                format!(
+                    "  {} {} {}: WARN (using cached copy) — {}",
+                    u.section,
+                    u.name,
+                    domain,
+                    u.error.as_deref().unwrap_or("download failed")
+                )
+            } else if u.ok {
                 format!("  {} {} {}: ok", u.section, u.name, domain)
             } else {
                 format!(
@@ -98,6 +107,32 @@ pub fn format_net_updates(updates: &[NetResourceUpdate]) -> String {
         .join("\n")
 }
 
+pub fn ensure_net_updates_succeeded(updates: &[NetResourceUpdate], label: &str) -> Result<()> {
+    let failures: Vec<String> = updates
+        .iter()
+        .filter(|u| !u.ok)
+        .map(|u| {
+            format!(
+                "  {} {}: {} — {}",
+                u.section,
+                u.name,
+                http::extract_domain(&u.url).unwrap_or(&u.url),
+                u.error.as_deref().unwrap_or("unknown error")
+            )
+        })
+        .collect();
+    ensure!(
+        failures.is_empty(),
+        "Failed to download {label}:\n{}",
+        failures.join("\n")
+    );
+    Ok(())
+}
+
+fn has_valid_cached_resource(path: &Path, format: ResourceFormat) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| validate_resource_bytes(format, &bytes).is_ok())
+}
+
 /// Download only net resources whose local cache files are currently missing on disk.
 pub fn fetch_missing_net_resources(
     cfg: &Config,
@@ -111,9 +146,11 @@ pub fn fetch_missing_net_resources(
             ResourceSection::RuleProvider,
         ])
         .into_iter()
-        .filter(|resource| !base_dir.join(&resource.path).exists())
+        .filter(|resource| {
+            !has_valid_cached_resource(&base_dir.join(&resource.path), resource.format)
+        })
         .collect();
-    fetch_net_resource_statuses_from_resources(cfg, &missing, base_dir, with_proxy)
+    fetch_net_resource_statuses_from_resources(cfg, &missing, base_dir, with_proxy, false)
 }
 
 pub(crate) fn fetch_net_resource_statuses_from_resources(
@@ -121,6 +158,7 @@ pub(crate) fn fetch_net_resource_statuses_from_resources(
     resources: &[NetResource],
     base_dir: &Path,
     with_proxy: bool,
+    allow_cache_fallback: bool,
 ) -> Vec<NetResourceUpdate> {
     if resources.is_empty() {
         return Vec::new();
@@ -138,15 +176,36 @@ pub(crate) fn fetch_net_resource_statuses_from_resources(
                 url: resource.url,
                 section: resource.section,
                 ok: true,
+                used_cache: false,
                 error: None,
             },
-            Err(e) => NetResourceUpdate {
-                name: resource.name,
-                url: resource.url,
-                section: resource.section,
-                ok: false,
-                error: Some(format!("{e:#}")),
-            },
+            Err(e) => {
+                let err_msg = format!("{e:#}");
+                if allow_cache_fallback && has_valid_cached_resource(&dest, resource.format) {
+                    log::warn!(
+                        "Using cached {} '{}' after download error: {err_msg}",
+                        resource.section,
+                        resource.name
+                    );
+                    NetResourceUpdate {
+                        name: resource.name,
+                        url: resource.url,
+                        section: resource.section,
+                        ok: true,
+                        used_cache: true,
+                        error: Some(err_msg),
+                    }
+                } else {
+                    NetResourceUpdate {
+                        name: resource.name,
+                        url: resource.url,
+                        section: resource.section,
+                        ok: false,
+                        used_cache: false,
+                        error: Some(err_msg),
+                    }
+                }
+            }
         }
     })
 }
@@ -372,28 +431,15 @@ mod tests {
     }
 
     #[test]
-    fn no_provider_sections() {
-        let mut yaml = serde_yml::Mapping::new();
-        yaml.insert(
-            Value::String("proxies".to_string()),
-            Value::Sequence(vec![]),
-        );
-        let resources = yaml.extract(&[
-            ResourceSection::ProxyProvider,
-            ResourceSection::RuleProvider,
-        ]);
-        assert!(resources.is_empty());
-    }
-
-    #[test]
-    fn provider_section_is_scalar() {
-        let mut yaml = serde_yml::Mapping::new();
-        yaml.insert(
-            Value::String("proxy-providers".to_string()),
-            Value::String("not-a-mapping".to_string()),
-        );
-        let resources = yaml.extract(&[ResourceSection::ProxyProvider]);
-        assert!(resources.is_empty());
+    fn extract_mihomo_ignores_missing_or_non_mapping_provider_sections() {
+        for raw in ["proxies: []\n", "proxy-providers: not-a-mapping\n"] {
+            let yaml: serde_yml::Mapping = serde_yml::from_str(raw).unwrap();
+            let resources = yaml.extract(&[
+                ResourceSection::ProxyProvider,
+                ResourceSection::RuleProvider,
+            ]);
+            assert!(resources.is_empty(), "{raw}");
+        }
     }
 
     #[test]

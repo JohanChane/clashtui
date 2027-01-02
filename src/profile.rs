@@ -9,7 +9,7 @@ use crate::http;
 use anyhow::{Context, Result, bail, ensure};
 use net_resource::{
     ExtractNetResources, NetResource, NetResourceUpdate, ResourceFormat, ResourceSection,
-    extract_singbox_net_resources, fetch_missing_net_resources,
+    ensure_net_updates_succeeded, extract_singbox_net_resources, fetch_missing_net_resources,
     fetch_net_resource_statuses_from_resources as fetch_net_resource_statuses_from_resources_with,
     mihomo_provider_cache_rel_path,
 };
@@ -188,8 +188,21 @@ pub fn import_profile(
     Ok(name)
 }
 
+#[derive(Debug)]
+pub(crate) struct ProfileUpdateReport {
+    pub resources: Vec<NetResourceUpdate>,
+    pub traffic: Option<(String, TrafficInfo)>,
+}
+
 /// Update local profile & provider files on disk without touching runtime config or reloading.
 pub fn update_profile_files(profile: &Profile, with_proxy: bool) -> Result<Vec<NetResourceUpdate>> {
+    update_profile_files_with(&CONFIG, profile, with_proxy).map(|report| report.resources)
+}
+
+pub(crate) fn update_profile_files_with_traffic(
+    profile: &Profile,
+    with_proxy: bool,
+) -> Result<ProfileUpdateReport> {
     update_profile_files_with(&CONFIG, profile, with_proxy)
 }
 
@@ -197,75 +210,116 @@ fn update_profile_files_with(
     cfg: &Config,
     profile: &Profile,
     with_proxy: bool,
-) -> Result<Vec<NetResourceUpdate>> {
+) -> Result<ProfileUpdateReport> {
     if matches!(profile.kind, ProfileType::Template { .. }) {
-        return update_template_profile(cfg, profile, with_proxy);
+        return update_template_profile(cfg, profile, with_proxy).map(|resources| {
+            ProfileUpdateReport {
+                resources,
+                traffic: None,
+            }
+        });
     }
     if profile.core == CoreType::Singbox {
         return update_singbox_profile(cfg, profile, with_proxy);
     }
 
     let path = profile.local_path_in(cfg);
-    if let ProfileType::Url(ref url) = profile.kind {
-        let bytes = http::download_profile_with(cfg, url, with_proxy)?;
-        let content: serde_yml::Mapping = serde_yml::from_slice(&bytes)
+    let mut downloaded: Option<(String, Option<(String, TrafficInfo)>)> = None;
+    let content: serde_yml::Mapping = if let ProfileType::Url(ref url) = profile.kind {
+        let (bytes, userinfo) = http::download_profile_with_userinfo(cfg, url, with_proxy)?;
+        let parsed: serde_yml::Mapping = serde_yml::from_slice(&bytes)
             .map_err(|e| anyhow::anyhow!("Failed to parse downloaded profile YAML: {e}"))?;
-        let serialized = serde_yml::to_string(&content)?;
-        crate::config::atomic_write(&path, serialized.as_bytes())?;
-    }
+        let serialized = serde_yml::to_string(&parsed)?;
+        let traffic = userinfo.map(|header| (url.clone(), parse_traffic_info(&header)));
+        downloaded = Some((serialized, traffic));
+        parsed
+    } else {
+        ensure!(
+            path.exists(),
+            "Profile file not found: {}. Download it first.",
+            path.display()
+        );
+        serde_yml::from_reader(std::fs::File::open(&path)?)
+            .map_err(|e| anyhow::anyhow!("Failed to read profile YAML: {e}"))?
+    };
 
-    ensure!(
-        path.exists(),
-        "Profile file not found: {}. Download it first.",
-        path.display()
-    );
-
-    let content: serde_yml::Mapping = serde_yml::from_reader(std::fs::File::open(&path)?)
-        .map_err(|e| anyhow::anyhow!("Failed to read profile YAML: {e}"))?;
     let resources = content.extract(&[
         ResourceSection::ProxyProvider,
         ResourceSection::RuleProvider,
     ]);
-    Ok(fetch_net_resource_statuses_from_resources_with(
+    let statuses = fetch_net_resource_statuses_from_resources_with(
         cfg,
         &resources,
         &cfg.cfg_file.mihomo.core.config_dir,
         with_proxy,
-    ))
+        true,
+    );
+    ensure_net_updates_succeeded(&statuses, "network resources")?;
+
+    let mut traffic = None;
+    if let Some((serialized, parsed_traffic)) = downloaded {
+        crate::config::atomic_write(&path, serialized.as_bytes())?;
+        traffic = parsed_traffic;
+    }
+    Ok(ProfileUpdateReport {
+        resources: statuses,
+        traffic,
+    })
 }
 
 fn update_singbox_profile(
     cfg: &Config,
     profile: &Profile,
     with_proxy: bool,
-) -> Result<Vec<NetResourceUpdate>> {
+) -> Result<ProfileUpdateReport> {
     let path = profile.local_path_in(cfg);
-
-    if let ProfileType::Url(ref url) = profile.kind {
-        let bytes = http::download_profile_with(cfg, url, with_proxy)?;
-        let content: serde_json::Value = serde_json::from_slice(&bytes)
+    let mut downloaded: Option<(String, Option<(String, TrafficInfo)>)> = None;
+    let content: serde_json::Value = if let ProfileType::Url(ref url) = profile.kind {
+        let (bytes, userinfo) = http::download_profile_with_userinfo(cfg, url, with_proxy)?;
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|e| anyhow::anyhow!("Failed to parse downloaded profile JSON: {e}"))?;
-        let serialized = serde_json::to_string_pretty(&content)?;
-        crate::config::atomic_write(&path, serialized.as_bytes())?;
-    }
+        let serialized = serde_json::to_string_pretty(&parsed)?;
+        let traffic = userinfo.map(|header| (url.clone(), parse_traffic_info(&header)));
+        downloaded = Some((serialized, traffic));
+        parsed
+    } else {
+        ensure!(
+            path.exists(),
+            "Profile file not found: {}. Download it first.",
+            path.display()
+        );
+        serde_json::from_reader(std::fs::File::open(&path)?)
+            .map_err(|e| anyhow::anyhow!("Failed to read profile JSON: {e}"))?
+    };
 
-    ensure!(
-        path.exists(),
-        "Profile file not found: {}. Download it first.",
-        path.display()
-    );
-
-    let content: serde_json::Value = serde_json::from_reader(std::fs::File::open(&path)?)
-        .map_err(|e| anyhow::anyhow!("Failed to read profile JSON: {e}"))?;
     let net_resources = extract_singbox_net_resources(&content);
-    Ok(fetch_net_resource_statuses_from_resources_with(
+    let statuses = fetch_net_resource_statuses_from_resources_with(
         cfg,
         &net_resources,
         &cfg.cfg_file.singbox.core.config_dir,
         with_proxy,
-    ))
+        true,
+    );
+    ensure_net_updates_succeeded(&statuses, "network resources")?;
+
+    let mut traffic = None;
+    if let Some((serialized, parsed_traffic)) = downloaded {
+        crate::config::atomic_write(&path, serialized.as_bytes())?;
+        traffic = parsed_traffic;
+    }
+    Ok(ProfileUpdateReport {
+        resources: statuses,
+        traffic,
+    })
 }
 
+/// Refresh remote provider nodes for a profile generated from a template.
+///
+/// Both cores read the `clashtui.proxy_provider_groups` snapshot recorded inside
+/// `profiles/<name>` when the template was applied (so multiple profiles created from
+/// one template keep independent provider sets). Mihomo natively supports `proxy-providers`
+/// and only refreshes cached provider files on disk; sing-box lacks native `proxy-providers`
+/// and must re-expand `templates/<template>` to update inlined outbound node tags.
 fn update_template_profile(
     cfg: &Config,
     profile: &Profile,
@@ -296,6 +350,23 @@ fn update_template_profile(
         return Ok(statuses);
     }
 
+    let resources = collect_mihomo_profile_providers(cfg, profile, &groups);
+    let statuses = fetch_net_resource_statuses_from_resources_with(
+        cfg,
+        &resources,
+        &cfg.cfg_file.mihomo.core.config_dir,
+        with_proxy,
+        true,
+    );
+    ensure_net_updates_succeeded(&statuses, "proxy providers")?;
+    Ok(statuses)
+}
+
+fn collect_mihomo_profile_providers(
+    cfg: &Config,
+    profile: &Profile,
+    groups: &crate::config::database::ProxyProviderGroups,
+) -> Vec<NetResource> {
     let mut resources: Vec<NetResource> = groups
         .values()
         .flat_map(|providers| {
@@ -314,43 +385,12 @@ fn update_template_profile(
         && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
     {
         for resource in mapping.extract(&[ResourceSection::ProxyProvider]) {
-            let already_in_groups = groups
-                .values()
-                .flat_map(|providers| providers.values())
-                .any(|url| url == &resource.url);
-            if !already_in_groups {
+            if !resources.iter().any(|r| r.url == resource.url) {
                 resources.push(resource);
             }
         }
     }
-
-    let statuses = fetch_net_resource_statuses_from_resources_with(
-        cfg,
-        &resources,
-        &cfg.cfg_file.mihomo.core.config_dir,
-        with_proxy,
-    );
-
-    if statuses.iter().any(|s| !s.ok) {
-        let failures: Vec<String> = statuses
-            .iter()
-            .filter(|s| !s.ok)
-            .map(|s| {
-                format!(
-                    "  {}: {} — {}",
-                    s.name,
-                    http::extract_domain(&s.url).unwrap_or(&s.url),
-                    s.error.as_deref().unwrap_or("unknown error")
-                )
-            })
-            .collect();
-        bail!(
-            "Failed to download proxy providers:\n{}",
-            failures.join("\n")
-        );
-    }
-
-    Ok(statuses)
+    resources
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -661,22 +701,17 @@ pub(crate) fn collect_profile_traffic(
 
     let mut pp_urls: Vec<(String, String)> = Vec::new();
     if let Some(ref p) = pf {
-        if let Ok(groups) = template::read_profile_ppg_for_core(p.core, name) {
+        let groups = template::read_profile_ppg_for_core(p.core, name).unwrap_or_default();
+        if p.core == CoreType::Mihomo {
+            for resource in collect_mihomo_profile_providers(&CONFIG, p, &groups) {
+                pp_urls.push((resource.name, resource.url));
+            }
+        } else {
             for providers in groups.values() {
                 for (pp_name, pp_url) in providers {
                     if !pp_urls.iter().any(|(_, u)| u == pp_url) {
                         pp_urls.push((pp_name.clone(), pp_url.clone()));
                     }
-                }
-            }
-        }
-        if p.core == CoreType::Mihomo
-            && let Ok(content) = std::fs::read_to_string(p.local_path())
-            && let Ok(mapping) = serde_yml::from_str::<serde_yml::Mapping>(&content)
-        {
-            for resource in mapping.extract(&[ResourceSection::ProxyProvider]) {
-                if !pp_urls.iter().any(|(_, u)| u == &resource.url) {
-                    pp_urls.push((resource.name, resource.url));
                 }
             }
         }
@@ -1040,6 +1075,72 @@ mod tests {
         let err = update_profile_files_with(&cfg, &profile, false).unwrap_err();
         assert!(err.to_string().contains("HTTP 404"));
         assert_eq!(std::fs::read_to_string(&local).unwrap(), original);
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn provider_update_warns_on_valid_cache_fallback_and_aborts_without_cache() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let root = crate::test_support::TempDir::new("clashtui-cache-fallback");
+        let runtime_dir = root.join("mihomo-runtime");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        std::fs::write(
+            root.join("config.yaml"),
+            serde_json::json!({
+                "mihomo": {"core": {"config_dir": runtime_dir, "config_path": runtime_dir.join("config.yaml")}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cfg = Config::load_for_test(root.path().to_path_buf()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let provider_url = format!("http://{}/pvd.yaml", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nupstr error",
+                );
+                let _ = stream.flush();
+            }
+        });
+
+        let profile = cfg
+            .upsert_profile(CoreType::Mihomo, "pvd-test", ProfileType::File)
+            .unwrap();
+        std::fs::write(
+            profile.local_path_in(&cfg),
+            format!(
+                "proxy-providers:\n  p1:\n    type: http\n    url: '{provider_url}'\n    path: ./proxies/p1.yaml\n"
+            ),
+        )
+        .unwrap();
+
+        // 1. Without a cached file on disk, update fails fast.
+        let err = update_profile_files_with(&cfg, &profile, false)
+            .expect_err("uncached failure must abort");
+        assert!(err.to_string().contains("HTTP 502"), "{err}");
+
+        // 2. With a valid cached file on disk, update succeeds with `used_cache` warning.
+        let cache_file = runtime_dir.join("proxies/p1.yaml");
+        std::fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+        std::fs::write(&cache_file, "proxies:\n  - name: cached-node\n").unwrap();
+
+        let report = update_profile_files_with(&cfg, &profile, false).unwrap();
+        assert_eq!(report.resources.len(), 1);
+        assert!(report.resources[0].ok);
+        assert!(report.resources[0].used_cache);
+        let formatted = net_resource::format_net_updates(&report.resources);
+        assert!(
+            formatted.contains("WARN (using cached copy)"),
+            "{formatted}"
+        );
 
         server.join().unwrap();
     }

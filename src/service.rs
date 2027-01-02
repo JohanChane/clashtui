@@ -102,24 +102,23 @@ fn resolve_proxy_endpoint_for(cfg: &config::Config, core: CoreType) -> Result<(S
     let path = &cfg.cfg_file.section(core).core.config_path;
     let singbox_config =
         (core == CoreType::Singbox && !path.as_os_str().is_empty()).then_some(path.as_path());
+    let controller = cfg.controller(core);
+    let secret = cfg.secret(core);
+    let proxy_addr = cfg.proxy_addr(core);
     resolve_proxy_endpoint_with(
         core,
         || {
             let matches = matches!(
-                api::core_detect::probe_from(
-                    cfg.controller(core),
-                    cfg.secret(core),
-                    cfg.http_timeout(),
-                ),
+                api::core_detect::probe_from(&controller, secret.as_deref(), cfg.http_timeout()),
                 Ok((running, _)) if running == core
             );
             if !matches {
                 return None;
             }
-            api::config::fetch_from(cfg.controller(core), cfg.secret(core)).ok()
+            api::config::fetch_from(&controller, secret.as_deref()).ok()
         },
         singbox_config,
-        cfg.proxy_addr(core),
+        proxy_addr.as_deref(),
     )
 }
 
@@ -381,19 +380,19 @@ pub(crate) fn reload_core_cli(
             )
         },
         |target| {
+            let controller = cfg.controller(target);
+            let secret = cfg.secret(target);
             matches!(
-                api::core_detect::probe_from(
-                    cfg.controller(target),
-                    cfg.secret(target),
-                    cfg.http_timeout(),
-                ),
+                api::core_detect::probe_from(&controller, secret.as_deref(), cfg.http_timeout()),
                 Ok((running, _)) if running == target
             )
         },
         || {
+            let controller = cfg.controller(core);
+            let secret = cfg.secret(core);
             api::config::reload_to(
-                cfg.controller(core),
-                cfg.secret(core),
+                &controller,
+                secret.as_deref(),
                 cfg.http_timeout(),
                 out_path.display().to_string(),
             )

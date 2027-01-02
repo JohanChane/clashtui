@@ -4,7 +4,7 @@ use ratatui::style::Style;
 
 use super::*;
 use crate::config::{CONFIG, database::Profile as DbProfile};
-use crate::profile::{self as file_profile, TrafficInfo, net_resource::NetResourceUpdate};
+use crate::profile::{self as file_profile, TrafficInfo};
 
 pub(in crate::tui) fn default_bindings() -> DefaultBindings<Action> {
     DefaultBindings::new()
@@ -128,10 +128,10 @@ async fn update_profile_in_bg(
     profile: DbProfile,
     with_proxy: bool,
     ui: UiTx,
-) -> anyhow::Result<Vec<NetResourceUpdate>> {
+) -> anyhow::Result<file_profile::ProfileUpdateReport> {
     let pf_for_update = profile.clone();
-    let net_updates = tokio::task::spawn_blocking(move || {
-        file_profile::update_profile_files(&pf_for_update, with_proxy)
+    let report = tokio::task::spawn_blocking(move || {
+        file_profile::update_profile_files_with_traffic(&pf_for_update, with_proxy)
     })
     .await??;
     ui.emit(FileEvent::ProfilesChanged);
@@ -141,7 +141,7 @@ async fn update_profile_in_bg(
     {
         ui.emit(FileEvent::ActiveProfileUpdated(profile));
     }
-    Ok(net_updates)
+    Ok(report)
 }
 
 impl Page for Profile {
@@ -264,11 +264,6 @@ impl Page for Profile {
                 self.updating_since
                     .get_or_insert_with(std::time::Instant::now);
                 self.updating.insert(name.clone());
-                if let Some(pf) = CONFIG.profile_for_core(&name)
-                    && let crate::config::database::ProfileType::Url(url) = pf.kind
-                {
-                    cx.spawn_opt(actions::prefetch_traffic(url, pf.update_with_proxy));
-                }
                 cx.spawn(actions::update(name, ui));
             }
             Action::ToggleNoPp => {
@@ -447,21 +442,6 @@ mod actions {
             .send(&ui);
     }
 
-    pub(super) async fn prefetch_traffic(
-        url: String,
-        with_proxy: bool,
-    ) -> Option<impl FnOnce(&mut Profile) + Send + 'static> {
-        let fetch_url = url.clone();
-        let info = tokio::task::spawn_blocking(move || {
-            file_profile::fetch_traffic_info(&fetch_url, with_proxy)
-        })
-        .await
-        .ok()??;
-        Some(move |content: &mut Profile| {
-            content.traffic_cache.insert(url, info);
-        })
-    }
-
     pub(super) async fn update(
         name: String,
         ui: UiTx,
@@ -480,17 +460,24 @@ mod actions {
                 content.updating_since = None;
             }
             match result {
-                Ok(net_updates) => {
+                Ok(report) => {
+                    if let Some((url, info)) = report.traffic {
+                        content.traffic_cache.insert(url, info);
+                    }
+                    let used_cache = report.resources.iter().any(|u| u.used_cache);
                     let mut msg = format!("Updated: {name}");
-                    if !net_updates.is_empty() {
+                    if !report.resources.is_empty() {
                         msg.push('\n');
                         msg.push_str(&file_profile::net_resource::format_net_updates(
-                            &net_updates,
+                            &report.resources,
                         ));
                     }
-                    Confirm::title("Updated".to_owned())
-                        .with_prompt(msg)
-                        .send(&ui);
+                    let title = if used_cache {
+                        "Updated (cached fallback)"
+                    } else {
+                        "Updated"
+                    };
+                    Confirm::title(title.to_owned()).with_prompt(msg).send(&ui);
                 }
                 Err(e) => Confirm::err(&ui, e),
             }
@@ -516,15 +503,22 @@ mod actions {
         move |content: &mut Profile| {
             let mut msgs = Vec::with_capacity(results.len());
             let mut has_errors = false;
+            let mut has_cache_warnings = false;
             for (name, result) in results {
                 content.updating.remove(&name);
                 match result {
-                    Ok(net_updates) => {
+                    Ok(report) => {
+                        if let Some((url, info)) = report.traffic {
+                            content.traffic_cache.insert(url, info);
+                        }
+                        if report.resources.iter().any(|u| u.used_cache) {
+                            has_cache_warnings = true;
+                        }
                         let mut msg = format!("Updated: {name}");
-                        if !net_updates.is_empty() {
+                        if !report.resources.is_empty() {
                             msg.push('\n');
                             msg.push_str(&file_profile::net_resource::format_net_updates(
-                                &net_updates,
+                                &report.resources,
                             ));
                         }
                         msgs.push(msg);
@@ -540,6 +534,8 @@ mod actions {
             }
             let title = if has_errors {
                 "Updated (some failed)"
+            } else if has_cache_warnings {
+                "All Updated (cached fallback)"
             } else {
                 "All Updated"
             };

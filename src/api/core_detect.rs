@@ -51,11 +51,9 @@ fn verify_core_match(expected: CoreType, running: CoreType, version: String) -> 
 
 /// Probe `GET /version` against `core`'s configured controller and secret.
 pub fn probe_core(core: CoreType) -> Result<(CoreType, String)> {
-    probe_from(
-        CONFIG.controller(core),
-        CONFIG.secret(core),
-        CONFIG.http_timeout(),
-    )
+    let controller = CONFIG.controller(core);
+    let secret = CONFIG.secret(core);
+    probe_from(&controller, secret.as_deref(), CONFIG.http_timeout())
 }
 
 /// Verify that the running API at `expected`'s controller actually serves `expected`.

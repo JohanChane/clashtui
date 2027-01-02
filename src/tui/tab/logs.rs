@@ -545,8 +545,8 @@ impl Logs {
         self.configure_with(
             ui,
             monitor,
-            CONFIG.controller_for_core().to_owned(),
-            CONFIG.secret_for_core().map(str::to_owned),
+            CONFIG.controller_for_core(),
+            CONFIG.secret_for_core(),
             Duration::from_secs(CONFIG.http_timeout().max(1)),
         );
     }

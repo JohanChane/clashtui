@@ -79,19 +79,18 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 outln!("Updating profile: {pf_name}")?;
                 match crate::profile::update_profile_files(&pf, with_proxy) {
                     Ok(net_updates) => {
-                        let failed_resources: Vec<_> =
-                            net_updates.iter().filter(|u| !u.ok).collect();
                         outln!("  Updated: {pf_name} ({} resources)", net_updates.len())?;
-                        if !failed_resources.is_empty() {
+                        if net_updates.iter().any(|u| u.used_cache || !u.ok) {
                             let details =
                                 crate::profile::net_resource::format_net_updates(&net_updates);
                             let _ = errln!("{details}");
-                            failures.push(format!(
-                                "{pf_name}: {} resource(s) failed",
-                                failed_resources.len()
-                            ));
+                        }
+                        let failed_count = net_updates.iter().filter(|u| !u.ok).count();
+                        if failed_count > 0 {
+                            failures.push(format!("{pf_name}: {failed_count} resource(s) failed"));
                         }
                         if is_active
+                            && failed_count == 0
                             && let Err(sel_err) =
                                 crate::profile::select_profile_with_override(pf, no_pp_override)
                         {

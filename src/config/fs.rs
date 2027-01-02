@@ -18,15 +18,56 @@ pub mod defs {
     pub const PROXY_PROVIDERS_DIR: &str = "proxy-providers";
 }
 
+pub struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    pub fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    pub fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Create a new uniquely-named temporary file inside `dir` using `create_new(true)`.
-pub fn create_unique_temp_file(dir: &Path, prefix: &str, suffix: &str) -> Result<(PathBuf, File)> {
+fn create_unique_temp_file(dir: &Path, prefix: &str, suffix: &str) -> Result<(PathBuf, File)> {
+    create_unique_temp_file_with_mode(dir, prefix, suffix, None)
+}
+
+/// Create a new uniquely-named temporary file inside `dir` restricted to owner-only (`0600`) on Unix.
+pub fn create_unique_private_temp_file(
+    dir: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> Result<(PathBuf, File)> {
+    create_unique_temp_file_with_mode(dir, prefix, suffix, Some(0o600))
+}
+
+fn create_unique_temp_file_with_mode(
+    dir: &Path,
+    prefix: &str,
+    suffix: &str,
+    #[allow(unused_variables)] unix_mode: Option<u32>,
+) -> Result<(PathBuf, File)> {
     for _ in 0..8 {
         let candidate = dir.join(format!("{prefix}{}{suffix}", fastrand::u64(..)));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(mode) = unix_mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(mode);
+        }
+        match opts.open(&candidate) {
             Ok(file) => return Ok((candidate, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
@@ -38,19 +79,34 @@ pub fn create_unique_temp_file(dir: &Path, prefix: &str, suffix: &str) -> Result
     bail!("Failed to allocate temporary file in {}", dir.display())
 }
 
+/// Resolve symlink chains without requiring the final target file to exist yet.
+fn resolve_write_target(path: &Path) -> Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..32 {
+        let is_link =
+            std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.file_type().is_symlink());
+        if !is_link {
+            return Ok(current);
+        }
+        let target = std::fs::read_link(&current)
+            .with_context(|| format!("Failed to read symlink {}", current.display()))?;
+        current = if target.is_absolute() {
+            target
+        } else {
+            let base = current.parent().unwrap_or_else(|| Path::new("."));
+            std::path::absolute(base.join(target))
+                .with_context(|| format!("Failed to resolve symlink {}", current.display()))?
+        };
+    }
+    bail!("Too many levels of symbolic links at {}", path.display())
+}
+
 /// Atomically replace `path` with `content`, resolving symlinks and preserving existing permissions.
 pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
     use std::io::Write;
 
-    let resolved;
-    let target = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-    {
-        resolved = std::fs::canonicalize(path)
-            .with_context(|| format!("Failed to resolve {}", path.display()))?;
-        resolved.as_path()
-    } else {
-        path
-    };
+    let resolved = resolve_write_target(path)?;
+    let target = resolved.as_path();
 
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
@@ -64,20 +120,31 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     let (temp, mut file) = create_unique_temp_file(parent, &format!(".{file_name}."), ".tmp")
         .with_context(|| format!("Failed to allocate temporary file for {}", target.display()))?;
-    let result = (|| -> Result<()> {
+    let mut cleanup = TempFileGuard::new(temp.clone());
+    (|| -> Result<()> {
         if let Ok(metadata) = std::fs::metadata(target) {
-            file.set_permissions(metadata.permissions())?;
+            let mut perms = metadata.permissions();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Inside SGID (`g+s`) shared core directories, never strip group read/write
+                // when replacing a `0644` file previously written by the core daemon.
+                let parent_sgid =
+                    std::fs::metadata(parent).is_ok_and(|m| m.permissions().mode() & 0o2000 != 0);
+                if parent_sgid {
+                    perms.set_mode(perms.mode() | 0o060);
+                }
+            }
+            file.set_permissions(perms)?;
         }
         file.write_all(content)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, target)?;
+        cleanup.disarm();
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result.with_context(|| format!("Failed to write {}", target.display()))
+    })()
+    .with_context(|| format!("Failed to write {}", target.display()))
 }
 
 pub(super) fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -245,5 +312,42 @@ mod tests {
             Some(PathBuf::from("/Users/u/.config"))
         );
         assert_eq!(resolve_unix_config_home(None, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_resolves_dangling_symlinks_and_preserves_sgid_group_write() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = crate::test_support::TempDir::new("clashtui-atomic-link");
+        let target = root.join("real/config.yaml");
+        let link = root.join("config-link.yaml");
+        symlink("real/config.yaml", &link).unwrap();
+
+        // Dangling target is created on first write through the symlink.
+        atomic_write(&link, b"first: 1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "first: 1\n");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        // Inside an SGID shared directory, replacing a 0644 file preserves g+rw (0664).
+        let shared = root.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o2775)).unwrap();
+        let daemon_file = shared.join("provider.yaml");
+        std::fs::write(&daemon_file, b"old\n").unwrap();
+        std::fs::set_permissions(&daemon_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        atomic_write(&daemon_file, b"new\n").unwrap();
+        let mode = std::fs::metadata(&daemon_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o664);
     }
 }

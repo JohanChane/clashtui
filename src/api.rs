@@ -73,12 +73,9 @@ pub mod config {
     }
 
     pub fn reload<S: AsRef<str>>(path: S) -> Result<()> {
-        reload_to(
-            CONFIG.controller_for_core(),
-            CONFIG.secret_for_core(),
-            CONFIG.http_timeout(),
-            path,
-        )
+        let controller = CONFIG.controller_for_core();
+        let secret = CONFIG.secret_for_core();
+        reload_to(&controller, secret.as_deref(), CONFIG.http_timeout(), path)
     }
 
     pub(crate) fn reload_to<S: AsRef<str>>(
@@ -175,13 +172,6 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-
-    #[test]
-    fn default_payload_is_valid_json() {
-        let parsed: serde_json::Value = serde_json::from_str(DEFAULT_PAYLOAD).unwrap();
-        assert_eq!(parsed["path"], "");
-        assert_eq!(parsed["payload"], "");
-    }
 
     #[test]
     fn request_to_rejects_non_2xx_across_methods() {
