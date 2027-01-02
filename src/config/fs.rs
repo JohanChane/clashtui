@@ -123,10 +123,10 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
     let mut cleanup = TempFileGuard::new(temp.clone());
     (|| -> Result<()> {
         if let Ok(metadata) = std::fs::metadata(target) {
-            let mut perms = metadata.permissions();
             #[cfg(unix)]
-            {
+            let perms = {
                 use std::os::unix::fs::PermissionsExt;
+                let mut perms = metadata.permissions();
                 // Inside SGID (`g+s`) shared core directories, never strip group read/write
                 // when replacing a `0644` file previously written by the core daemon.
                 let parent_sgid =
@@ -134,7 +134,10 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
                 if parent_sgid {
                     perms.set_mode(perms.mode() | 0o060);
                 }
-            }
+                perms
+            };
+            #[cfg(not(unix))]
+            let perms = metadata.permissions();
             file.set_permissions(perms)?;
         }
         file.write_all(content)?;

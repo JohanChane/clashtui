@@ -40,12 +40,33 @@ fn group_label(gid: u32) -> String {
         .map_or_else(|| gid.to_string(), |g| g.name)
 }
 
+#[cfg(any(target_vendor = "apple", all(test, unix)))]
+fn parse_id_g_output(output: &str, gid: u32) -> bool {
+    output
+        .split_whitespace()
+        .filter_map(|tok| tok.parse::<u32>().ok())
+        .any(|g| g == gid)
+}
+
 #[cfg(unix)]
 fn current_user_in_gid(gid: u32) -> bool {
-    use nix::unistd::{getegid, geteuid, getgroups};
-    geteuid().is_root()
-        || getegid().as_raw() == gid
-        || getgroups().is_ok_and(|groups| groups.iter().any(|g| g.as_raw() == gid))
+    use nix::unistd::{getegid, geteuid};
+    if geteuid().is_root() || getegid().as_raw() == gid {
+        return true;
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        nix::unistd::getgroups().is_ok_and(|groups| groups.iter().any(|g| g.as_raw() == gid))
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        std::process::Command::new("/usr/bin/id")
+            .arg("-G")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| parse_id_g_output(&String::from_utf8_lossy(&out.stdout), gid))
+    }
 }
 
 #[cfg(unix)]
@@ -374,5 +395,12 @@ mod tests {
             std::fs::metadata(&cache_db).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn parse_id_g_matches_exact_numeric_gids() {
+        assert!(parse_id_g_output("20 12 61 79 80 81\n", 80));
+        assert!(!parse_id_g_output("20 12 61 79 800\n", 80));
+        assert!(!parse_id_g_output("", 80));
     }
 }
