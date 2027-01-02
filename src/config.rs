@@ -29,6 +29,10 @@ pub const CONFIG: Wrapper = Wrapper;
 
 static _CONFIG: OnceLock<Config> = OnceLock::new();
 
+pub(crate) fn try_config() -> Option<&'static Config> {
+    _CONFIG.get()
+}
+
 /// Wrapper around [`Config`], only purpose is to deref as [`Config`].
 ///
 /// Do not use it directly.

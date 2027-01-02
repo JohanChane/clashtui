@@ -232,6 +232,9 @@ pub(in crate::tui) trait PopupView {
     fn handle_key_event(&mut self, kv: &Key) -> Route;
     fn handle_paste(&mut self, text: &str);
     fn render(&mut self, f: &mut Frame);
+    fn is_fullscreen(&self) -> bool {
+        false
+    }
     fn send(self: Box<Self>);
 }
 

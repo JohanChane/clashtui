@@ -74,14 +74,16 @@ impl FileTab {
         self.template.deliver(event);
     }
 
-    pub fn deliver_background(&mut self, event: &Event) {
-        self.profile.deliver_background(event);
-        self.template.deliver_background(event);
-    }
-
     pub fn sync(&mut self, now: Instant) {
         self.profile.sync(now);
         self.template.sync(now);
+    }
+
+    pub fn next_tick(&self) -> Option<Instant> {
+        [self.profile.next_tick(), self.template.next_tick()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn is_animating(&self) -> bool {
@@ -111,41 +113,46 @@ impl FileTab {
     }
 }
 
-pub(super) fn visible_indices(items: &[String], list: &FilteredList<String>) -> Vec<usize> {
-    list.visible_indices(items, |f, name| f.matches(name))
+pub(super) fn visible_indices<T: AsRef<str>>(
+    items: &[T],
+    list: &FilteredList<String>,
+) -> Vec<usize> {
+    list.visible_indices(items, |f, item| f.matches(item.as_ref()))
 }
 
-pub(super) fn finder_candidates(
-    items: &[String],
+pub(super) fn finder_candidates<T: AsRef<str>>(
+    items: &[T],
     list: &FilteredList<String>,
 ) -> Vec<(String, String)> {
     visible_indices(items, list)
         .into_iter()
         .map(|idx| {
-            let name = items[idx].clone();
+            let name = items[idx].as_ref().to_owned();
             (name.clone(), name)
         })
         .collect()
 }
 
-pub(super) fn selected_name<'a>(
-    items: &'a [String],
+pub(super) fn selected_name<'a, T: AsRef<str>>(
+    items: &'a [T],
     list: &FilteredList<String>,
     state: &ListState,
 ) -> Option<&'a str> {
     let visible = visible_indices(items, list);
     filter::selected_visible_index(state.selected(), &visible)
         .and_then(|idx| items.get(idx))
-        .map(String::as_str)
+        .map(T::as_ref)
 }
 
-pub(super) fn resolve_jump(
-    items: &[String],
+pub(super) fn resolve_jump<T: AsRef<str>>(
+    items: &[T],
     list: &mut FilteredList<String>,
     state: &mut ListState,
 ) -> Vec<usize> {
     let visible = visible_indices(items, list);
-    list.resolve_list_jump(items, &visible, state, |item, target| item == target);
+    list.resolve_list_jump(items, &visible, state, |item, target| {
+        item.as_ref() == target
+    });
     visible
 }
 

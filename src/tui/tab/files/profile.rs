@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use ratatui::style::Style;
 
 use super::*;
-use crate::config::{CONFIG, database::Profile as DbProfile};
+use crate::config::{CONFIG, CoreType, database::Profile as DbProfile, database::ProfileType};
 use crate::profile::{self as file_profile, TrafficInfo};
 
 pub(in crate::tui) fn default_bindings() -> DefaultBindings<Action> {
@@ -94,10 +94,68 @@ impl Document for Action {
     }
 }
 
+struct ProfileRow {
+    name: String,
+    summary: String,
+}
+
+impl AsRef<str> for ProfileRow {
+    fn as_ref(&self) -> &str {
+        &self.name
+    }
+}
+
+fn display_duration(t: std::time::Duration) -> String {
+    use std::time::Duration;
+    if t < Duration::from_secs(60) {
+        "just now".to_owned()
+    } else if t < Duration::from_secs(3600) {
+        format!("{} mins ago", t.as_secs() / 60)
+    } else if t < Duration::from_secs(3600 * 24) {
+        format!("{} hours ago", t.as_secs() / 3600)
+    } else {
+        format!("{} days ago", t.as_secs() / (3600 * 24))
+    }
+}
+
+fn list_profiles_with_summary() -> Vec<ProfileRow> {
+    let mut rows: Vec<ProfileRow> = CONFIG
+        .profiles_for_core()
+        .into_iter()
+        .map(|pf| {
+            let is_singbox = pf.core == CoreType::Singbox;
+            let domain = match &pf.kind {
+                ProfileType::File => "local import".to_owned(),
+                ProfileType::Url(url) => crate::http::extract_domain(url)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                ProfileType::Template { .. } => "template".to_owned(),
+            };
+            let mtime = pf
+                .mtime_elapsed()
+                .map(display_duration)
+                .unwrap_or_else(|| "Unknown".to_owned());
+            let no_pp_str = if is_singbox {
+                "N/A"
+            } else if pf.no_pp {
+                "nopp"
+            } else {
+                ""
+            };
+            let pxy_str = if pf.update_with_proxy { "proxy" } else { "" };
+            ProfileRow {
+                name: pf.name,
+                summary: format!("{domain}|{mtime}|{no_pp_str}|{pxy_str}"),
+            }
+        })
+        .collect();
+    rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    rows
+}
+
 #[derive(Default)]
 pub(super) struct Profile {
-    items: Vec<String>,
-    atime: Vec<String>,
+    rows: Vec<ProfileRow>,
     list: FilteredList<String>,
     updating: HashSet<String>,
     updating_since: Option<std::time::Instant>,
@@ -106,19 +164,18 @@ pub(super) struct Profile {
 
 impl Profile {
     fn visible_indices(&self) -> Vec<usize> {
-        super::visible_indices(&self.items, &self.list)
+        super::visible_indices(&self.rows, &self.list)
     }
 
     fn selected_name(&self, state: &ListState) -> Option<&str> {
-        super::selected_name(&self.items, &self.list, state)
+        super::selected_name(&self.rows, &self.list, state)
     }
 
     fn reload_list(&mut self, cx: &mut EventCx<'_, Self>) {
         cx.spawn(async {
-            let (names, summaries) = file_profile::list_profiles_with_summary();
+            let rows = list_profiles_with_summary();
             move |content: &mut Self| {
-                content.items = names;
-                content.atime = summaries;
+                content.rows = rows;
             }
         });
     }
@@ -224,19 +281,20 @@ impl Page for Profile {
             }
             Action::Search => FilteredList::prompt_search(cx, |p| &mut p.list),
             Action::FzfFind => {
-                let candidates = super::finder_candidates(&self.items, &self.list);
+                let candidates = super::finder_candidates(&self.rows, &self.list);
                 FilteredList::prompt_fzf(cx, "Find Profile", candidates, |p| &mut p.list);
             }
             Action::Import => cx.spawn_task(actions::import(ui)),
             Action::UpdateAll => {
-                if !self.items.is_empty() {
+                let names: Vec<String> = self.rows.iter().map(|r| r.name.clone()).collect();
+                if !names.is_empty() {
                     self.updating_since
                         .get_or_insert_with(std::time::Instant::now);
                 }
-                for name in &self.items {
+                for name in &names {
                     self.updating.insert(name.clone());
                 }
-                cx.spawn(actions::update_all(self.items.clone(), ui));
+                cx.spawn(actions::update_all(names, ui));
             }
             Action::Traffic => {
                 let Some(name) = self.selected_name(state).map(str::to_owned) else {
@@ -289,7 +347,7 @@ impl Page for Profile {
         is_focused: bool,
         cx: &RenderCx<'_>,
     ) {
-        let visible = super::resolve_jump(&self.items, &mut self.list, state);
+        let visible = super::resolve_jump(&self.rows, &mut self.list, state);
 
         let theme = Theme::get();
 
@@ -312,8 +370,9 @@ impl Page for Profile {
         );
 
         let iter = visible.iter().map(|&idx| {
-            let value = &self.items[idx];
-            let extra = &self.atime[idx];
+            let row = &self.rows[idx];
+            let value = &row.name;
+            let extra = &row.summary;
             let is_current = current.as_deref() == Some(value.as_str());
             let mut spans = Vec::with_capacity(5);
 
@@ -571,11 +630,36 @@ mod tests {
     use super::*;
     use crate::tui::{TestUi, event::UiMsg};
 
+    fn test_rows<const N: usize>(names: [&str; N]) -> Vec<ProfileRow> {
+        names
+            .into_iter()
+            .map(|name| ProfileRow {
+                name: name.to_owned(),
+                summary: String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn display_duration_formats_past_elapsed_times() {
+        use std::time::Duration;
+        assert_eq!(display_duration(Duration::ZERO), "just now");
+        assert_eq!(display_duration(Duration::from_secs(59)), "just now");
+        assert_eq!(display_duration(Duration::from_secs(60)), "1 mins ago");
+        assert_eq!(display_duration(Duration::from_secs(3599)), "59 mins ago");
+        assert_eq!(display_duration(Duration::from_secs(3600)), "1 hours ago");
+        assert_eq!(display_duration(Duration::from_secs(86399)), "23 hours ago");
+        assert_eq!(display_duration(Duration::from_secs(86400)), "1 days ago");
+        assert_eq!(
+            display_duration(Duration::from_secs(86400 * 5)),
+            "5 days ago"
+        );
+    }
+
     #[test]
     fn copy_selection_matches_filtered_display_and_clamps_cursor() {
         let mut profile = Profile {
-            items: ["first", "Selected", "last"].map(String::from).to_vec(),
-            atime: vec![String::new(); 3],
+            rows: test_rows(["first", "Selected", "last"]),
             ..Default::default()
         };
         profile.list.filter.set("selected");
@@ -591,10 +675,7 @@ mod tests {
     #[test]
     fn filtered_navigation_stays_within_visible_profiles() {
         let mut profile = Profile {
-            items: ["alpha", "beta-1", "gamma", "BETA-2"]
-                .map(String::from)
-                .to_vec(),
-            atime: vec![String::new(); 4],
+            rows: test_rows(["alpha", "beta-1", "gamma", "BETA-2"]),
             ..Default::default()
         };
         profile.list.filter.set("beta");
@@ -613,10 +694,7 @@ mod tests {
     fn filtered_finder_scopes_profiles_preserves_filter_and_allows_reopening_search_when_empty() {
         crate::test_support::block_on(async {
             let mut profile = Profile {
-                items: ["alpha", "HK-01", "beta", "hk-02"]
-                    .map(String::from)
-                    .to_vec(),
-                atime: vec![String::new(); 4],
+                rows: test_rows(["alpha", "HK-01", "beta", "hk-02"]),
                 list: FilteredList {
                     filter: Filter::new("hk"),
                     jump_target: None,
@@ -624,14 +702,14 @@ mod tests {
                 ..Default::default()
             };
             let (names, _): (Vec<_>, Vec<_>) =
-                super::super::finder_candidates(&profile.items, &profile.list)
+                super::super::finder_candidates(&profile.rows, &profile.list)
                     .into_iter()
                     .unzip();
             assert_eq!(names, vec!["HK-01", "hk-02"]);
 
             let mut state = ListState::default().with_selected(Some(0));
             profile.list.jump_target = Some("hk-02".into());
-            let visible = super::super::resolve_jump(&profile.items, &mut profile.list, &mut state);
+            let visible = super::super::resolve_jump(&profile.rows, &mut profile.list, &mut state);
             assert_eq!(visible, vec![1, 3]);
             assert_eq!(profile.list.filter.raw(), "hk");
             assert_eq!(state.selected(), Some(1));

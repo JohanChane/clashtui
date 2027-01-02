@@ -51,7 +51,6 @@ pub(in crate::tui) struct Status {
     config: Option<ClashConfig>,
     singbox_inbounds: Option<Vec<SingboxInbound>>,
     inbound_stamp: Option<InboundStamp>,
-    version: Option<String>,
     error: Option<String>,
 }
 
@@ -74,8 +73,7 @@ impl Page for Status {
                     self.inbound_stamp = None;
                 }
                 match cx.monitor().status() {
-                    CoreStatus::Ready { version } => {
-                        self.version = Some(version);
+                    CoreStatus::Ready { .. } => {
                         self.error = None;
                         self.fetch_config(cx);
                     }
@@ -101,7 +99,7 @@ impl Page for Status {
         area: Rect,
         _state: &mut Self::State,
         _focused: bool,
-        _cx: &RenderCx<'_>,
+        cx: &RenderCx<'_>,
     ) {
         let theme = Theme::get();
         let block = Block::bordered()
@@ -109,13 +107,13 @@ impl Page for Status {
             .border_style(theme.border)
             .title(Self::TITLE);
         let mut lines: Vec<ratatui::text::Line> = vec![];
-        if let Some(ref ver) = self.version {
+        if let CoreStatus::Ready { version } = cx.monitor.status() {
             lines.push(ratatui::text::Line::styled(
                 format!("core: {}", CONFIG.current_core()),
                 theme.text,
             ));
             lines.push(ratatui::text::Line::styled(
-                format!("version: {ver}"),
+                format!("version: {version}"),
                 theme.text,
             ));
         }
@@ -143,7 +141,6 @@ impl Page for Status {
 
 impl Status {
     fn show(&mut self, status: CoreStatus) {
-        self.version = None;
         self.config = None;
         self.singbox_inbounds = None;
         self.inbound_stamp = None;

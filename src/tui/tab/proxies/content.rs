@@ -12,7 +12,7 @@ pub(in crate::tui) struct Proxies {
     pub(super) tree: ProxyTree,
     pub(super) proxies: proxies::ProxyCatalog,
     pub(super) error: Option<String>,
-    pub(super) testing_since: Option<Instant>,
+    pub(super) progress: Option<(String, Instant)>,
     pub(super) list: FilteredList<SelectionKey>,
 }
 
@@ -164,7 +164,7 @@ impl Page for Proxies {
     }
 
     fn is_animating(&self) -> bool {
-        self.testing_since.is_some()
+        self.progress.is_some()
     }
 
     fn on_event(&mut self, event: &Event, cx: &mut EventCx<'_, Self>) {

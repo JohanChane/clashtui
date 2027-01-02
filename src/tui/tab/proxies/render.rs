@@ -19,9 +19,8 @@ pub(super) fn render(
         .border_style(theme.border)
         .title(Proxies::TITLE);
 
-    let spinner_str = content.testing_since.map(|since| {
+    let spinner_str = content.progress.as_ref().map(|(msg, since)| {
         let c = spinner_char((since.elapsed().as_millis() / 100) as u8);
-        let msg = content.error.as_deref().unwrap_or("Testing...");
         format!("{c} {msg}")
     });
 
@@ -32,7 +31,7 @@ pub(super) fn render(
         let msg = spinner_str
             .as_deref()
             .unwrap_or(content.error.as_deref().unwrap_or(""));
-        let style = if content.testing_since.is_some() {
+        let style = if content.progress.is_some() {
             theme.info
         } else {
             theme.muted
@@ -150,11 +149,11 @@ mod tests {
         let catalog: ProxyCatalog =
             serde_json::from_str(&read_fixture("tests/apidata/mihomo/provider-groups.json"))
                 .unwrap();
-        let content = Proxies {
+        let mut content = Proxies {
             tree: ProxyTree::build(catalog.clone()),
             proxies: catalog,
             error: Some("Multiple proxies named node; test the parent group instead".into()),
-            testing_since: None,
+            progress: None,
             ..Default::default()
         };
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
@@ -172,6 +171,25 @@ mod tests {
         let screen = crate::tui::buffer_text(&terminal);
         assert!(screen.contains("test the parent group instead"));
         assert!(screen.contains("Select"));
+
+        // Periodic reload clearing `error` does not wipe active delay-test `progress`.
+        content.progress = Some((
+            "Testing all (3 groups)...".into(),
+            std::time::Instant::now(),
+        ));
+        content.error = None;
+        terminal
+            .draw(|frame| {
+                render(
+                    &content,
+                    frame,
+                    frame.area(),
+                    &mut ListState::default(),
+                    false,
+                )
+            })
+            .unwrap();
+        assert!(crate::tui::buffer_text(&terminal).contains("Testing all (3 groups)..."));
     }
 
     #[test]

@@ -138,7 +138,14 @@ impl PopUp {
     }
 
     pub fn render(&mut self, f: &mut Frame) {
-        self.content.iter_mut().for_each(|c| c.render(f));
+        let start = self
+            .content
+            .iter()
+            .rposition(|c| c.is_fullscreen())
+            .unwrap_or(0);
+        for popup in &mut self.content[start..] {
+            popup.render(f);
+        }
     }
 }
 
@@ -232,6 +239,10 @@ impl<C: Msg> PopupView for Instance<C> {
             f.render_widget(Clear, area);
             self.content.render(f, area, base_block, true);
         }
+    }
+
+    fn is_fullscreen(&self) -> bool {
+        matches!(self.content.layout(), PopupLayout::Fullscreen)
     }
 
     fn send(self: Box<Self>) {

@@ -147,7 +147,6 @@ struct DisplayRow {
 
 #[derive(Default)]
 pub(in crate::tui) struct Connections {
-    conns: Vec<Conn>,
     display_rows: Vec<DisplayRow>,
     list: FilteredList<String>,
     error: Option<String>,
@@ -517,7 +516,6 @@ impl Connections {
 
     fn reload(&mut self, cx: &mut EventCx<'_, Self>) {
         if let Err(reason) = cx.monitor().status().ready() {
-            self.conns.clear();
             self.display_rows.clear();
             self.last_bytes.clear();
             self.error = Some(reason);
@@ -536,9 +534,8 @@ impl Connections {
 
     fn update_snapshot(&mut self, conns: Vec<Conn>) {
         let speeds = sample_speeds(&conns, &mut self.last_bytes);
-        self.conns = conns;
         self.error = None;
-        self.rebuild_display_rows(&speeds);
+        self.rebuild_display_rows(&conns, &speeds);
     }
 
     fn replace_after_terminate(&mut self, conns: Vec<Conn>) {
@@ -555,13 +552,12 @@ impl Connections {
             .iter()
             .map(|c| prev_speeds.get(&c.id).copied().unwrap_or((0, 0)))
             .collect();
-        self.conns = conns;
         self.error = None;
-        self.rebuild_display_rows(&speeds);
+        self.rebuild_display_rows(&conns, &speeds);
     }
 
-    fn rebuild_display_rows(&mut self, speeds: &[(u64, u64)]) {
-        self.display_rows = build_display_rows(&self.conns, speeds);
+    fn rebuild_display_rows(&mut self, conns: &[Conn], speeds: &[(u64, u64)]) {
+        self.display_rows = build_display_rows(conns, speeds);
         self.apply_sort();
     }
 

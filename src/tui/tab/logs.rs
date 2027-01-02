@@ -188,10 +188,7 @@ impl Default for Logs {
 
 impl Drop for Logs {
     fn drop(&mut self) {
-        if let Some(session) = self.session.take() {
-            session.active.store(false, Ordering::Release);
-            let _ = session.worker.join();
-        }
+        self.stop_session();
     }
 }
 
@@ -406,16 +403,23 @@ impl Page for Logs {
                 self.visible = false;
                 self.sync_worker();
             }
-            Event::Core(CoreEvent::StatusChanged(_) | CoreEvent::ConfigChanged) => {
+            Event::Core(CoreEvent::ConfigChanged) => {
+                if let Some(cfg) = crate::config::try_config() {
+                    let ui = self.ui.clone().unwrap_or_else(|| cx.ui().clone());
+                    self.configure_with(
+                        ui,
+                        cx.monitor(),
+                        cfg.controller_for_core(),
+                        cfg.secret_for_core(),
+                        Duration::from_secs(cfg.http_timeout().max(1)),
+                    );
+                }
+                self.check_core(cx.monitor());
+            }
+            Event::Core(CoreEvent::StatusChanged(_)) => {
                 self.check_core(cx.monitor());
             }
             _ => {}
-        }
-    }
-
-    fn on_background_event(&mut self, event: &Event, monitor: &MonitorView) {
-        if matches!(event, Event::Core(CoreEvent::StatusChanged(_))) {
-            self.check_core(monitor);
         }
     }
 
@@ -472,8 +476,15 @@ impl Page for Logs {
                 cx.notice_active,
             );
 
-        if !self.error.as_deref().unwrap_or("").is_empty() && self.buffer.is_empty() {
-            let widget = ratatui::widgets::Paragraph::new(self.error.as_deref().unwrap_or(""))
+        let empty_msg = self
+            .error
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .or_else(|| self.paused.then_some("Log capture is paused"));
+        if self.buffer.is_empty()
+            && let Some(msg) = empty_msg
+        {
+            let widget = ratatui::widgets::Paragraph::new(msg)
                 .style(theme.muted)
                 .block(block);
             f.render_widget(widget, area);
@@ -559,22 +570,27 @@ impl Logs {
         secret: Option<String>,
         connect_timeout: Duration,
     ) {
+        let endpoint_changed = self.controller != controller || self.secret != secret;
         self.ui = Some(ui);
         self.controller = controller;
         self.secret = secret;
         self.connect_timeout = connect_timeout;
+        if endpoint_changed {
+            self.stop_session();
+        }
         if let Err(msg) =
             build_ws_logs_request(&self.controller, self.secret.as_deref(), &self.level)
         {
             log::error!("{msg}");
             self.unsupported_error = Some(msg.clone());
             self.ready = false;
+            self.stop_session();
             self.error = Some(msg);
             return;
         }
         self.unsupported_error = None;
         self.ready = monitor.status().ready().is_ok();
-        self.error = Some("Log capture is paused".to_owned());
+        self.error = None;
     }
 
     fn stop_session(&mut self) {
@@ -632,9 +648,15 @@ impl Logs {
 
     /// Append a batch of `LogEntry` items delivered via `UiMsg::Logs`, keeping `ListState`
     /// pinned to the bottom only if it was already at the bottom.
-    pub fn append_logs(&mut self, session_id: u64, entries: Vec<LogEntry>, state: &mut ListState) {
+    /// Returns `true` if entries were appended, or `false` if discarded.
+    pub fn append_logs(
+        &mut self,
+        session_id: u64,
+        entries: Vec<LogEntry>,
+        state: &mut ListState,
+    ) -> bool {
         if session_id != self.session_id || !self.can_connect() || entries.is_empty() {
-            return;
+            return false;
         }
         if entries.len() > LOG_BUFFER_SIZE {
             let skip = entries.len() - LOG_BUFFER_SIZE;
@@ -642,6 +664,7 @@ impl Logs {
         } else {
             self.push_batch(entries, state);
         }
+        true
     }
 
     fn push_batch(&mut self, entries: impl IntoIterator<Item = LogEntry>, state: &mut ListState) {
@@ -805,7 +828,7 @@ mod tests {
             assert!(host.page().session.is_none());
 
             monitor.set_status(CoreStatus::Stopped);
-            host.deliver_background(&Event::Core(CoreEvent::StatusChanged(CoreStatus::Stopped)));
+            host.deliver(&Event::Shown);
             assert!(!host.page().paused && !host.page().ready);
             host.deliver(&Event::Core(CoreEvent::ConfigChanged));
             assert_eq!(host.page().level, "debug");

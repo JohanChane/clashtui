@@ -169,11 +169,16 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 if name_only {
                     outln!("{}", pf.name)?;
                 } else {
-                    outln!(
-                        "{}: {}",
-                        pf.name,
-                        pf.kind.get_domain().as_deref().unwrap_or("Unknown")
-                    )?;
+                    let source = match &pf.kind {
+                        crate::config::database::ProfileType::File => "local".to_owned(),
+                        crate::config::database::ProfileType::Url(_) => {
+                            pf.kind.get_domain().unwrap_or_else(|| "unknown".to_owned())
+                        }
+                        crate::config::database::ProfileType::Template { template } => {
+                            format!("template ({template})")
+                        }
+                    };
+                    outln!("{}: {source}", pf.name)?;
                 }
             }
             Ok(())

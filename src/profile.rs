@@ -827,49 +827,6 @@ pub(crate) fn subscription_url(kind: &ProfileType) -> Result<&str> {
     }
 }
 
-pub(crate) fn display_duration(t: std::time::Duration) -> String {
-    use std::time::Duration;
-    if t < Duration::from_secs(60) {
-        "just now".to_owned()
-    } else if t < Duration::from_secs(3600) {
-        format!("{} mins ago", t.as_secs() / 60)
-    } else if t < Duration::from_secs(3600 * 24) {
-        format!("{} hours ago", t.as_secs() / 3600)
-    } else {
-        format!("{} days ago", t.as_secs() / (3600 * 24))
-    }
-}
-
-pub(crate) fn list_profiles_with_summary() -> (Vec<String>, Vec<String>) {
-    let mut composed: Vec<(String, String)> = CONFIG
-        .profiles_for_core()
-        .into_iter()
-        .map(|pf| {
-            let is_singbox = pf.core == CoreType::Singbox;
-            let domain = match &pf.kind {
-                ProfileType::File => "local import".to_owned(),
-                ProfileType::Url(url) => http::extract_domain(url).unwrap_or("unknown").to_owned(),
-                ProfileType::Template { .. } => "template".to_owned(),
-            };
-            let mtime = pf
-                .mtime_elapsed()
-                .map(display_duration)
-                .unwrap_or_else(|| "Unknown".to_owned());
-            let no_pp_str = if is_singbox {
-                "N/A"
-            } else if pf.no_pp {
-                "nopp"
-            } else {
-                ""
-            };
-            let pxy_str = if pf.update_with_proxy { "proxy" } else { "" };
-            (pf.name, format!("{domain}|{mtime}|{no_pp_str}|{pxy_str}"))
-        })
-        .collect();
-    composed.sort_unstable();
-    composed.into_iter().unzip()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1226,22 +1183,6 @@ mod tests {
                 "[bak] pp.example.com".to_owned(),
                 "  [Used: 5.0 MB / unlimited]".to_owned(),
             ]
-        );
-    }
-
-    #[test]
-    fn display_duration_formats_past_elapsed_times() {
-        use std::time::Duration;
-        assert_eq!(display_duration(Duration::ZERO), "just now");
-        assert_eq!(display_duration(Duration::from_secs(59)), "just now");
-        assert_eq!(display_duration(Duration::from_secs(60)), "1 mins ago");
-        assert_eq!(display_duration(Duration::from_secs(3599)), "59 mins ago");
-        assert_eq!(display_duration(Duration::from_secs(3600)), "1 hours ago");
-        assert_eq!(display_duration(Duration::from_secs(86399)), "23 hours ago");
-        assert_eq!(display_duration(Duration::from_secs(86400)), "1 days ago");
-        assert_eq!(
-            display_duration(Duration::from_secs(86400 * 5)),
-            "5 days ago"
         );
     }
 }

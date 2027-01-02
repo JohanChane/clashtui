@@ -29,9 +29,9 @@ pub(in crate::tui) fn spinner_char(frame: u8) -> char {
 /// Initialize scripts, keymaps, and theme, then run the TUI event loop.
 pub fn run() -> anyhow::Result<()> {
     let scripts = std::sync::Arc::new(crate::scripts::config::load(crate::config::CONFIG.root())?);
-    app::load_keymaps()?;
+    let keymaps = app::load_keymaps()?;
     theme::Theme::load()?;
-    app::App::serve(scripts)
+    app::App::serve(scripts, &keymaps)
 }
 
 #[cfg(test)]

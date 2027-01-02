@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::*;
-pub(in crate::tui) use actions::{Action, AppAction, keymaps, load_keymaps};
+pub(in crate::tui) use actions::{Action, AppAction, load_keymaps};
 #[cfg(test)]
 pub(in crate::tui) use actions::{default_keymaps, keymaps_from_config};
 use event::{
@@ -21,7 +21,8 @@ const MAX_INPUT_BATCH: usize = 128;
 const LOGS_TAB_INDEX: usize = 4;
 
 enum MsgOutcome {
-    None,
+    Unchanged,
+    Changed,
     #[cfg(unix)]
     FullRedraw,
     #[cfg(unix)]
@@ -29,7 +30,7 @@ enum MsgOutcome {
     Lease(LeaseRequest),
 }
 
-pub(in crate::tui) struct App {
+pub(in crate::tui) struct App<'a> {
     tx: UiTx,
     tabs: [Tab; 7],
     shown: usize,
@@ -39,20 +40,20 @@ pub(in crate::tui) struct App {
     last_spinner_step: Instant,
     popup: PopUp,
     help: HelpPanel,
-    input: key::Matcher<'static, Action>,
-    keymaps: &'static key::Keymaps<Action>,
-    switched_core: Option<crate::config::CoreType>,
+    input: key::Matcher<'a, Action>,
+    keymaps: &'a key::Keymaps<Action>,
+    switched_to: Option<crate::config::CoreType>,
     quit: bool,
 }
 
-impl App {
+impl<'a> App<'a> {
     fn new(
         core: crate::config::CoreType,
         scripts: Arc<crate::scripts::ScriptConfig>,
         monitor: monitor::CoreMonitor,
         commands: commands::Commands,
         tx: UiTx,
-        keymaps: &'static key::Keymaps<Action>,
+        keymaps: &'a key::Keymaps<Action>,
     ) -> Self {
         let view = monitor.view();
         Self {
@@ -67,19 +68,27 @@ impl App {
             help: HelpPanel::default(),
             input: key::Matcher::new(keymaps),
             keymaps,
-            switched_core: None,
+            switched_to: None,
             quit: false,
         }
     }
 
-    pub fn serve(scripts: Arc<crate::scripts::ScriptConfig>) -> anyhow::Result<()> {
-        tokio::runtime::Builder::new_current_thread()
+    pub fn serve(
+        scripts: Arc<crate::scripts::ScriptConfig>,
+        keymaps: &'a key::Keymaps<Action>,
+    ) -> anyhow::Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread()
             .enable_time()
-            .build()?
-            .block_on(Self::serve_async(scripts))
+            .build()?;
+        let res = rt.block_on(Self::serve_async(scripts, keymaps));
+        rt.shutdown_background();
+        res
     }
 
-    async fn serve_async(scripts: Arc<crate::scripts::ScriptConfig>) -> anyhow::Result<()> {
+    async fn serve_async(
+        scripts: Arc<crate::scripts::ScriptConfig>,
+        keymaps: &'a key::Keymaps<Action>,
+    ) -> anyhow::Result<()> {
         let (tx, mut rx) = UiBus::channel();
         let (mut coordinator, term_client) = term::Coordinator::new(tx.clone());
         let cancel = term::CancelToken::new();
@@ -114,7 +123,7 @@ impl App {
             term_client,
             cancel.clone(),
         );
-        let mut app = Self::new(core, scripts, monitor, commands, tx, keymaps());
+        let mut app = Self::new(core, scripts, monitor, commands, tx, keymaps);
         app.start_tabs();
 
         let mut events = input::InputReader::start();
@@ -157,6 +166,9 @@ impl App {
             && !crate::command::shutdown_requested()
         {
             return Err(err);
+        }
+        if !terminal_disconnected && let Some(dst) = app.switched_to {
+            let _ = outln!("Switched to {dst}. Open clashtui again to use {dst}.");
         }
         Ok(())
     }
@@ -263,6 +275,7 @@ impl App {
                     }
                 },
                 LoopWake::Msg(msg) => {
+                    let mut batch_dirty = false;
                     #[cfg(unix)]
                     let mut full_redraw = false;
                     #[cfg(unix)]
@@ -271,16 +284,22 @@ impl App {
                     let mut next_msg = Some(msg);
                     while let Some(current) = next_msg {
                         match app.handle_ui_msg(current) {
-                            MsgOutcome::None => {}
+                            MsgOutcome::Unchanged => {}
+                            MsgOutcome::Changed => batch_dirty = true,
                             #[cfg(unix)]
-                            MsgOutcome::FullRedraw => full_redraw = true,
+                            MsgOutcome::FullRedraw => {
+                                full_redraw = true;
+                                batch_dirty = true;
+                            }
                             #[cfg(unix)]
                             MsgOutcome::Suspend => {
                                 suspend_req = true;
+                                batch_dirty = true;
                                 break;
                             }
                             MsgOutcome::Lease(request) => {
                                 lease_req = Some(request);
+                                batch_dirty = true;
                                 break;
                             }
                         }
@@ -316,7 +335,9 @@ impl App {
                         terminal.autoresize()?;
                         terminal.clear()?;
                     }
-                    dirty = true;
+                    if batch_dirty || reset_terminal {
+                        dirty = true;
+                    }
                 }
                 LoopWake::Tick => {
                     dirty = true;
@@ -337,13 +358,6 @@ impl App {
     fn dispatch_event(&mut self, event: &Event) {
         debug_assert!(matches!(event, Event::Core(_) | Event::File(_)));
         self.tabs[self.shown].deliver(event);
-        if matches!(event, Event::Core(CoreEvent::StatusChanged(_))) {
-            for (idx, tab) in self.tabs.iter_mut().enumerate() {
-                if idx != self.shown {
-                    tab.deliver_background(event);
-                }
-            }
-        }
     }
 
     fn poll_tasks(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
@@ -357,13 +371,20 @@ impl App {
 
     /// Handle one `UiMsg` inside a drained batch.
     fn handle_ui_msg(&mut self, msg: UiMsg) -> MsgOutcome {
-        match msg {
-            UiMsg::Broadcast(event) => self.on_event(event),
+        let changed = match msg {
+            UiMsg::Broadcast(event) => {
+                self.on_event(event);
+                true
+            }
             UiMsg::Popup(wrapped) => {
                 self.popup.push(wrapped);
                 self.input.cancel();
+                true
             }
-            UiMsg::Notice(message) => self.show_notice(message),
+            UiMsg::Notice(message) => {
+                self.show_notice(message);
+                true
+            }
             UiMsg::CommandDone(event) => self.on_command_done(event),
             UiMsg::CoreProbed(outcome) => self.on_core_probed(outcome),
             UiMsg::TerminalLease(request) => return MsgOutcome::Lease(request),
@@ -372,31 +393,40 @@ impl App {
                 SignalEvent::Suspend => return MsgOutcome::Suspend,
                 #[cfg(unix)]
                 SignalEvent::Continue => return MsgOutcome::FullRedraw,
-                SignalEvent::Shutdown => self.quit = true,
+                SignalEvent::Shutdown => {
+                    self.quit = true;
+                    true
+                }
             },
             UiMsg::Logs {
                 session_id,
                 entries,
-            } => {
-                self.tabs[LOGS_TAB_INDEX].append_logs(session_id, entries);
-            }
-        }
-        MsgOutcome::None
-    }
-
-    fn on_core_probed(&mut self, outcome: ProbeOutcome) {
-        if let Some(status) = self.monitor.apply_probe(outcome) {
-            self.on_event(Event::Core(CoreEvent::StatusChanged(status)));
-        }
-    }
-
-    fn on_command_done(&mut self, event: CommandEvent) {
-        let Some(event) = self.commands.finish(event) else {
-            return;
+            } => self.tabs[LOGS_TAB_INDEX].append_logs(session_id, entries),
         };
-        if self.switched_core.is_some() {
-            return;
+        if changed {
+            MsgOutcome::Changed
+        } else {
+            MsgOutcome::Unchanged
         }
+    }
+
+    fn on_core_probed(&mut self, outcome: ProbeOutcome) -> bool {
+        let applied = self.monitor.apply_probe(outcome);
+        if let Some(status) = applied.status_changed {
+            self.on_event(Event::Core(CoreEvent::StatusChanged(status)));
+            return true;
+        }
+        if applied.became_unreachable {
+            self.schedule_due_poll(Instant::now());
+        }
+        false
+    }
+
+    fn on_command_done(&mut self, event: CommandEvent) -> bool {
+        let Some(event) = self.commands.finish(event) else {
+            return false;
+        };
+        let mut changed = true;
         match event {
             CommandEvent::CoreSwitched { src, dst, result } => {
                 self.core_switch_done(src, dst, &result);
@@ -421,12 +451,19 @@ impl App {
             },
             CommandEvent::Failed { error } => Confirm::err(&self.tx, error),
             CommandEvent::Status { core, result } => {
-                if let Some(status) = self.monitor.record_status(core, self.poll_scope(), &result) {
+                let recorded = self.monitor.record_status(core, self.poll_scope(), &result);
+                if let Some(status) = recorded.status_changed {
                     self.on_event(Event::Core(CoreEvent::StatusChanged(status)));
+                } else {
+                    changed = recorded.service_changed;
                 }
             }
         }
         self.commands.start_pending();
+        if !changed {
+            self.schedule_due_poll(Instant::now());
+        }
+        changed
     }
 
     fn handle_terminal_event(
@@ -460,16 +497,10 @@ impl App {
     }
 
     fn keep_draining_popup(&self, initial_popup_depth: usize) -> bool {
-        !self.quit
-            && self.switched_core.is_none()
-            && initial_popup_depth > 0
-            && self.popup.len() == initial_popup_depth
+        !self.quit && initial_popup_depth > 0 && self.popup.len() == initial_popup_depth
     }
 
     fn handle_paste(&mut self, text: &str) -> bool {
-        if self.switched_core.is_some() {
-            return false;
-        }
         if self.popup.check() {
             self.input.cancel();
             self.popup.handle_paste(text);
@@ -481,10 +512,6 @@ impl App {
     /// Popups capture text input; all page/global shortcuts share one compiled map.
     fn handle_key_event(&mut self, kv: &Key) {
         log::debug!("K: {kv:?}");
-        if self.switched_core.is_some() {
-            self.quit = true;
-            return;
-        }
         if kv.is_ctrl_c() && self.commands.cancel_user_command() {
             self.input.cancel();
             return;
@@ -547,9 +574,6 @@ impl App {
         if self.popup.check() {
             self.popup.render(f);
         }
-        if let Some(core) = self.switched_core {
-            render_core_switched(core, f);
-        }
     }
 
     fn switch_tab(&mut self, new_index: usize) {
@@ -563,9 +587,6 @@ impl App {
     }
 
     fn on_event(&mut self, event: Event) {
-        if self.switched_core.is_some() {
-            return;
-        }
         if let Event::File(FileEvent::ActiveProfileUpdated(profile)) = event {
             if let Err(error) = self.commands.apply_profile_background(profile) {
                 Confirm::err(&self.tx, format!("Apply failed: {error:#}"));
@@ -682,9 +703,6 @@ impl App {
     }
 
     fn next_wakeup(&self, now: Instant) -> Option<Instant> {
-        if self.switched_core.is_some() {
-            return None;
-        }
         let anim = self.tabs[self.shown].is_animating().then(|| {
             (self.last_spinner_step + ANIMATION_RATE).max(now + Duration::from_millis(16))
         });
@@ -696,14 +714,7 @@ impl App {
         [anim, notice, tick, poll].into_iter().flatten().min()
     }
 
-    fn sync(&mut self) {
-        if self.switched_core.is_some() {
-            return;
-        }
-        let now = Instant::now();
-        if self.notice.as_ref().is_some_and(|(_, until)| *until <= now) {
-            self.notice = None;
-        }
+    fn schedule_due_poll(&mut self, now: Instant) {
         let poll_scope = self.poll_scope();
         self.monitor.sync_cache(now, poll_scope);
         if !self.commands.is_busy()
@@ -714,6 +725,14 @@ impl App {
         {
             log::warn!("{error:#}");
         }
+    }
+
+    fn sync(&mut self) {
+        let now = Instant::now();
+        if self.notice.as_ref().is_some_and(|(_, until)| *until <= now) {
+            self.notice = None;
+        }
+        self.schedule_due_poll(now);
         for tab in &mut self.tabs {
             tab.sync(now);
         }
@@ -736,7 +755,8 @@ impl App {
         self.invalidate_monitor(src);
         match result {
             Ok(()) => {
-                self.switched_core = Some(dst);
+                self.switched_to = Some(dst);
+                self.quit = true;
                 self.input.cancel();
                 self.commands.begin_shutdown();
             }
@@ -749,41 +769,6 @@ impl App {
             ),
         }
     }
-}
-
-fn render_core_switched(core: crate::config::CoreType, f: &mut ratatui::Frame) {
-    use ratatui::{
-        layout::{Constraint, Layout},
-        widgets::{Block, Clear, Paragraph, Wrap},
-    };
-    let [_, row, _] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(7),
-        Constraint::Fill(1),
-    ])
-    .areas(f.area());
-    let [_, area, _] = Layout::horizontal([
-        Constraint::Fill(1),
-        Constraint::Length(54),
-        Constraint::Fill(1),
-    ])
-    .areas(row);
-    let theme = theme::Theme::get();
-    f.render_widget(Clear, area);
-    f.render_widget(
-        Paragraph::new(format!(
-            "Switched to {core}.\n\nPress any key to exit clashtui.\nOpen clashtui again to use {core}."
-        ))
-        .style(theme.text)
-        .centered()
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::bordered()
-                .title("Core Switched")
-                .border_style(theme.border),
-        ),
-        area,
-    );
 }
 
 fn tab_titles(titles: impl IntoIterator<Item = &'static str>) -> Vec<String> {

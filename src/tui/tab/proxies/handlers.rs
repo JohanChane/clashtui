@@ -21,8 +21,7 @@ impl Proxies {
         if self.unavailable(cx.monitor()) {
             return;
         }
-        self.error = Some(format!("Switching to {node}..."));
-        self.testing_since = Some(Instant::now());
+        self.progress = Some((format!("Switching to {node}..."), Instant::now()));
         cx.spawn(async move {
             let switched =
                 tokio::task::spawn_blocking(move || proxies::select_proxy(&group, &node))
@@ -38,8 +37,8 @@ impl Proxies {
                     content.proxies = response;
                     content.tree.rebuild_from_proxies(&content.proxies);
                 }
-                content.error = None;
-                content.testing_since = None;
+                content.error = switched.err().map(|e| e.to_string());
+                content.progress = None;
             }
         });
     }
@@ -63,8 +62,7 @@ impl Proxies {
                     .get(&name)
                     .and_then(|p| p.test_url.clone());
                 let before_test = self.proxies.clone();
-                self.error = Some(format!("Testing group {name}..."));
-                self.testing_since = Some(Instant::now());
+                self.progress = Some((format!("Testing group {name}..."), Instant::now()));
                 let n = name.clone();
                 cx.spawn(async move {
                     let (delays, test_error) = match tokio::task::spawn_blocking(move || {
@@ -91,7 +89,7 @@ impl Proxies {
                                     Some("Failed to refresh proxies after test".to_owned());
                             }
                         }
-                        content.testing_since = None;
+                        content.progress = None;
                     }
                 });
             }
@@ -105,8 +103,7 @@ impl Proxies {
                 };
                 let target = resolved.target();
                 let test_url = resolved.test_url.map(str::to_owned);
-                self.error = Some(format!("Testing {name}..."));
-                self.testing_since = Some(Instant::now());
+                self.progress = Some((format!("Testing {name}..."), Instant::now()));
                 let request_target = target.clone();
                 cx.spawn(async move {
                     let (delay, test_error) = match tokio::task::spawn_blocking(move || {
@@ -134,7 +131,7 @@ impl Proxies {
                                     Some("Failed to refresh proxies after test".to_owned());
                             }
                         }
-                        content.testing_since = None;
+                        content.progress = None;
                     }
                 });
             }
@@ -157,8 +154,10 @@ impl Proxies {
         }
         let proxies_map = self.proxies.clone();
         let timeout = crate::config::CONFIG.http_timeout() * 1000;
-        self.error = Some(format!("Testing all ({} groups)...", folders.len()));
-        self.testing_since = Some(Instant::now());
+        self.progress = Some((
+            format!("Testing all ({} groups)...", folders.len()),
+            Instant::now(),
+        ));
         cx.spawn(async move {
             let mut group_delays = Vec::new();
             for name in &folders {
@@ -191,7 +190,7 @@ impl Proxies {
                         content.error = Some("Failed to refresh proxies after test".to_owned());
                     }
                 }
-                content.testing_since = None;
+                content.progress = None;
             }
         });
     }
@@ -202,6 +201,7 @@ impl Proxies {
             Err(reason) => {
                 self.proxies = proxies::ProxyCatalog::default();
                 self.tree = ProxyTree::default();
+                self.progress = None;
                 self.error = Some(reason);
                 true
             }

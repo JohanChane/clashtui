@@ -443,7 +443,7 @@ impl InputReader {
 
 impl Drop for InputReader {
     fn drop(&mut self) {
-        self.begin_shutdown();
+        self.shutdown();
     }
 }
 
