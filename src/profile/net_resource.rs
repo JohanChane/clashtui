@@ -138,7 +138,7 @@ pub fn fetch_missing_net_resources(
     cfg: &Config,
     yaml: &serde_yml::Mapping,
     base_dir: &Path,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
 ) -> Vec<NetResourceUpdate> {
     let missing: Vec<NetResource> = yaml
         .extract(&[
@@ -150,14 +150,14 @@ pub fn fetch_missing_net_resources(
             !has_valid_cached_resource(&base_dir.join(&resource.path), resource.format)
         })
         .collect();
-    fetch_net_resource_statuses_from_resources(cfg, &missing, base_dir, with_proxy, false)
+    fetch_net_resource_statuses_from_resources(cfg, &missing, base_dir, proxy_addr, false)
 }
 
 pub(crate) fn fetch_net_resource_statuses_from_resources(
     cfg: &Config,
     resources: &[NetResource],
     base_dir: &Path,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
     allow_cache_fallback: bool,
 ) -> Vec<NetResourceUpdate> {
     if resources.is_empty() {
@@ -167,7 +167,7 @@ pub(crate) fn fetch_net_resource_statuses_from_resources(
     let items: Vec<NetResource> = resources.to_vec();
     http::parallel_map(items, DEFAULT_CONCURRENCY, |resource| {
         let dest = base_dir.join(&resource.path);
-        match http::download_profile_with(cfg, &resource.url, with_proxy).and_then(|buf| {
+        match http::download_profile_with(cfg, &resource.url, proxy_addr).and_then(|buf| {
             validate_resource_bytes(resource.format, &buf)?;
             crate::config::atomic_write(&dest, &buf)
         }) {

@@ -333,9 +333,19 @@ pub fn apply_template(
             crate::config::atomic_write(&output_path, yaml.as_bytes())?;
         }
         CoreType::Singbox => {
+            let proxy_addr = if with_proxy {
+                Some(crate::api::resolve_proxy_addr(&CONFIG, CoreType::Singbox)?)
+            } else {
+                None
+            };
             let map: serde_json::Value = serde_json::from_reader(file)?;
-            let (gened, _) =
-                singbox::render_singbox_template_in(&CONFIG, &map, &groups, with_proxy, true)?;
+            let (gened, _) = singbox::render_singbox_template_in(
+                &CONFIG,
+                &map,
+                &groups,
+                proxy_addr.as_deref(),
+                true,
+            )?;
             let output_path = CONFIG
                 .profiles_dir(CoreType::Singbox)
                 .join(format!("{profile_name}.json"));
@@ -364,7 +374,7 @@ const PROXIES: &str = "proxies";
 pub(crate) fn update_profile_without_pp_in(
     cfg: &Config,
     mut tpl: serde_yml::Mapping,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
 ) -> anyhow::Result<serde_yml::Mapping> {
     let cfg_dir = &cfg.cfg_file.mihomo.core.config_dir;
 
@@ -404,7 +414,7 @@ pub(crate) fn update_profile_without_pp_in(
                     return (pp_name, Ok(yaml));
                 }
             }
-            match http::download_profile_with(cfg, &url, with_proxy) {
+            match http::download_profile_with(cfg, &url, proxy_addr) {
                 Ok(buf) => match serde_yml::from_slice::<serde_yml::Mapping>(&buf) {
                     Ok(yaml) => {
                         let cache_rel = if !pp_path.is_empty() {

@@ -3,14 +3,10 @@
 
 use crate::{
     command,
-    config::{CONFIG, CoreType, TempFileGuard, create_unique_private_temp_file, database::Profile},
+    config::{CoreType, TempFileGuard, create_unique_private_temp_file},
 };
 use anyhow::{Context, Result, ensure};
 use std::{ffi::OsString, io::Write, sync::atomic::AtomicBool};
-
-pub fn check_rendered_config(core: CoreType, content: &str, cancel: &AtomicBool) -> Result<()> {
-    check_rendered_config_with(&CONFIG, core, content, cancel)
-}
 
 pub(crate) fn check_rendered_config_with(
     config: &crate::config::Config,
@@ -61,11 +57,6 @@ pub(crate) fn check_rendered_config_with(
         output.captured.diagnostic()
     );
     Ok(())
-}
-
-pub fn check_profile(profile: &Profile, cancel: &AtomicBool) -> Result<()> {
-    let rendered = crate::profile::render_profile_config(profile, false)?;
-    check_rendered_config(profile.core, &rendered, cancel)
 }
 
 #[cfg(all(test, unix))]

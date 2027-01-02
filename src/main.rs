@@ -127,8 +127,6 @@ fn run() -> anyhow::Result<()> {
         return cli::handle_cli(cmd);
     }
 
-    perms::check_startup_perms();
-
     tui::run().inspect_err(|e| {
         log::error!("TUI exited with error: {}", command::format_error(e));
     })

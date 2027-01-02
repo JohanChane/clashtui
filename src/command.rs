@@ -205,21 +205,6 @@ pub fn capture(
     )
 }
 
-#[cfg(unix)]
-pub fn inherit(
-    program: &OsStr,
-    args: &[OsString],
-    cancel: &AtomicBool,
-) -> CommandResult<ExitStatus> {
-    run(
-        CommandSpec::new(program, args.iter().cloned())
-            .stdin(Input::Inherit)
-            .output(ProcessOutputMode::Inherit),
-        cancel,
-    )
-    .map(|output| output.status)
-}
-
 use platform::SpawnedProcess;
 struct Capture<R> {
     reader: R,
@@ -441,7 +426,16 @@ pub fn run(spec: CommandSpec, cancel: &AtomicBool) -> CommandResult<ProcessOutpu
                 }
                 return Ok(());
             }
-            thread::sleep(POLL_INTERVAL);
+            let wait_step = if stdout.is_none() && stderr.is_none() && written {
+                Duration::from_millis(50)
+            } else {
+                POLL_INTERVAL
+            };
+            let wait_step = match deadline {
+                Some(dl) => wait_step.min(dl.saturating_duration_since(Instant::now())),
+                None => wait_step,
+            };
+            thread::sleep(wait_step);
         }
     })();
     if result.is_ok()
@@ -681,11 +675,25 @@ pub(crate) fn resolve_in_path(program: &OsStr) -> Result<PathBuf> {
         let search = std::env::var_os("PATH").context("PATH is missing for executable lookup")?;
         for directory in std::env::split_paths(&search) {
             let candidate = directory.join(program);
-            if candidate.is_file() {
+            if is_unix_executable(&candidate) {
                 return Ok(std::path::absolute(candidate)?);
             }
         }
         anyhow::bail!("{program:?} was not found in PATH")
+    }
+}
+
+#[cfg(not(windows))]
+fn is_unix_executable(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
     }
 }
 

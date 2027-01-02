@@ -90,7 +90,7 @@ impl Job {
             }
             Self::Check(profile) => {
                 let name = profile.name.clone();
-                let result = crate::core_check::check_profile(&profile, &cancel_flag);
+                let result = crate::profile::check_profile(&profile, &cancel_flag);
                 CommandEvent::Checked { name, result }
             }
             Self::ApplyProfile {
@@ -98,10 +98,12 @@ impl Job {
                 require_check,
             } => {
                 let fallback_core = profile.core;
-                let (core, out_path) = match crate::profile::save_profile_selection(
+                let (core, out_path) = match save_profile_with_on_demand_repair(
                     profile,
                     require_check,
-                    &cancel_flag,
+                    &sections[fallback_core.index()],
+                    term,
+                    cancel,
                 ) {
                     Ok(saved) => saved,
                     Err(error) => {
@@ -374,6 +376,46 @@ impl Drop for Commands {
         if let Some(active) = self.active.take() {
             let _ = active.worker.join();
         }
+    }
+}
+
+fn save_profile_with_on_demand_repair(
+    profile: Profile,
+    require_check: bool,
+    section: &CoreSection,
+    term: &TerminalClient,
+    cancel: &CancelToken,
+) -> Result<(CoreType, std::path::PathBuf)> {
+    let cancel_flag = cancel.flag();
+    match crate::profile::save_profile_selection(profile.clone(), require_check, &cancel_flag) {
+        Ok(saved) => Ok(saved),
+        Err(err) if crate::perms::is_permission_denied(&err) => {
+            let targets =
+                crate::profile::core_write_targets_for_profile(&crate::config::CONFIG, &profile);
+            let Some(plan) =
+                crate::perms::plan_targeted_repair(&section.core.config_dir, &targets)?
+            else {
+                return Err(err);
+            };
+            let output = term.with_terminal(
+                cancel,
+                |out: &ProcessOutput| !out.status.success(),
+                || {
+                    let _ = outln!(
+                        "File permissions in '{}' blocked writing; repairing group permissions...",
+                        plan.config_dir.display()
+                    );
+                    crate::perms::execute_repair_plan(&plan, &cancel_flag)
+                },
+            )?;
+            ensure!(
+                output.status.success(),
+                "Permission repair failed ({})",
+                output.status
+            );
+            crate::profile::save_profile_selection(profile, require_check, &cancel_flag)
+        }
+        Err(err) => Err(err),
     }
 }
 

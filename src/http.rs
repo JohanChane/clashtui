@@ -1,6 +1,5 @@
 //! External HTTP client helpers for subscription downloads, provider fetches, and URL parsing.
 
-use crate::config::CONFIG;
 use anyhow::{Context, Result, bail};
 use std::sync::Mutex;
 
@@ -84,42 +83,36 @@ pub(crate) fn ensure_http_success(resp: &minreq::Response, context: &str) -> Res
 fn send_get_with_config(
     cfg: &crate::config::Config,
     url: &str,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
 ) -> Result<minreq::Response> {
-    let core = cfg.current_core();
-    let proxy_addr = if with_proxy {
-        Some(crate::service::resolve_proxy_addr(cfg, core)?)
-    } else {
-        None
-    };
-    let ua = cfg.user_agent(core);
-    send_get_with(url, &ua, cfg.http_timeout(), proxy_addr.as_deref())
-}
-
-pub fn download_profile(url: &str, with_proxy: bool) -> Result<Vec<u8>> {
-    download_profile_with(&CONFIG, url, with_proxy)
+    let ua = cfg.user_agent(cfg.current_core());
+    send_get_with(url, &ua, cfg.http_timeout(), proxy_addr)
 }
 
 pub(crate) fn download_profile_with(
     cfg: &crate::config::Config,
     url: &str,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
 ) -> Result<Vec<u8>> {
-    download_profile_with_userinfo(cfg, url, with_proxy).map(|(bytes, _)| bytes)
+    download_profile_with_userinfo(cfg, url, proxy_addr).map(|(bytes, _)| bytes)
 }
 
 pub(crate) fn download_profile_with_userinfo(
     cfg: &crate::config::Config,
     url: &str,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
 ) -> Result<(Vec<u8>, Option<String>)> {
-    let resp = send_get_with_config(cfg, url, with_proxy)?;
+    let resp = send_get_with_config(cfg, url, proxy_addr)?;
     let userinfo = resp.headers.get("subscription-userinfo").cloned();
     Ok((resp.into_bytes(), userinfo))
 }
 
-pub fn fetch_subscription_userinfo(url: &str, with_proxy: bool) -> Result<Option<String>> {
-    let resp = send_get_with_config(&CONFIG, url, with_proxy)?;
+pub(crate) fn fetch_subscription_userinfo_with(
+    cfg: &crate::config::Config,
+    url: &str,
+    proxy_addr: Option<&str>,
+) -> Result<Option<String>> {
+    let resp = send_get_with_config(cfg, url, proxy_addr)?;
     Ok(resp.headers.get("subscription-userinfo").cloned())
 }
 

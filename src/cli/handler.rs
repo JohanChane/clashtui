@@ -77,7 +77,19 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 let is_active = current_name.as_deref() == Some(pf_name.as_str());
                 let no_pp_override = (without_proxyprovider && is_active).then_some(true);
                 outln!("Updating profile: {pf_name}")?;
-                match crate::profile::update_profile_files(&pf, with_proxy) {
+                let update_res = match crate::profile::update_profile_files(&pf, with_proxy) {
+                    Ok(ok) => Ok(ok),
+                    Err(err) => {
+                        let config_dir = &CONFIG.cfg_file.section(pf.core).core.config_dir;
+                        let targets = crate::profile::core_write_targets_for_profile(&CONFIG, &pf);
+                        match crate::perms::try_repair_cli(config_dir, &targets, err) {
+                            Ok(true) => crate::profile::update_profile_files(&pf, with_proxy),
+                            Ok(false) => unreachable!(),
+                            Err(e) => Err(e),
+                        }
+                    }
+                };
+                match update_res {
                     Ok(net_updates) => {
                         outln!("  Updated: {pf_name} ({} resources)", net_updates.len())?;
                         if net_updates.iter().any(|u| u.used_cache || !u.ok) {
@@ -92,7 +104,7 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                         if is_active
                             && failed_count == 0
                             && let Err(sel_err) =
-                                crate::profile::select_profile_with_override(pf, no_pp_override)
+                                crate::service::select_profile_with_override(pf, no_pp_override)
                         {
                             let _ = errln!("  Apply error: {sel_err:#}");
                             failures.push(format!("{pf_name}: apply failed: {sel_err:#}"));
@@ -115,12 +127,12 @@ fn handle_profile(command: ProfileCommand) -> Result<()> {
                 let Some(pf) = CONFIG.profile_for_core(&name) else {
                     bail!("Profile not found in database: {name}");
                 };
-                let outcome = crate::profile::select_profile(pf)?;
+                let outcome = crate::service::select_profile(pf)?;
                 match outcome {
-                    crate::profile::SelectionOutcome::Reloaded => {
+                    crate::service::SelectionOutcome::Reloaded => {
                         outln!("Profile selected: {name}")?;
                     }
-                    crate::profile::SelectionOutcome::Saved => {
+                    crate::service::SelectionOutcome::Saved => {
                         outln!("Profile selected: {name} (saved; service is not running)")?;
                     }
                 }

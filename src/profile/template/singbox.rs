@@ -114,7 +114,7 @@ pub(crate) fn render_singbox_template_in(
     cfg: &Config,
     tpl: &JsonValue,
     groups: &ProxyProviderGroups,
-    with_proxy: bool,
+    proxy_addr: Option<&str>,
     prefer_cache: bool,
 ) -> anyhow::Result<(JsonValue, Vec<NetResourceUpdate>)> {
     let items: Vec<(String, String)> = groups
@@ -127,7 +127,7 @@ pub(crate) fn render_singbox_template_in(
             log::info!("Using cached proxies for {pp_name} ({})", cached.len());
             return (pp_name, url, Some(cached), false, None);
         }
-        let downloaded = http::download_profile_with(cfg, &url, with_proxy)
+        let downloaded = http::download_profile_with(cfg, &url, proxy_addr)
             .and_then(|bytes| parse_subscription_outbounds(&bytes));
         match downloaded {
             Ok(proxies) => {

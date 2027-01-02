@@ -67,7 +67,7 @@ mod runtime {
         WAKE_WRITE_FD.store(wake_write.as_raw_fd(), Ordering::Release);
         let _wake_guard = WakeFdGuard;
 
-        install_signal_handlers();
+        let _signals = install_signal_handlers();
 
         let mut desired = load_tun_dns_spec(config_path);
         let mut active_spec: Option<TunDnsSpec> = None;
@@ -88,8 +88,8 @@ mod runtime {
 
             let term = TERM_SIGNAL.load(Ordering::Acquire);
             if term != 0 {
-                clear_dns(&mut registration, &mut active_spec);
                 forward_signal(child_pid, term);
+                clear_dns(&mut registration, &mut active_spec);
                 return match child.wait() {
                     Ok(status) => exit_code(status),
                     Err(_) => 128 + term,
@@ -113,6 +113,8 @@ mod runtime {
                 Ok(None) => {}
                 Err(err) => {
                     let _ = errln!("[clashtui] failed to wait on child process: {err}");
+                    let _ = child.kill();
+                    let _ = child.wait();
                     clear_dns(&mut registration, &mut active_spec);
                     return 1;
                 }
@@ -192,22 +194,51 @@ mod runtime {
         notify_wake();
     }
 
-    fn install_signal_handlers() {
-        register_signal(libc::SIGTERM, handle_term_signal);
-        register_signal(libc::SIGINT, handle_term_signal);
-        register_signal(libc::SIGHUP, handle_hup_signal);
-        register_signal(libc::SIGCHLD, handle_chld_signal);
+    struct SignalRestoreGuard([(c_int, libc::sigaction); 4]);
+
+    impl Drop for SignalRestoreGuard {
+        fn drop(&mut self) {
+            for (sig, old) in &self.0 {
+                // SAFETY: restores the exact `sigaction` previously returned by `libc::sigaction`.
+                unsafe {
+                    libc::sigaction(*sig, old, ptr::null_mut());
+                }
+            }
+        }
     }
 
-    fn register_signal(sig: c_int, handler: extern "C" fn(c_int)) {
-        // SAFETY: `sigaction` is initialized before passing to `libc::sigaction`, and
-        // the handlers only perform async-signal-safe atomic stores and pipe writes.
+    fn install_signal_handlers() -> SignalRestoreGuard {
+        SignalRestoreGuard([
+            (
+                libc::SIGTERM,
+                register_signal(libc::SIGTERM, handle_term_signal),
+            ),
+            (
+                libc::SIGINT,
+                register_signal(libc::SIGINT, handle_term_signal),
+            ),
+            (
+                libc::SIGHUP,
+                register_signal(libc::SIGHUP, handle_hup_signal),
+            ),
+            (
+                libc::SIGCHLD,
+                register_signal(libc::SIGCHLD, handle_chld_signal),
+            ),
+        ])
+    }
+
+    fn register_signal(sig: c_int, handler: extern "C" fn(c_int)) -> libc::sigaction {
+        // SAFETY: `sa` and `old` are zero-initialized before passing to `libc::sigaction`,
+        // and the handlers only perform async-signal-safe atomic stores and pipe writes.
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
+            let mut old: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = handler as *const () as usize;
             sa.sa_flags = libc::SA_RESTART;
             libc::sigemptyset(&raw mut sa.sa_mask);
-            libc::sigaction(sig, &raw const sa, ptr::null_mut());
+            libc::sigaction(sig, &raw const sa, &raw mut old);
+            old
         }
     }
 
