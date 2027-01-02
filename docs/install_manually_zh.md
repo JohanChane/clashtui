@@ -52,7 +52,9 @@
 
 ## 1. 下载二进制与 `contrib.tar.gz`
 
-从同一 Release 标签下载 `clashtui` 与配套 `contrib.tar.gz`，并下载最新正式版 `mihomo` 与 `sing-box`（若已通过系统包管理器安装了对应程序，第 2 步可直接从 `PATH` 拷贝而无需下载；Alpine 等 `musl` 发行版将下方 `clashtui` 与 `sing-box` 文件名中的 `linux-amd64` 换为 `linux-amd64-musl`）：
+从同一 Release 标签下载 `clashtui` 与配套 `contrib.tar.gz`，并下载最新正式版 `mihomo` 与 `sing-box`：
+- 若已通过系统包管理器安装了对应程序，可跳过下载，在第 2 步直接从 `PATH` 拷贝。
+- Alpine 等 `musl` 发行版请将下方 `clashtui` 与 `sing-box` 文件名中的 `linux-amd64` 换为 `linux-amd64-musl`。
 
 ```sh
 work=/tmp/clashtui-manual

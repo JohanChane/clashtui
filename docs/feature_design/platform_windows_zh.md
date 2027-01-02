@@ -19,7 +19,7 @@ Core 目录结构（默认安装路径 `%LOCALAPPDATA%\ClashTui`）：
 ```
 
 - **配置目录**：结构同 Linux/macOS，位于 `%APPDATA%\clashtui`（如 `C:\Users\<User>\AppData\Roaming\clashtui`）。
-- **安装位置与权限**：除非以管理员身份管理，一般避免将 Core 安装到受保护的 `C:/Program Files` 或 `C:/Program Files (x86)` 以便当前用户免提权写入配置；`installs/install.ps1` 的 `-InstallDir` 支持包含空格的路径（在 `config.yaml` 与 `nssm` 参数中自动安全转义），且安装脚本不直接注册服务（由 TUI 菜单按需安装）。有 Administrator 权限时可用 `mklink` / `mklink /D` 创建软链接，否则直接放置 `.exe`。Windows 采用 NTFS ACL，Unix 组权限自检为空操作。
+- **安装位置与权限**：`installs/install.ps1` 无条件拒绝 `Program Files` 与 `Program Files (x86)`（含管理员模式），并支持 `-InstallDir` 包含空格的路径（在 `config.yaml` 与 `nssm` 参数中自动安全转义）；手动部署同样应选择当前用户可写目录以免提权写入核心配置。安装脚本不直接注册服务（由 `CoreSrvCtl` 菜单按需安装）；手动部署下使用 `mklink` / `mklink /D` 创建软链接需管理员权限，否则直接放置 `.exe`。Windows 采用 NTFS ACL，Unix 组权限检查为空操作。
 - **路径斜杠约定**：配置文件中的路径统一使用正斜杠（`D:/Foo/Bar`），便于阅读且避免反斜杠转义。
 
 ## 服务包装（`nssm`）与系统代理脚本
@@ -32,11 +32,11 @@ Windows 平台动作由 `scripts.json` 驱动 PowerShell 脚本完成（整体�
 
 - **服务注册、卸载与按用户 DACL 授权**：无静态 unit 文件，CoreSrvCtl 额外提供安装（`nssm install <name> <bin_path> <args...>`，默认设为手动启动）与卸载（`nssm remove <name> confirm`，自动先停止运行中的服务）。安装时通过 `QueryServiceObjectSecurity` / `SetServiceObjectSecurity`（仅更新 `DACL_SECURITY_INFORMATION`）为发起安装的当前用户 SID 授予查询与启停权限（`CCLCSWRPWPLOCRRC`，不含 `DC`/`SD`/`WD`/`WO`）；对尚未写入该权限的存量服务再次执行安装可原地幂等补齐。
 - **状态查询与免提权启停（`.NET ServiceController`）**：通过 `System.ServiceProcess.ServiceController` 直接与 Windows SCM 交互——查询状态区分 `Win32Exception(1060)` 为 `missing`（未安装）、`Running` 为 `active`、`Stopped` / `Paused` / `*Pending` 为 `inactive`；`start` / `stop` / `restart` / `reload` 直接由当前用户驱动 SCM 启停后台 `nssm` 服务宿主（无需调用要求管理员令牌的 `nssm` 客户端，使 `sing-box` 切换配置重载及日常启停免弹 UAC），仅在捕获 `ERROR_ACCESS_DENIED (5)` 时按需回退 UAC。
-- **UAC 提权错误回传与受管 Job**：安装、卸载、开关自启及回退提权时，脚本通过 `Start-Process -Verb RunAs` 提权自调用，并传入 `-ManagedJob`（将提权子进程纳入调用方 Windows Job 以便超时/取消时统一回收）与临时 `-ErrorLog` 文件路径；提权进程异常退出时将完整报错写入该日志（若在进入脚本前即被外部安全软件终止则输出退出码诊断提示），外层非提权进程读回并写往 `stderr` 供 Clashtui 弹窗诊断后自动清理临时文件。
+- **UAC 提权错误回传与受管 Job**：安装、卸载、开关自启及回退提权时，脚本通过 `Start-Process -Verb RunAs` 提权自调用，并传入 `-ManagedJob`（将提权子进程纳入调用方 Windows Job 以便超时/取消时统一回收）与临时 `-ErrorLog` 文件路径；提权进程异常退出时将完整报错写入该日志（若在进入脚本前即被外部安全软件终止则输出退出码诊断提示），外层非提权进程读回并写往 `stderr` 供 ClashTui 弹窗诊断后自动清理临时文件。
 
 ### 2. 注册表切换系统代理（`coresrvctrl/windows/sysproxy.ps1`）
 
-读写注册表路径 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`（代理端口取自内核 mixed inbound 的 `listen_port`，通常为 `7890`），修改后调用 `InternetSetOption` 并广播 `WM_SETTINGCHANGE` 通知系统立即刷新：
+读写注册表路径 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`（代理端口取自内核 mixed/HTTP 入站，默认 Mihomo 为 `7890`、sing-box 为 `2080`），修改后调用 `InternetSetOption` 并广播 `WM_SETTINGCHANGE` 通知系统立即刷新：
 
 | 动作 | 注册表变更 |
 |---|---|

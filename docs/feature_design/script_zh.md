@@ -31,6 +31,6 @@
 
 ## 保留在 Rust 内的两处例外
 
-以下两项因生命周期或启动时序限制，未下放给 `scripts.json`：
-1. **Unix 启动期组权限检测与修复**（见 [layout_and_config_zh.md](layout_and_config_zh.md)）：在进入 TUI 及读取运行配置前完成 Core 目录组权限自检与 CLI 交互修复。
+以下两项因写入重试耦合或进程生命周期限制，未下放给 `scripts.json`：
+1. **Unix 按需组权限检测与修复**（见 [layout_and_config_zh.md](layout_and_config_zh.md)）：直接在 Rust 写配置/缓存资源触发 `PermissionDenied` 的现场拦截，仅对受阻目标路径及至 `core.config_dir` 的祖先目录批量执行 `sudo` 修复（CLI 下确认、TUI 下通过 `TerminalClient` 临时交接终端）并原地重试写入。
 2. **macOS `singbox-darwin-run` 服务包装器**（见 [platform_macos_zh.md](platform_macos_zh.md)）：需由 `launchd` 直接拉起并随守护进程生命周期持有 `SystemConfiguration` 临时 DNS 会话句柄，一次性外部脚本无法替代。

@@ -1,6 +1,6 @@
 # 脚本功能快速上手
 
-Clashtui 把核心服务启停、复制到剪贴板、编辑配置文件和打开文件夹的操作，全部集中在配置目录下的 `scripts.json` 里管理。你可以直接改这个文件，换成自己顺手的软件或添加快捷操作。
+ClashTui 把核心服务启停、复制到剪贴板、编辑配置文件和打开文件夹的操作，全部集中在配置目录下的 `scripts.json` 里管理。你可以直接改这个文件，换成自己顺手的软件或添加快捷操作。
 
 ## 阅读导航
 
@@ -24,7 +24,7 @@ Clashtui 把核心服务启停、复制到剪贴板、编辑配置文件和打�
 - **Linux / macOS**：默认在 `~/.config/clashtui`（也可通过 `--config-dir`、环境变量 `CLASHTUI_CONFIG_DIR` 或程序同级的便携目录 `data/` 指定）
 - **Windows**：默认在 `%APPDATA%\clashtui`
 
-在 Clashtui 中按 `<C-g> c` 会打开**当前核心的数据目录**（`CONFIG_ROOT/<core>`，即 `CONFIG_ROOT/mihomo` 或 `CONFIG_ROOT/sing-box`），`CONFIG_ROOT` 就在其上一级目录。
+在 ClashTui 中按 `<C-g> c` 会打开**当前核心的数据目录**（`CONFIG_ROOT/<core>`，即 `CONFIG_ROOT/mihomo` 或 `CONFIG_ROOT/sing-box`），`CONFIG_ROOT` 就在其上一级目录。
 
 脚本相关的文件结构如下：
 
@@ -53,32 +53,14 @@ CONFIG_ROOT/
 ## 修改后如何生效
 
 1. 编辑并保存 `CONFIG_ROOT/scripts.json`。
-2. **重启 Clashtui**：图形终端界面（TUI）只在启动时读取并检查一次 `scripts.json`，重启后新配置才会生效。（命令行 `clashtui service` 及应用激活配置的 `clashtui profile select --name` / `clashtui profile update` 每次执行时都会重新读取。）
+2. **重启 ClashTui**：TUI 只在启动时读取并校验一次 `scripts.json`。命令行 `clashtui service` 及应用激活配置的 `clashtui profile select --name` / `clashtui profile update` 每次执行时都会重新读取。
 
 运行与校验规则：
-- Clashtui 只读取 `scripts.json` 和脚本，绝不会在运行时自动生成或覆盖你的修改。
-- `scripts.json`（含覆盖 `mihomo` 与 `sing-box` 的 `status_core` 动作）是启动 TUI、执行 `clashtui service`（`restart --soft` 除外）以及应用激活配置（`clashtui profile select --name`、命中当前激活配置的 `clashtui profile update`）的**必需配置文件**，缺失或格式错误时会直接报错退出；仅 `clashtui mode`、`clashtui profile list`、无参 `clashtui profile select`（查看当前配置名）及更新非激活配置时不读取 `scripts.json`。
-- 界面同一时间只运行一个脚本动作。非交互命令在后台运行时界面不会卡住；如果后台正在自动查服务状态时你触发了操作，Clashtui 会自动取消状态查询，优先执行你的操作。
+- ClashTui 只读取 `scripts.json` 和脚本，不会在运行时生成或覆盖你的修改。
+- 启动 TUI、执行 `clashtui service`（`restart --soft` 除外）以及应用激活配置（`clashtui profile select --name`、命中激活配置的 `clashtui profile update`）时，`scripts.json` **必须存在**且同时为 `mihomo` 与 `sing-box` 定义 `status_core`，缺失或格式错误会直接报错退出。`clashtui mode`、`clashtui profile list`、无参 `clashtui profile select` 与更新非激活配置时不读取 `scripts.json`。
+- 界面同一时间只运行一个脚本动作。非交互命令在后台执行、不阻塞界面；用户触发操作时会自动取消在途的后台状态轮询。
 
-## 安装、重装与手动部署
+## 安装与手动补齐
 
-### 使用安装脚本
-安装脚本会根据你的系统自动挑选服务管理方式（Linux 选 `systemd` 或 `OpenRC`，macOS 选 `launchd`，Windows 选 `NSSM`），只安装对应脚本并生成 `scripts.json`：
-- Linux / macOS 安装时加 `--is-user` 会配置为用户级服务（`user`），不加则为系统级服务（`system`）。
-- 重新运行安装脚本或加 `--upgrade` 时，已有的 `scripts.json` 与 `config.yaml` 默认保留不覆盖，仅同步更新 `scripts/` 下的自带脚本（有改动时先备份为 `.bak.N`），你的其他自定义文件同样保留；如需将配置重置为安装默认值，传入 `--reset-config`（Windows 为 `-ResetConfig`）。
-
-### 手动安装或补齐文件
-如果你没有用安装脚本，而是手动复制二进制文件部署，请从源码仓库的 `contrib/scripts/` 目录按下面两步复制文件：
-
-1. **复制脚本文件到 `CONFIG_ROOT/scripts/` 对应子目录**：
-   - 公共库（Linux / macOS）：复制 `contrib/scripts/lib/clashtui.sh` 到 `CONFIG_ROOT/scripts/lib/`
-   - 服务脚本：从 `contrib/scripts/coresrvctrl/` 复制当前系统对应的文件夹（如 `systemd/service.sh`，Windows 复制 `windows/service.ps1` 和 `windows/sysproxy.ps1`）
-   - 剪贴板脚本：复制 `contrib/scripts/clipboard/copy.sh`（Unix）或 `copy.ps1`（Windows）到 `CONFIG_ROOT/scripts/clipboard/`
-   - 文件打开脚本：复制 `contrib/scripts/files/open.sh`（Unix）或 `open.ps1`（Windows）到 `CONFIG_ROOT/scripts/files/`
-   - Linux / macOS 下为可执行入口脚本设置权限：`chmod 755 CONFIG_ROOT/scripts/coresrvctrl/*/service.sh CONFIG_ROOT/scripts/clipboard/copy.sh CONFIG_ROOT/scripts/files/open.sh`
-2. **生成 `CONFIG_ROOT/scripts.json`**：
-   - **Windows**：直接将 `contrib/scripts/windows.json` 复制为 `CONFIG_ROOT/scripts.json`。
-   - **Linux / macOS**：将 `contrib/scripts/unix.json` 复制为 `CONFIG_ROOT/scripts.json`，打开文件做两处文字替换：
-     - 把所有的 `${backend}` 改成你的服务管理器名称（`systemd`、`openrc` 或 `launchd`）
-     - 把所有的 `"${scope}"` 改成 `"system"`（系统级）或 `"user"`（用户级）
-     - 注意：`${backend}` 与 `${scope}` 只是安装模板占位词，Clashtui 运行时不认识它们；文件里其余的 `${root}`、`${service_name}`、`${path}` 等请保持原样不要改动。
+- **安装脚本与升级**：`install` / `install.ps1` 会自动识别系统服务管理器（`systemd`、`openrc`、`launchd` 或 `nssm`），安装对应脚本并生成 `scripts.json`（Unix 加 `--is-user` 为 `"user"` 级，默认为 `"system"` 级）。升级时只同步更新 `scripts/*` 自带脚本（有改动先备份为 `.bak.N`），默认保留已有的 `scripts.json`，传 `--reset-config` / `-ResetConfig` 才会重置；详见[配置保留与重置](../getting_started_zh.md#配置保留与重置)。
+- **手动部署**：从仓库 `contrib/scripts/` 将当前平台所需脚本复制到 `CONFIG_ROOT/scripts/`（Unix 复制 `lib/clashtui.sh`、`coresrvctrl/<backend>/service.sh`、`clipboard/copy.sh`、`files/open.sh` 并为入口 `.sh` 设 `chmod 755`；Windows 复制 `coresrvctrl/windows/{service,sysproxy}.ps1`、`clipboard/copy.ps1`、`files/open.ps1`）。随后 Windows 直接将 `contrib/scripts/windows.json` 复制为 `CONFIG_ROOT/scripts.json`；Unix 复制 `contrib/scripts/unix.json` 后将安装期占位符 `${backend}`（`systemd` / `openrc` / `launchd`）和 `"${scope}"`（`"system"` / `"user"`）替换为实际值，其余运行期变量（`${root}`、`${service_name}`、`${path}` 等）保持原样；完整命令见[手动安装](../install_manually_zh.md#3-初始化-configclashtui-与核心默认配置)。

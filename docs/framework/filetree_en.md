@@ -44,10 +44,9 @@ src/
 │   └── shell_tests.rs               # Contract tests for Unix contrib/scripts/**/*.sh elevation protocol, named options, and service dispatch
 ├── perms.rs                         # Unix on-demand targeted group permission check and batched sudo repair on PermissionDenied
 ├── darwin_dns.rs                    # macOS launchd sing-box TUN DNS daemon wrapper (clashtui singbox-darwin-run)
-├── api.rs                           # Synchronous local Clash REST API client (enforces HTTP 2xx)
+├── api.rs                           # Synchronous local Clash REST API client (HTTP 2xx, configs, cache/GEO, and active connections)
 ├── api/
 │   ├── types.rs                     # ClashConfig / LogLevel / TunStack and other API data models
-│   ├── connection.rs                # Active connection listing and single/all connection termination
 │   ├── core_detect.rs               # /version core type identification and ensure_core_matches cross-core guard
 │   ├── proxies.rs                   # Proxy group/node catalog and latency testing (+ proxies/tests.rs)
 │   └── utils.rs                     # Synchronous HTTP requests, 2xx status validation, and Bearer auth wrapper
@@ -98,7 +97,7 @@ src/
     │   ├── filter.rs                # Shared FilteredList<K> filter/cursor/Fzf component and case-insensitive Filter
     │   ├── footer.rs                # Unified block-footer badges and bottom-left notice renderer (render_notice)
     │   ├── help.rs                  # Keyboard shortcut help overlay
-    │   └── which.rs                 # Two-key chord prefix hint bar (Which-key)
+    │   └── which.rs                 # Two-key chord prefix hint bar (Which?)
     ├── tab.rs                       # enum Tab dispatch layer directly owning all tab pages
     ├── tab/
     │   ├── status.rs                # Read-only core runtime status and base config view (with sing-box inbound cache)

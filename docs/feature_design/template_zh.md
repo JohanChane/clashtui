@@ -65,78 +65,20 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
 
 ## sing-box 1.12+ 模板示例
 
-内置模板位于 `contrib/templates/sing-box/`（`v1.12-tun_common_tpl.json` 与 `v1.12-tun_bypass_tpl.json`）：
+完整内置模板位于 [`contrib/templates/sing-box/`](../../contrib/templates/sing-box/)（`v1.12-tun_common_tpl.json` 与 `v1.12-tun_bypass_tpl.json`），核心 `outbounds` 展开片段如下：
 
 ```json
 {
-  "log": {
-    "level": "info",
-    "timestamp": true
-  },
-  "dns": {
-    "servers": [
-      {
-        "type": "https",
-        "tag": "dns-remote",
-        "server": "1.1.1.1",
-        "path": "/dns-query",
-        "domain_resolver": "dns-direct",
-        "detour": "Entry"
-      },
-      {
-        "type": "https",
-        "tag": "dns-direct",
-        "server": "223.5.5.5",
-        "path": "/dns-query"
-      },
-      {
-        "type": "local",
-        "tag": "dns-local"
-      },
-      {
-        "type": "fakeip",
-        "tag": "dns-fake",
-        "inet4_range": "198.18.0.0/15",
-        "inet6_range": "fc00::/18"
-      }
-    ],
-    "rules": [
-      {
-        "rule_set": ["geosite-geolocation-cn"],
-        "server": "dns-direct"
-      },
-      {
-        "query_type": ["A", "AAAA"],
-        "server": "dns-fake",
-        "rewrite_ttl": 1
-      }
-    ],
-    "final": "dns-remote",
-    "strategy": "prefer_ipv4"
-  },
-  "inbounds": [
-    {
-      "type": "mixed",
-      "tag": "mixed-in",
-      "listen": "127.0.0.1",
-      "listen_port": 7890
-    },
-    {
-      "type": "tun",
-      "tag": "tun-in",
-      "address": ["172.19.0.1/30"],
-      "mtu": 9000,
-      "auto_route": true,
-      "strict_route": true,
-      "stack": "system"
-    }
-  ],
   "outbounds": [
     {
       "type": "selector",
       "tag": "Entry",
-      "outbounds": ["${PGG.Auto}", "${PGG.Select}", "direct"],
-      "default": "${PGG.Auto}"
+      "outbounds": ["${PGG.Auto}", "${PGG.Select}"]
+    },
+    {
+      "type": "selector",
+      "tag": "Select",
+      "expand_group_with": ["${PPG.pvd}"]
     },
     {
       "type": "urltest",
@@ -147,75 +89,10 @@ sing-box 原生不支持 `proxy-providers`。ClashTui 将各订阅的 JSON 出�
       "tolerance": 50
     },
     {
-      "type": "selector",
-      "tag": "Select",
-      "expand_group_with": ["${PPG.pvd}"]
-    },
-    {
       "type": "direct",
       "tag": "direct"
     }
-  ],
-  "route": {
-    "auto_detect_interface": true,
-    "default_domain_resolver": "dns-direct",
-    "rule_set": [
-      {
-        "type": "remote",
-        "tag": "geoip-cn",
-        "format": "binary",
-        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-        "update_interval": "7d"
-      },
-      {
-        "type": "remote",
-        "tag": "geosite-geolocation-cn",
-        "format": "binary",
-        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-cn.srs",
-        "update_interval": "7d"
-      },
-      {
-        "type": "remote",
-        "tag": "geosite-category-ads-all",
-        "format": "binary",
-        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-        "update_interval": "7d"
-      }
-    ],
-    "rules": [
-      {
-        "action": "sniff"
-      },
-      {
-        "protocol": "dns",
-        "action": "hijack-dns"
-      },
-      {
-        "rule_set": ["geosite-category-ads-all"],
-        "action": "reject"
-      },
-      {
-        "ip_is_private": true,
-        "outbound": "direct"
-      },
-      {
-        "rule_set": ["geosite-geolocation-cn", "geoip-cn"],
-        "outbound": "direct"
-      }
-    ],
-    "final": "Entry"
-  },
-  "experimental": {
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "default_mode": "Rule"
-    },
-    "cache_file": {
-      "enabled": true,
-      "path": "cache.db",
-      "store_fakeip": true
-    }
-  }
+  ]
 }
 ```
 

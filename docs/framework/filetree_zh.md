@@ -44,10 +44,9 @@ src/
 │   └── shell_tests.rs               # Unix contrib/scripts/**/*.sh 提权协议、具名参数与服务调度契约测试
 ├── perms.rs                         # Unix 写失败（PermissionDenied）时目标路径组权限检测与批量 sudo 修复
 ├── darwin_dns.rs                    # macOS launchd sing-box TUN DNS 守护包装器（clashtui singbox-darwin-run）
-├── api.rs                           # 同步本地核心 Clash REST API 客户端（强制 HTTP 2xx）
+├── api.rs                           # 同步本地核心 Clash REST API 客户端（强制 HTTP 2xx，含配置、缓存/GEO 与活动连接管理）
 ├── api/
 │   ├── types.rs                     # ClashConfig / LogLevel / TunStack 等 API 数据模型
-│   ├── connection.rs                # 活动连接拉取与单条/全部连接断开
 │   ├── core_detect.rs               # /version 核心类型识别与 ensure_core_matches 异核守卫
 │   ├── proxies.rs                   # 代理组/节点目录与测速（+ proxies/tests.rs）
 │   └── utils.rs                     # 同步 HTTP 请求、2xx 状态校验与 Bearer 认证封装
@@ -98,7 +97,7 @@ src/
     │   ├── filter.rs                # FilteredList<K> 共享过滤/游标/Fzf 组件与大小写不敏感 Filter
     │   ├── footer.rs                # 统一框体底栏徽章与局部左下通知（render_notice）
     │   ├── help.rs                  # 快捷键帮助面板
-    │   └── which.rs                 # 双键前缀候选提示栏（Which-key）
+    │   └── which.rs                 # 双键前缀候选提示栏（Which?）
     ├── tab.rs                       # 直接持有各页面的 enum Tab 分发层
     ├── tab/
     │   ├── status.rs                # 核心运行状态与基础配置只读展示（带 sing-box inbound 缓存）

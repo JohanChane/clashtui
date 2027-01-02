@@ -23,7 +23,7 @@ The installers (`installs/install` on Linux / macOS and `installs/install.ps1` o
 
 ## Stateless Install Directory and Core Resolution
 
-The config directory (`$CLASHTUI_CONFIG_DIR`, defaulting to `${XDG_CONFIG_HOME:-$HOME/.config}/clashtui` on Unix and `%APPDATA%\clashtui` on Windows) **stores no `.install.json` or other install-location receipt**. Avoiding hidden installer state files that Clashtui itself never reads prevents state drift when users move directories or install manually.
+The config directory (`$CLASHTUI_CONFIG_DIR`, defaulting to `${XDG_CONFIG_HOME:-$HOME/.config}/clashtui` on Unix and `%APPDATA%\clashtui` on Windows) **stores no `.install.json` or other install-location receipt**. Avoiding hidden installer state files that ClashTui itself never reads prevents state drift when users move directories or install manually.
 
 - **Normal install (`install`)**:
   - Interactive runs prompt with defaults for install location, cores (`all` / `mihomo` / `sing-box`), templates, and `rules-dat`; `--no-prompt` / `-NoPrompt` applies defaults directly (`system` mode on Unix, `%LOCALAPPDATA%\ClashTui` or an explicit `-InstallDir` on Windows).

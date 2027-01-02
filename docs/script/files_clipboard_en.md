@@ -13,13 +13,13 @@ Editing configs on the `File` page, opening directories via shortcuts, and copyi
 - **`edit_file`**: invoked when pressing the edit key (`e` / `E`) on a selected Profile, Template, or provider on the `File` page.
 - **`open_dir`**: invoked by global directory shortcuts to open the active core's data directory `CONFIG_ROOT/<core>` (`<C-g> c`) or the core runtime config directory (`<C-g> m`).
 
-By default, both delegate to your desktop environment's default opener (`open` on macOS, `xdg-open` on Linux desktops, `Invoke-Item -LiteralPath` via PowerShell on Windows). Command completion only means the opener launched; Clashtui does not automatically reload or revalidate edited file contents when returning.
+By default, both delegate to your desktop environment's default opener (`open` on macOS, `xdg-open` on Linux desktops, `Invoke-Item -LiteralPath` via PowerShell on Windows). Command completion only means the opener launched; ClashTui does not automatically reload or revalidate edited file contents when returning.
 
 ### Using Terminal Tools (`nvim`, `vim`, `yazi` for SSH Servers)
 
-Over SSH on a headless Linux host, commands execute on the remote server. With no desktop environment available, the default opener script reports an error rather than guessing a terminal editor.
+Over SSH on a headless Linux host, commands execute on the remote server. With no desktop environment available, the default opener script reports an error rather than falling back to a terminal editor.
 
-Edit `CONFIG_ROOT/scripts.json`, keep `"root"` and other actions unchanged, and replace `edit_file` and `open_dir` in `actions` as follows (restart Clashtui to apply):
+Edit `CONFIG_ROOT/scripts.json`, keep `"root"` and other actions unchanged, and replace `edit_file` and `open_dir` in `actions` as follows (restart ClashTui to apply):
 
 ```json
 {
@@ -41,13 +41,13 @@ Edit `CONFIG_ROOT/scripts.json`, keep `"root"` and other actions unchanged, and 
 ```
 
 Key points:
-1. **Set `"mode": "interactive"`**: Clashtui suspends the TUI and hands the terminal screen and keyboard to `nvim` or `yazi`; close the tool and press Enter to return.
-2. **Pass `"${path}"` as its own argument**: Clashtui substitutes the exact absolute path without shell splitting (paths with spaces, non-ASCII characters, or parentheses work safely).
+1. **Set `"mode": "interactive"`**: ClashTui suspends the TUI and hands the terminal screen and keyboard to `nvim` or `yazi`; close the tool and press Enter to return.
+2. **Pass `"${path}"` as its own argument**: ClashTui substitutes the exact absolute path without shell splitting (paths with spaces, non-ASCII characters, or parentheses work safely).
 3. **Ensure the binary is resolvable**: `nvim` / `yazi` must be in `PATH`, or specify its full absolute path in `"program"`.
 
 ### Using a Specific Desktop App (VS Code, Notepad)
 
-On a local desktop, GUI apps (or tools spawning their own terminal window) do not use Clashtui's terminal. Keep background mode (`"mode": "background"`, the default) and set `"keep_children_on_success": true` so the launched app window stays open after the launcher exits:
+On a local desktop, GUI apps (or tools spawning their own terminal window) do not use ClashTui's terminal. Keep background mode (`"mode": "background"`, the default) and set `"keep_children_on_success": true` so the launched app window stays open after the launcher exits:
 
 **Linux / macOS example (VS Code):**
 
@@ -67,7 +67,7 @@ On a local desktop, GUI apps (or tools spawning their own terminal window) do no
 **Windows example (VS Code):**
 
 > [!NOTE]
-> On Windows, Clashtui spawns executables directly via `CreateProcessW` without `cmd.exe`, so specify the full path to `Code.exe` rather than the `code` / `code.cmd` batch wrapper.
+> On Windows, ClashTui launches executables directly without `cmd.exe`, so specify the full path to `Code.exe` rather than the `code` / `code.cmd` batch wrapper.
 
 ```json
 {
@@ -95,7 +95,7 @@ Notes:
   }
   ```
   (`open_dir` uses the same command by default; see `contrib/scripts/windows.json` for Windows defaults.)
-- Avoid short `timeout_secs` on desktop launchers. Passing flags like `--wait` (blocking until the window closes) keeps Clashtui waiting on the command, and exiting Clashtui cancels any unfinished command.
+- Avoid short `timeout_secs` on desktop launchers. Passing flags like `--wait` (blocking until the window closes) keeps ClashTui waiting on the command, and exiting ClashTui cancels any unfinished command.
 - Never fall back to terminal tools like `vim` inside a `"mode": "background"` script, as background commands have no terminal keyboard input.
 
 ---
@@ -129,7 +129,7 @@ file:
 ```
 
 > [!IMPORTANT]
-> Within the same file panel, you cannot bind both single-key `y` and a `y`-prefixed chord (such as `y s`); Clashtui rejects conflicting prefix bindings at startup.
+> Within the same file panel, you cannot bind both single-key `y` and a `y`-prefixed chord (such as `y s`); ClashTui rejects conflicting prefix bindings at startup.
 
 ### Clipboard Tool Selection (Local vs. SSH)
 
@@ -147,10 +147,10 @@ To bypass auto-detection and pin a specific backend, change `--backend` (Unix) o
 
 ### Troubleshooting SSH (`osc52`) Copy
 
-With `osc52`, the footer notice `Copy output sent to terminal` only confirms that Clashtui wrote the OSC 52 sequence to your terminal—**not that the terminal allowed clipboard write access**. If pasting produces nothing, check:
+With `osc52`, the footer notice `Copy output sent to terminal` only confirms that ClashTui wrote the OSC 52 sequence to your terminal—**not that the terminal allowed clipboard write access**. If pasting produces nothing, check:
 1. Your local terminal emulator supports **OSC 52** and has clipboard write permission enabled in its settings.
 2. Terminal multiplexers (`tmux`, `screen`) on the remote host have clipboard passthrough enabled in their configuration.
-3. Clashtui caps copied text at `1 MiB`, whereas some terminal emulators or `tmux` enforce lower per-sequence OSC 52 size limits.
+3. ClashTui caps copied text at `1 MiB`, whereas some terminal emulators or `tmux` enforce lower per-sequence OSC 52 size limits.
 
 ### Appendix: Adding the Default `copy` Action Manually
 

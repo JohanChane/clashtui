@@ -8,7 +8,7 @@
 
 ### sing-box: Recursive Deep Merge
 
-sing-box's top-level sections are tightly coupled (for example, overriding `inbounds` must not drop the profile's `route`, `dns`, or `outbounds`). Clashtui implements recursive deep merge internally rather than calling `sing-box merge`, avoiding external CLI version issues and keeping full control over merge semantics.
+sing-box's top-level sections are tightly coupled (for example, overriding `inbounds` must not drop the profile's `route`, `dns`, or `outbounds`). ClashTui implements recursive deep merge internally rather than calling `sing-box merge`, avoiding external CLI version issues and keeping full control over merge semantics.
 
 Merge rules:
 - **Object**: merge recursively. Keys in the override replace matching profile values; keys unique to the profile are kept.

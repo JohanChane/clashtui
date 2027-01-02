@@ -1,4 +1,4 @@
-# Clashtui Development Conventions
+# ClashTui Development Conventions
 
 ## Branch Management
 

@@ -10,7 +10,7 @@
 
 ### Unified Cross-Platform Normalization (`Key::normalize`)
 
-- **Never guess keyboard layouts**: Clashtui never translates `<S-/>` into `?` or `<S-1>` into `!`, avoiding US-layout assumptions that break non-US keyboards.
+- **Never guess keyboard layouts**: ClashTui never translates `<S-/>` into `?` or `<S-1>` into `!`, avoiding US-layout assumptions that break non-US keyboards.
 - **Normalize resulting characters once at entry**:
   1. `BackTab` normalizes to `Tab + SHIFT` (`<S-Tab>`).
   2. ASCII letters and `SHIFT` normalize both ways: `Char('G')`, `Char('G') + SHIFT`, `Char('g') + SHIFT`, and config entries `"G"` or `"<S-g>"` all collapse to `"G"`.
@@ -19,11 +19,11 @@
 
 ## Key Conflict Detection
 
-At startup, Clashtui applies the active core config, default overrides, and unbindings (`action: null`) to compile one immutable effective keymap per page/focus scope:
+At startup, ClashTui applies the active core config, default overrides, and unbindings (`action: null`) to compile one immutable effective keymap per page/focus scope:
 
 - Duplicate complete sequences in the same scope, or a single key overlapping a chord prefix, abort startup with an error.
 - The same overlaps between `app` and any page also fail, reporting both scopes, sequences, and actions.
 - Chords that only share a prefix (such as `gp` and `gg`) can coexist; separate pages and file panes may reuse complete sequences.
 - User config overrides built-in bindings by complete sequence; `action: null` removes a binding before conflict validation.
 
-`App` owns the single pending-chord state. While modal overlays (`PopUp` or `HelpPanel`) are open, pending chords are cancelled and keys are routed exclusively to the active modal. Dispatch, `Which`, and help read the same effective keymap so display and behavior never diverge. Tab labels always show fixed 1-based positions regardless of key bindings.
+`App` owns the single pending-chord state. While modal overlays (`PopUp` or `HelpPanel`) are open, pending chords are cancelled and keys are routed exclusively to the active modal. Dispatch, `Which?`, and help read the same effective keymap so display and behavior never diverge. Tab labels always show fixed 1-based positions regardless of key bindings.

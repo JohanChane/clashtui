@@ -21,14 +21,14 @@ ClashTui is a terminal user interface (TUI) proxy management tool supporting bot
   - Linux
   - macOS
   - Windows
-- **RESTful Dashboard** — Group/node switching with latency testing, real-time connection monitoring and closing, live core logs, traffic stats, and mode settings
+- **Live Control Dashboard** — Group/node switching with latency testing, real-time connection monitoring and closing, live core logs, traffic stats, and mode settings
 - **Subscription & Service Management** — Import and update File, URL, and Template profiles with non-destructive `core_override_config` overrides; control cross-platform core services and customize actions via `scripts.json`
-- **Template System** — Auto-generate config files using templates + proxy node groups, with variable expansion (recommended for sing-box to avoid configuration version issues)
+- **Template System** — Auto-generate config files using templates + proxy node groups, with variable expansion (recommended for sing-box to avoid cross-version config compatibility issues)
 - **CLI Mode** — Supports `profile`, `mode`, and `service` (`start` / `stop` / `restart` / `reload` / `status`) subcommands for scripting and automation
 - **SSH Friendly** — Runs purely in the terminal with no desktop environment required, ideal for headless servers or routers over SSH (supports `nvim`, `yazi`, and OSC 52 clipboard via `scripts.json`)
 - **Custom Key Bindings** — Customize shortcuts for each tab via `keymap.yaml`
 - **Custom Themes** — User-definable via `theme.yaml`
-- **which panel** — Convenient shortcut hints for user operations
+- **Chord Hints (`Which?`)** — Displays candidate shortcuts at the bottom after pressing the first key of a multi-key chord
 - **Built-in Fuzzy Search** — Search proxies, profiles, templates, connections, and logs directly in the TUI without external tools
 
 ## Installation
@@ -83,7 +83,7 @@ irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1 
 # Default install (%LOCALAPPDATA%\ClashTui) without prompts
 iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -y"
 
-# Custom install directory (must not be under Program Files; preferably avoid spaces)
+# Custom install directory (must not be under Program Files)
 iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
 ```
 
@@ -92,14 +92,14 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 
 ### Next Steps
 
-The installer does not start services or enable autostart. Run `clashtui`, import and select a profile in `Files` (`2`), then open `CoreSrvCtl` (`7`) to start a core service (on Windows, install the service via `nssm` first) and optionally enable autostart for **one** core.
+The installer does not start services or enable autostart. Run `clashtui`, import and select a profile in `File` (`2`), then open `CoreSrvCtl` (`7`) to start a core service (on Windows, install the service via `nssm` first) and optionally enable autostart for **one** core.
 
 For upgrading, resetting configs, uninstalling, and local installer options, see [Getting Started — Upgrade and Maintenance](docs/getting_started_en.md#upgrade-and-maintenance). For manual setup without the script, see [Manual Installation](docs/install_manually_en.md).
 
 ## FAQ
 
--   File permission issues: Since clashtui requires group permissions, please log in again for the group permissions to take effect.
--   Connection refused issues (e.g., with mihomo): Please use `netstat -utapln | grep 9090` to check whether the Clash API port is open.
+- **Permission denied when writing core configs (Linux system mode)**: Log out and back in (or run `su - "$USER"`) after first install so `mihomo` / `sing-box` group permissions take effect.
+- **No data in TUI or `connection refused`**: Confirm the active core service is running in `CoreSrvCtl` (`7`), then verify its Clash API controller address (default `127.0.0.1:9090`) is listening.
 
 ## Documentation
 

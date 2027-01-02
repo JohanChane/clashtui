@@ -21,14 +21,14 @@ ClashTui 是一个终端用户界面（TUI）代理管理工具，支持 **Mihom
   - Linux
   - macOS
   - Windows
-- **RESTful 面板功能** — 支持代理组/节点切换与延迟测试、活动连接实时监控与断开、核心日志实时查看、流量状态监控与运行模式切换
+- **实时控制面板** — 支持代理组/节点切换与延迟测试、活动连接实时监控与断开、核心日志实时查看、流量状态监控与运行模式切换
 - **订阅与服务管理** — 支持 File、URL、Template 三类订阅导入更新与 `core_override_config` 配置覆盖；管理跨平台核心服务启停与自启，支持通过 `scripts.json` 自定义脚本动作
-- **Template 模板** — 用模板 + 节点分组自动生成配置文件，支持变量展开 (对 sing-box 建议使用该功能, 能解决烦人的配置的版本问题)
+- **Template 模板** — 用模板 + 节点分组自动生成配置文件，支持变量展开（推荐 sing-box 使用，避免跨版本配置兼容问题）
 - **命令行模式** — 支持 `profile`、`mode`、`service`（`start` / `stop` / `restart` / `reload` / `status`）等子命令，适合脚本和自动化
 - **SSH 友好** — 纯终端运行无需桌面环境，适合通过 SSH 管理无 GUI 服务器/软路由（配合 `scripts.json` 支持 `nvim`、`yazi` 与 OSC 52 剪贴板）
 - **自定义按键** — 每个标签页的快捷键都可以通过 `keymap.yaml` 自行定义
 - **自定义主题** — 通过 `theme.yaml` 自行定义
-- **which panel** — 方便用户操作
+- **组合键提示（`Which?`）** — 按下组合键首键时在底部弹出候选按键提示
 - **内置模糊搜索** — 在界面内直接模糊搜索节点、订阅、模板、连接与日志，无需安装外部工具
 
 ## 安装
@@ -83,7 +83,7 @@ irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1 
 # 免询问默认安装（%LOCALAPPDATA%\ClashTui）
 iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -y"
 
-# 安装到自定义目录（不能位于 Program Files 下，路径尽量不要有空格）
+# 安装到自定义目录（不能位于 Program Files 下）
 iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/install.ps1)} -InstallDir 'D:\Tools\ClashTui' -y"
 ```
 
@@ -92,14 +92,14 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 
 ### 首次启动
 
-安装脚本不会自动启动服务或开启自启。运行 `clashtui` 进入界面，在 `Files`（`2`）中导入并选中订阅，再到 `CoreSrvCtl`（`7`）启动一个核心服务（Windows 需先在菜单中通过 `nssm` 安装服务），按需将**其中一个**核心设为开机自启。
+安装脚本不会自动启动服务或开启自启。运行 `clashtui` 进入界面，在 `File`（`2`）中导入并选中订阅，再到 `CoreSrvCtl`（`7`）启动一个核心服务（Windows 需先在菜单中通过 `nssm` 安装服务），按需将**其中一个**核心设为开机自启。
 
 升级、重置配置、卸载与本地资源安装等日常维护操作见[使用指南 — 升级与日常维护](docs/getting_started_zh.md#升级与日常维护)；不使用脚本的部署方式见[手动安装](docs/install_manually_zh.md)。
 
 ## FAQ
 
-- 文件权限之类的问题: 因为 clashtui 需要用到组权限, 所以请重新登录使组权限生效。
-- connection refused 的问题: 比如: mihomo, 请使用 `netstat -utapln | grep 9090` 检查 clash api 端口有没有打开。
+- **写入核心配置报权限错误（Linux 系统模式）**：首次安装后请重新登录（或执行 `su - "$USER"`），使 `mihomo` / `sing-box` 用户组权限生效。
+- **界面无数据或提示 `connection refused`**：先在 `CoreSrvCtl`（`7`）确认当前核心服务已启动，再检查核心的 Clash API 控制地址（默认 `127.0.0.1:9090`）是否已在监听。
 
 ## 文档
 
@@ -116,6 +116,6 @@ iex "& {$(irm https://github.com/JohanChane/clashtui/releases/latest/download/in
 
 欢迎提交 Issue 和 Pull Request。参与开发前请先阅读[开发约定](docs/development_conventions.md)。
 
-快速了解项目, 加入开发:
+快速了解代码与设计：
 1. [功能设计](docs/feature_design/README_ZH.md) — 了解功能设计
 2. [框架](docs/framework/README_ZH.md) — 了解文件树职责与框架图

@@ -1,6 +1,6 @@
 # Docker
 
-Test containers for clashtui across Linux init systems and libcs. Select a target with `-t <target>` (default: `alpine`).
+Test containers for ClashTui across Linux init systems and libcs. Select a target with `-t <target>` (default: `alpine`).
 
 ## Targets
 
@@ -34,7 +34,7 @@ cargo install cargo-zigbuild
 ./dockers/manage.py -t debian clean --image  # Remove container and image
 ```
 
-## Installing and updating clashtui
+## Installing and updating ClashTui
 
 Start the target container first (`./dockers/manage.py -t <target> start`), then run from the host:
 

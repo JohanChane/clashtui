@@ -1,8 +1,8 @@
-# Clashtui 代码框架
+# ClashTui 代码框架
 
 [English](README.md)
 
-本目录以 **文件树职责说明 + Excalidraw 架构图集** 描述 Clashtui 的内部框架（`.excalidraw` 文件可用 VS Code Excalidraw 插件或 [excalidraw.com](https://excalidraw.com) 打开）。
+本目录以 **文件树职责说明 + Excalidraw 架构图集** 描述 ClashTui 的内部框架（`.excalidraw` 文件可用 VS Code Excalidraw 插件或 [excalidraw.com](https://excalidraw.com) 打开）。
 
 ## 目录索引
 

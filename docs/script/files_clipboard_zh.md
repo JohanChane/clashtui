@@ -12,13 +12,13 @@
 - **`edit_file`**：在 `File` 页面选中 Profile、Template 或 provider 后按编辑键（`e` / `E`）时调用。
 - **`open_dir`**：按全局目录快捷键打开当前核心数据目录 `CONFIG_ROOT/<core>`（`<C-g> c`）或核心运行配置目录（`<C-g> m`）时调用。
 
-默认情况下，它们会调用系统桌面关联的默认软件打开目标文件或文件夹（macOS 调用 `open`，Linux 桌面调用 `xdg-open`，Windows 调用 PowerShell 的 `Invoke-Item -LiteralPath`）。启动命令返回只代表“软件已打开”，Clashtui 回来后不会自动重读或校验你刚修改过的文件内容。
+默认情况下，它们会调用系统桌面关联的默认软件打开目标文件或文件夹（macOS 调用 `open`，Linux 桌面调用 `xdg-open`，Windows 调用 PowerShell 的 `Invoke-Item -LiteralPath`）。启动命令返回只代表“软件已打开”，ClashTui 回来后不会自动重读或校验你刚修改过的文件内容。
 
 ### 改成终端工具（如 `nvim`、`vim`、`yazi`，适合 SSH 服务器）
 
-通过 SSH 登录没有图形界面的 Linux 主机时，命令是在远程服务器上运行的；此时没有桌面环境，默认脚本会直接提示错误，不会自作主张调用某个终端编辑器。
+通过 SSH 登录没有图形界面的 Linux 主机时，命令是在远程服务器上运行的；此时没有桌面环境，默认脚本会直接报错，不会自动回退到终端编辑器。
 
-你可以打开 `CONFIG_ROOT/scripts.json`，保持 `"root"` 和其他动作不动，把 `actions` 里的 `edit_file` 和 `open_dir` 改成下面这样（保存后重启 Clashtui 生效）：
+你可以打开 `CONFIG_ROOT/scripts.json`，保持 `"root"` 和其他动作不动，把 `actions` 里的 `edit_file` 和 `open_dir` 改成下面这样（保存后重启 ClashTui 生效）：
 
 ```json
 {
@@ -40,13 +40,13 @@
 ```
 
 配置要点：
-1. **必须写 `"mode": "interactive"`**：这样 Clashtui 才会暂时把当前终端屏幕和键盘交给 `nvim` 或 `yazi`；关闭工具并按回车后回到 Clashtui。
-2. **`"${path}"` 单独作为一个参数**：Clashtui 会自动把目标文件或文件夹的绝对路径原样传进去（路径里带空格、中文或括号都不会出错）。
+1. **必须写 `"mode": "interactive"`**：这样 ClashTui 才会暂时把当前终端屏幕和键盘交给 `nvim` 或 `yazi`；关闭工具并按回车后回到 ClashTui。
+2. **`"${path}"` 单独作为一个参数**：ClashTui 会自动把目标文件或文件夹的绝对路径原样传进去（路径里带空格、中文或括号都不会出错）。
 3. **确保能找到程序**：`nvim` / `yazi` 需要已经在系统 `PATH` 中，否则请在 `"program"` 填写程序的完整绝对路径。
 
 ### 改成指定的桌面软件（如 VS Code、记事本）
 
-如果是在本地桌面环境，想指定用某个图形界面软件（或另开独立终端窗口的工具）打开，因为软件会自己弹出窗口、不需要占用 Clashtui 所在的终端，请使用后台模式（`"mode": "background"`，可省略），并加上 `"keep_children_on_success": true` 让打开的软件窗口继续留存：
+如果是在本地桌面环境，想指定用某个图形界面软件（或另开独立终端窗口的工具）打开，因为软件会自己弹出窗口、不需要占用 ClashTui 所在的终端，请使用后台模式（`"mode": "background"`，可省略），并加上 `"keep_children_on_success": true` 让打开的软件窗口继续留存：
 
 **Linux / macOS 示例（VS Code）：**
 
@@ -66,7 +66,7 @@
 **Windows 示例（VS Code）：**
 
 > [!NOTE]
-> Windows 下 Clashtui 直接调用 `CreateProcessW` 启动可执行文件而不经 `cmd.exe` 解析，因此请直接填写 `Code.exe` 的完整路径，不要直接填 `code` / `code.cmd` 批处理封装名。
+> Windows 下 ClashTui 直接启动可执行文件而不经过 `cmd.exe`，因此请填写 `Code.exe` 的完整路径，不能直接填 `code` / `code.cmd` 批处理脚本名。
 
 ```json
 {
@@ -94,7 +94,7 @@
   }
   ```
   （`open_dir` 默认也是同样的命令；Windows 默认写法见仓库模板 `contrib/scripts/windows.json`。）
-- 不要给这类动作设很短的 `timeout_secs` 超时；如果给桌面编辑器加了类似 `--wait`（等关掉窗口才结束）的参数，Clashtui 会一直等待该命令结束，退出 Clashtui 时未结束的命令会被取消。
+- 不要给这类动作设很短的 `timeout_secs` 超时；如果给桌面编辑器加了类似 `--wait`（等关掉窗口才结束）的参数，ClashTui 会一直等待该命令结束，退出 ClashTui 时未结束的命令会被取消。
 - 请勿在 `"mode": "background"` 的后台脚本里自动回退去启动 `vim` 这类需要当前终端键盘输入的工具。
 
 ---
@@ -146,7 +146,7 @@ file:
 
 ### SSH（`osc52`）复制没生效怎么排查
 
-通过 `osc52` 复制时，界面底部提示 `Copy output sent to terminal` 只表示 Clashtui 已经把复制控制指令发给了你的终端软件，**并不代表终端一定允许写入剪贴板**。如果粘贴不出内容，请检查：
+通过 `osc52` 复制时，界面底部提示 `Copy output sent to terminal` 只表示 ClashTui 已经把复制控制指令发给了你的终端软件，**并不代表终端一定允许写入剪贴板**。如果粘贴不出内容，请检查：
 1. 你使用的本地终端软件是否支持 **OSC 52**，并在终端设置里开启了“允许应用写入剪贴板”。
 2. 如果你在服务器里用了 `tmux`、`screen` 等终端复用工具，需要在复用工具配置中开启剪贴板透传转发。
 3. 复制内容上限为 `1 MiB`，但部分终端软件或 `tmux` 对单次 OSC 52 文本长度有更小的限制。
